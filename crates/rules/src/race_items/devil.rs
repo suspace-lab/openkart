@@ -120,6 +120,7 @@ mod tests {
         let bank = ItemRules {
             mode: Default::default(),
             siren_resistance: true,
+            rocket_rules: RocketRules::SeparateResistance,
             cubes: vec![],
             cube_ms: 1000,
             radius: 1.,

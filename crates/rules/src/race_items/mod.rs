@@ -13,6 +13,8 @@ mod icons;
 mod mine;
 pub use mine::MineMotion;
 pub mod recovery;
+pub(crate) mod rocket;
+pub use rocket::RocketRules;
 mod story_ai;
 pub use story_ai::StoryAi;
 mod talisman;
@@ -47,6 +49,7 @@ pub struct ItemRules {
     pub mode: ItemMode,
     /// The pack defines a kart resistance check for siren contacts.
     pub siren_resistance: bool,
+    pub rocket_rules: RocketRules,
     pub cubes: Vec<Point>,
     pub cube_ms: u32,
     pub radius: f64,
@@ -136,7 +139,6 @@ impl Bonus {
     pub fn resists(&self, name: &str, roll: u32) -> bool {
         self.applies(
             match name {
-                "cokeRocket" | "cokeRocketWorldCup" => "rocket",
                 "waterFly" => "waterfly",
                 "waterBomb" => "onlyWaterBomb",
                 _ => name,
@@ -1194,12 +1196,7 @@ impl ItemState {
                     self.cars[i].pop();
                 }
                 let bonus = bank.bonuses.get(&bank.karts[i]);
-                let chance = roll(&mut self.rng, 100);
-                let double = bonus.is_some_and(|b| match item {
-                    Item::Rocket => b.applies("useTwoRocket", chance),
-                    Item::GoldRocket => b.applies("useTwoGoldRocket", chance),
-                    _ => false,
-                });
+                let double = rocket::double_launch(item, bonus, &mut self.rng);
                 self.doubles += u32::from(double);
                 let gift = bonus.and_then(|b| b.firing.get(item.name()));
                 if item.magnet() {
@@ -1777,6 +1774,25 @@ impl ItemState {
         self.phase(c, phase, d.life(phase));
     }
 
+    fn pet_guard(
+        &mut self,
+        field: &[Racer],
+        c: &mut Cast,
+        item: Item,
+        bank: &ItemRules,
+        guard: Item,
+    ) {
+        self.emit(
+            &field[c.owner],
+            &field[c.target],
+            item,
+            Outcome::Blocked,
+            Some(c.id),
+        );
+        let life = bank.defs.get(guard.name()).map_or(0, |d| d.life("guard"));
+        self.phase(c, "guard", life.max(500));
+    }
+
     fn blocked(&mut self, field: &[Racer], c: &mut Cast, item: Item, bank: &ItemRules) -> bool {
         let target = &field[c.target];
         if item == Item::LockdownRocket
@@ -1813,14 +1829,10 @@ impl ItemState {
                 || ((item.siren() || item.placed_mine()) && inv.special_shield_until > self.step)
         };
         let protected = shield || immune;
-        // Only these attacks consult the receiver's pet before the kart.
-        // Existing protection handles the contact first. Do not spend a
-        // balloon, grant a hit reward or touch other targets on a pet block.
+        // Shared-parameter rockets resolve active protection, kart, then pet.
+        // Packs with a dedicated rocket column retain pet-first contact rolls.
         let gear = bank.gear[c.target];
         let defense = match item {
-            Item::Rocket | Item::CokeRocket | Item::CokeRocketWorldCup => {
-                Some((gear.pet_rocket, item))
-            }
             // The area stays live. The recipient gets a separate shield contact.
             Item::WaterBomb => Some((gear.pet_water_bomb, Item::Shield)),
             Item::SnowBomb => Some((gear.pet_snow_bomb, Item::Shield)),
@@ -1831,8 +1843,17 @@ impl ItemState {
             |rng: &mut u32| bonus.is_some_and(|b| b.resists(&c.name, roll(rng, 100)));
         // Prison bombs bypass ordinary water bomb resistance, but still
         // check water angel on a hit. Protected water attacks skip draws.
-        // Rockets and snow bombs still roll behind a shield.
-        let resist = if item.skips_defense_rolls()
+        let resist = if let Some(rule) = bank.rocket_rules.for_contact(item) {
+            let pet = gear.pet_rocket.filter(|_| target.active);
+            match rule.block(item, bonus, pet, protected, &mut self.rng) {
+                Some(rocket::Block::Kart) => true,
+                Some(rocket::Block::Pet) => {
+                    self.pet_guard(field, c, item, bank, item);
+                    return true;
+                }
+                None => false,
+            }
+        } else if item.skips_defense_rolls()
             || matches!(item, Item::PrisonBomb | Item::AreaUfo)
             || (protected && item.allows_water_angel())
         {
@@ -1840,9 +1861,7 @@ impl ItemState {
         } else if let Some((chance, guard)) = defense {
             if target.active && chance.is_some_and(|p| roll(&mut self.rng, 100) < p) {
                 if !protected {
-                    self.emit(&field[c.owner], target, item, Outcome::Blocked, Some(c.id));
-                    let life = bank.defs.get(guard.name()).map_or(0, |d| d.life("guard"));
-                    self.phase(c, "guard", life.max(500));
+                    self.pet_guard(field, c, item, bank, guard);
                     return true;
                 }
                 false

@@ -285,6 +285,7 @@ impl RaceItems {
                 balloon: None,
                 balloon_lives,
                 siren_resistance,
+                rocket_rules: openkart_rules::race_items::RocketRules::from_table(&bonuses),
                 bonuses,
                 karts,
                 gear: vec![Default::default(); n],

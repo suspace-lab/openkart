@@ -156,7 +156,9 @@ fn m4c_shield_hit_reset_dnf() -> Result<(), String> {
         },
     )?;
     let old = a.manifest.clone();
-    a.enable_items(683, vec![pos, pos])?;
+    // The scripted inventory below is ready immediately. Keep live cubes
+    // off the racing line so neither driver inherits a pickup deadline.
+    a.enable_items(683, vec![[1e5; 3]])?;
     assert!(a.manifest.validate(&old).is_err());
     super::m2_authority::start(&mut a)?;
     for t in 0..210 {
@@ -1276,10 +1278,14 @@ fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(),
             a.enable_items(2, boxes.to_vec())?;
             super::m2_authority::start(&mut a)?;
             let neutral = |t, id| super::m2_authority::neutral(RACE, t, id);
+            // Both karts have their items by step 300. Allow 32 more ticks
+            // for the last pickup, then wait 500 ms for the trap to arm.
+            let fire = 332;
+            let arm = fire + 32;
             let drive = |t: u64| {
                 let buttons = |step| Action {
                     forward: (210..300).contains(&step),
-                    swap: step == 300,
+                    swap: step == fire,
                     ..Default::default()
                 };
                 let mut edges = [InputEdge::default(); 8];
@@ -1305,15 +1311,24 @@ fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(),
                 "{sender} {teams}"
             );
             assert_eq!(a.items().unwrap().cars[1].slot, Some(Item::Shield));
-            a.advance(RACE, 303, &[drive(300), neutral(300, 2)])?;
-            let site = a.items().unwrap().casts[0].from;
-            for t in 301..331 {
+            for t in 300..=fire {
+                a.advance(RACE, t + 3, &[drive(t), neutral(t, 2)])?;
+            }
+            let site = a
+                .items()
+                .unwrap()
+                .casts
+                .iter()
+                .find(|c| c.owner == 0 && c.name == trap.name())
+                .ok_or_else(|| format!("missing {trap:?} launch for {sender} teams={teams}"))?
+                .from;
+            for t in fire + 1..arm - 1 {
                 a.advance(RACE, t + 3, &[drive(t), neutral(t, 2)])?;
             }
             let before = a.checkpoint()?;
             // Use the stock shield just before arming, on the contact tick,
             // or keep it in the inventory to exercise kart resistance alone.
-            for trigger in [Some(331), Some(332), None] {
+            for trigger in [Some(arm - 1), Some(arm), None] {
                 let mut history = vec![];
                 for replay in [false, true] {
                     let mut media =
@@ -1322,7 +1337,7 @@ fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(),
                     media.focus = usize::from(!replay);
                     a.restore(&before)?;
                     a.world.grid.contact_fixture(1, site, [0.; 3])?;
-                    for t in 331..=335 {
+                    for t in arm - 1..=arm + 3 {
                         let mut inputs = [
                             neutral(t, 1),
                             if trigger == Some(t) {
@@ -1339,7 +1354,7 @@ fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(),
                         let earns_reward = trap == Item::Banana || rider == "brodi";
                         assert_eq!(
                             state.awards,
-                            u32::from(t >= 332 && earns_reward),
+                            u32::from(t >= arm && earns_reward),
                             "{sender} {rider} {teams} {trigger:?} {t}"
                         );
                         let contacts: Vec<_> = state
@@ -1348,10 +1363,10 @@ fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(),
                             .filter(|e| e.item == trap)
                             .map(|e| (e.owner, e.target, e.outcome))
                             .collect();
-                        if t == 331 {
+                        if t == arm - 1 {
                             assert_eq!(state.cars[1].shield_expiry() > t, trigger == Some(t));
                         }
-                        if t == 332 {
+                        if t == arm {
                             assert_eq!(
                                 contacts,
                                 [(0, 1, Outcome::Blocked)],
@@ -1382,7 +1397,7 @@ fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(),
                             assert!(contacts.is_empty());
                         }
                         if replay {
-                            assert_eq!(state, &history[(t - 331) as usize]);
+                            assert_eq!(state, &history[(t - (arm - 1)) as usize]);
                         } else {
                             history.push(state.clone());
                         }

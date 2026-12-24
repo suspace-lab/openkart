@@ -24,7 +24,8 @@
 | 入槽、递补与可用时间 | `Inventory::insert`、`pop`、`front_ready` | 入槽同时写道具和可用时间，递补时两者一起移动。见[库存时序](#库存时序) |
 | 瞄准、释放、失手 | `aim_at`、`target`、`tick_items` | [MagnetBody](../crates/rules/src/magnet.rs) 计算瞄准分数，比赛选择符合条件的对象 |
 | 剧情 NPC 施放 | [StoryAi::decide](../crates/rules/src/race_items/story_ai.rs) → `tick_items` | P3563 关卡直接施放，跳过普通库存、瞄准和发射奖励。调度使用不同的随机算法，推进同一个 `rng` |
-| 双发、施放与受击奖励 | `tick_items`、`Bonus::applies`、`ItemState::reward` | 发射者和受击者各自读取赛车能力。库存奖励从实际发奖时起等待 500 ms |
+| 导弹双发与抵抗 | [race_items::rocket](../crates/rules/src/race_items/rocket.rs) 的 `double_launch`、`RocketRules` | [按资源表选择抵抗顺序](#导弹施放与命中)，每一发独立结算 |
+| 施放与受击奖励 | `tick_items`、`ItemState::reward` | 发射者和受击者各自读取赛车能力。库存奖励从实际发奖时起等待 500 ms |
 | 路线采样 | [race_items::geometry](../crates/rules/src/race_items/geometry.rs) 的 `route_ahead`、`stage_route`、`cloud_position` | [房间](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs)、[桌面剧情](../crates/race-engine/src/desktop_api.rs)和[无窗口剧情](../crates/race-engine/src/session_api/race_and_replay.rs)共用前方采样。[脚本](../crates/race-engine/src/race/modes/context.rs)还可从起点采样，云雾沿水平切线放置 |
 | 地面投放与地雷 | [race_items::geometry](../crates/rules/src/race_items/geometry.rs) 的 `ground_item_point`、`room_mine_placements`、`mine_placements`、`school_mine_placements` | 房间保留落点法线和发射轨迹。[剧情 NPC](../crates/rules/src/scenario_ai/mod.rs) 和驾照各自使用对应的投放方式 |
 | 飞行与接触 | `advance_cast`、`contact`、[ItemFlightState](../crates/rules/src/item_presentation/projectile.rs) | 赛道采样提供落点，比赛推进飞行与碰撞 |
@@ -59,7 +60,7 @@ P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用
 2. 普通磁铁和超级磁铁锁定目标发射后，在所有车手处理完输入、推进弹道之前结算双方获赠。同一步用旧道具腾出的槽位可以收奖。多次发射按发射者座位升序处理，同一次先发射者后接收者。结算时满槽则丢弃，命中时不补发、不重复抽取。
 3. 其他库存奖励仍在原触发点发放。例如香蕉接触时获赠从接触时计时。金币等非库存奖励不走入槽流程。
 
-磁铁获赠概率改在本步输入结束后抽取，多车同时使用道具时可能改变随机数分配。直连房间通过 [ITEM_REVISION 39](../crates/race-host/src/match_rules.rs) 区分此次规则变化。
+磁铁获赠概率改在本步输入结束后抽取，多车同时使用道具时可能改变随机数分配。这次变化从道具规则版本 39 起生效。
 
 ## 显示时序
 
@@ -77,19 +78,44 @@ P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用
 
 时间边界、闪烁、覆盖顺序、贴图和位置参考 P872 普通库存与屏幕面板的原版指令分析。P3563 客户端资源用于核对素材，尚未用原版客户端逐帧核对显示时序。
 
+## 导弹施放与命中
+
+[导弹规则](../crates/rules/src/race_items/rocket.rs) 负责双发条件、抵抗来源与抽取顺序。`tick_items` 负责扣槽、创建弹道和发奖。`blocked` 处理已登记的防护和受击结果，`rocket_impact` 仅在未被挡下后处理气球与封锁倒计时。
+
+### 原版依据与项目选择
+
+- P872 个人赛和组队赛的普通导弹创建逻辑检查参数 21 是否缺失。普通导弹只消耗一个道具，参数存在时创建两枚独立弹体。受击方的同一参数还参与赛车抵抗。金导弹没有普通导弹的宠物与气球判定。
+- 实测国服资源表中，P872 有 2 辆车配置 `useTwoRocket`，P3563 有 23 辆，值均为 100。P3563 另有 2 辆车配置 `useTwoGoldRocket`，并有独立的赛车 `rocket` 列。608 号车同时配置了双发和 `rocket=0,80`，沿用现有解析器读取首值 0。两种能力需分别判断。
+- 普通导弹在两套表中都按有效参数是否存在判定双发，不额外抽取概率。缺失或 -1 表示无能力，0、30 和 100 均触发双发。0 和 30 是合成测试边界。金导弹继续单独按 `useTwoGoldRocket` 的概率判定。P3563 的装备表能确认字段，尚未独立验证原版可执行程序的抽取顺序。
+- 双发只结算一次发射奖励，两发沿用现有的 150 ms 间隔，有各自的事件、目标接触和防护判定。剧情 NPC 的直接施放仍跳过玩家赛车加成。其他道具原有的施放抽取保持不变。
+
+### 按装备表选择抵抗顺序
+
+[房间与剧情装配](../crates/race-host/src/item_media.rs) 在合并地区表后检查整张赛车表，选择一次 `RocketRules`。切换参赛者或单辆车缺列不会改变规则。该选择进入[房间规则摘要](../crates/race-host/src/item_digest.rs)。普通导弹少一次抽取，后续奖励和道具序列可能变化，[道具规则版本](../crates/race-host/src/match_rules.rs) 升至 40。
+
+| 装备表 | 接触判定 | 抽取边界 |
+| --- | --- | --- |
+| 没有独立赛车 `rocket` 列 | 普通、制导、金导弹先检查有效防护，再用受击赛车 `useTwoRocket` 数值判断抵抗。普通与制导导弹还可由宠物抵抗 | 防护已挡下时跳过装备抽取。跳过缺失和非正概率，前一项成功即停止 |
+| 有独立赛车 `rocket` 列 | 普通与可乐导弹先检查宠物，再检查受击赛车 `rocket`。主动防护仍优先决定格挡与消耗 | 保留原有随机数顺序。即使已有护盾，配置了宠物列仍抽取，宠物未成功且赛车行存在时再抽取一次 |
+| 奖励与气球 | 制导、随机和可乐导弹可以复用普通导弹的受击奖励键。气球适用范围见 `Item::balloon_rocket` | 奖励别名不会给制导或随机导弹增加独立赛车表的普通导弹抵抗。已被挡下的弹体不会消耗气球 |
+
+[历史服务的施放](../crates/rules/src/story_item_authority/modern.rs) 和[装备防御](../crates/rules/src/story_item_authority/rules.rs) 复用普通双发条件与共享参数的判定顺序。服务仍从自身的装备输入读取附魔，通过可暂停的抽取接口取值。正式比赛未提供这一套附魔输入，本次没有替玩家推定附魔效果。
+
+## 其他道具的判定边界
+
+| 行为 | 保留差异的依据 |
+| --- | --- |
+| 香蕉与冰香蕉 | [装配](../crates/race-host/src/item_tables.rs) 在冰面主题取两项抵抗概率的最大值，历史服务在接触时取最大值。两者只比较一次随机值，正式比赛保留装配期计算 |
+| 水苍蝇、水炸弹与监狱水炸弹 | 已有防护时跳过普通水系抵抗。监狱水炸弹绕过普通水炸弹抵抗，命中后仍可触发水天使。雪球的宠物字段和护盾下的抽取不同 |
+| 恶魔与警灯 | [恶魔](../crates/rules/src/race_items/devil.rs) 在预生效阶段依次检查赛车、宠物和特殊盾。警灯按接触判断，已有防护时跳过赛车抵抗 |
+| 地雷与力场 | `eat_mine` 和力场各自处理角色奖励与吃掉陷阱的条件。已获角色奖励、护盾消耗和显示效果需要分别断言 |
+
 ## 同名接口与待核对差异
 
 调查基线为 `7bc27fc`。上述房间与剧情 AI 入口均未创建以下两个完整对象。仅引用其中的函数或类型，不能证明比赛运行了对应的服务。
 
 - [ItemAuthority](../crates/rules/src/item_authority/mod.rs) 通过 [multiplayer](../crates/race-engine/src/race/multiplayer/mod.rs) 或 [rule_driver](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs) 的 `item-authority-configure` 创建，处理服务消息、本地输入和效果计时。它从 `race_items` 读取几何与恢复规则，自行[组装道具请求](../crates/rules/src/item_authority/geometry.rs)和[处理输入](../crates/rules/src/item_authority/inputs.rs)。
 - [story_item_authority::Owner](../crates/rules/src/story_item_authority/mod.rs) 由 [story-item-authority 模式](../crates/race-engine/src/race/modes/mod.rs) 创建。桌面构建公开 [race_mode_create](../crates/race-engine/src/cold_runtime.rs)。[服务飞行逻辑](../crates/rules/src/story_item_authority/modern/flight.rs) 也调用 `race_items::area_ufo::area_ufo_outside`，自行管理接触事件和刷新节奏。
-
-以下差异尚未用原版数据裁定，调整玩法前应分别复现。
-
-| 对照点 | 正式比赛 | 历史服务或表现逻辑 |
-| --- | --- | --- |
-| 普通导弹双发 | 按 `useTwoRocket` 数值判定 | [rocket_count](../crates/rules/src/story_item_authority/modern.rs) 检查[字段是否非空](../crates/rules/src/story_item_authority/equipment_rules.rs)或附魔。可用缺失、0、30、100 四组输入区分 |
-| 导弹抵抗 | 普通导弹先检查宠物，再按赛车 `rocket` 判定 | [defense](../crates/rules/src/story_item_authority/rules.rs) 先检查赛车 `two_rocket`，再检查宠物。对照时记录随机数顺序 |
 
 ## 按比赛入口选择回归测试
 
@@ -98,6 +124,7 @@ P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用
 | 要核对的行为 | 测试位置 | 验证范围 |
 | --- | --- | --- |
 | 拾取、库存、瞄准、剧情 NPC | [inventory](../crates/rules/src/race_items/tests/inventory.rs) | `slot_timing` 覆盖房间与剧情、499/500/501 ms、HUD、检查点重放、开局赠送、递补、轮转、瞄准、特殊模式、磁铁交换处理顺序、同时发射、同一步腾空、奖励递补和满槽抽取。另测 NPC 直接施放时玩家道具保持不变 |
+| 导弹双发与受击 | [rockets](../crates/rules/src/race_items/tests/rockets.rs)、[资源包核对](../crates/race-host/src/item_media/sweep.rs) | 参数缺失和数值边界、独立弹体、单次发奖、护盾消耗、宠物和气球、回滚。设置 `OPENKART_TEST_P872_DATA` 与 `OPENKART_TEST_P3563_DATA` 后运行 `rocket_rules_follow_the_pack_even_without_a_resistant_driver`，覆盖两套资源的个人赛与组队赛 |
 | 投射物与磁铁 | [projectiles](../crates/rules/src/race_items/tests/projectiles.rs) | 飞行、牵引结束、气球减伤、封锁导弹各阶段 |
 | 陷阱与地面接触 | [traps](../crates/rules/src/race_items/tests/traps.rs) | 剧情单落点、房间斜坡、碰撞与奖励 |
 | 抵抗与保护 | [defense](../crates/rules/src/race_items/tests/defense.rs)、[protection](../crates/rules/src/race_items/tests/protection.rs) | 宠物与赛车判定顺序、护盾消耗、队友保护、重复施放与过期 |

@@ -39,6 +39,7 @@ pub(crate) fn rules_fingerprint(rules: &ItemRules, motion: &MotionBank) -> Resul
     serde_json::to_vec(&(
         rules.mode,
         rules.siren_resistance,
+        rules.rocket_rules,
         &rules.draws,
         timings,
         gear,

@@ -36,6 +36,7 @@ pub fn test_rules(item: Item) -> ItemRules {
     ItemRules {
         mode: Default::default(),
         siren_resistance: true,
+        rocket_rules: RocketRules::SeparateResistance,
         cubes: vec![],
         cube_ms: 0,
         radius: 1.,

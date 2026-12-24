@@ -2970,3 +2970,72 @@ fn pack_team_angel_filters_converted_devil_at_launch() -> Result<(), String> {
 }
 
 mod emp;
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
+fn rocket_rules_follow_the_pack_even_without_a_resistant_driver() -> Result<(), String> {
+    use game::RocketRules;
+    for (version, profile) in [
+        (872, RocketRules::SharedParameter),
+        (3563, RocketRules::SeparateResistance),
+    ] {
+        let data =
+            std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).ok_or("missing pack")?;
+        let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+        for teams in [false, true] {
+            let mut bank = RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                vec![85, 85],
+                &[[1000.; 3]],
+                teams,
+                Purpose::Grid,
+            )?;
+            let rules = &mut bank.rules;
+            assert_eq!(rules.rocket_rules, profile);
+            assert_eq!(rules.bonuses[&85].chance.get("useTwoRocket"), Some(&100));
+            assert!(!rules.bonuses[&85].chance.contains_key("rocket"));
+            let original = rules_fingerprint(rules, &bank.motion)?;
+            rules.rocket_rules = if version == 872 {
+                RocketRules::SeparateResistance
+            } else {
+                RocketRules::SharedParameter
+            };
+            assert_ne!(original, rules_fingerprint(rules, &bank.motion)?);
+            rules.rocket_rules = profile;
+            let mut cars = [racer(0, 20.), racer(1, 0.)];
+            if teams {
+                cars[0].team = Some(1);
+                cars[1].team = Some(2);
+            }
+            let mut game = ItemState::new(2, 1, 42);
+            game.cars[1].slot = Some(Item::Rocket);
+            cars[1].pressed = true;
+            game.tick_on_course(rules, &cars, 0, 0, 0, &mut game::test_fixtures::NoCourse)?;
+            assert_eq!(game.casts.len(), 2, "P{version}");
+            cars[1].pressed = false;
+            let step = rules.defs["rocket"].use_ms.div_ceil(16);
+            game.tick_on_course(
+                rules,
+                &cars,
+                step * 16,
+                step.into(),
+                0,
+                &mut game::test_fixtures::NoCourse,
+            )?;
+            let expected = if version == 872 {
+                Outcome::Blocked
+            } else {
+                Outcome::Hit
+            };
+            assert!(
+                game.events
+                    .iter()
+                    .any(|e| e.item == Item::Rocket && e.target == 0 && e.outcome == expected),
+                "P{version}: {:?}",
+                game.events
+            );
+        }
+    }
+    Ok(())
+}

@@ -292,18 +292,15 @@ impl Owner {
         }
     }
     fn rocket_count(&self, p: &Player, item: i32) -> usize {
-        let two = self
-            .config
-            .rules
-            .capabilities
-            .kart(p.equipment.kart)
-            .has_two_rocket
-            || enchant_rules::two_rocket(&self.config.rules.enchant, &p.equipment);
-        if item == 7 && two {
-            2
-        } else {
-            1
+        if item != 7 {
+            return 1;
         }
+        let rules = &self.config.rules;
+        let kart = rules.capabilities.kart(p.equipment.kart);
+        1 + usize::from(crate::race_items::rocket::ordinary_pair(
+            kart.two_rocket,
+            enchant_rules::two_rocket(&rules.enchant, &p.equipment),
+        ))
     }
     pub(super) fn request_modern<C: ItemContext>(
         &mut self,

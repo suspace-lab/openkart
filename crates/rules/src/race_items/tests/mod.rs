@@ -7,4 +7,5 @@ mod defense;
 mod inventory;
 mod projectiles;
 mod protection;
+mod rockets;
 mod traps;

@@ -254,7 +254,6 @@ impl Gains {
 #[derive(Clone, Copy, Default)]
 pub(super) struct KartCapabilities {
     pub(super) two_rocket: Option<f64>,
-    pub(super) has_two_rocket: bool,
     pub(super) water_angel: Option<f64>,
     pub(super) banana: Option<f64>,
     pub(super) ice_banana: Option<f64>,
@@ -270,7 +269,6 @@ impl KartCapabilities {
     fn read(wire: &Value) -> Self {
         Self {
             two_rocket: wire["useTwoRocket"].as_f64(),
-            has_two_rocket: !wire["useTwoRocket"].is_null(),
             water_angel: wire["waterAngel"].as_f64(),
             banana: wire["banana"].as_f64(),
             ice_banana: wire["iceBanana"].as_f64(),
