@@ -34,7 +34,7 @@ fn team_school_only_accepts_the_teammate_first() {
 }
 
 #[test]
-fn school_road_crossings_follow_only_the_teammate_during_countdown() {
+fn school_route_boost_applies_only_to_the_teammate_during_countdown() {
     let mut app = World::new();
     let mut seed = setup_route(&mut app, true);
     core::in_world(&mut app, || {
@@ -65,22 +65,13 @@ fn school_road_crossings_follow_only_the_teammate_during_countdown() {
                 .unwrap();
         };
         move_across(&mut fleet, 1);
-        assert!(fleet
-            .with_items(|items| items.take_school_road_cast())
-            .unwrap()
-            .is_none());
         move_across(&mut fleet, 0);
-        let shot = fleet
-            .with_items(|items| items.take_school_road_cast())
-            .unwrap()
-            .unwrap();
-        assert!(matches!(shot.item, SchoolRoadItem::TimeBomb));
-        assert_eq!(shot.at, 608);
-        assert_eq!(shot.positions.len(), 1);
         assert!(fleet
-            .with_items(|items| items.take_school_road_cast())
+            .actors
+            .phase()
             .unwrap()
-            .is_none());
+            .iter()
+            .all(|actor| actor.boost.is_none()));
 
         fleet.reset().unwrap();
         std::sync::Arc::make_mut(&mut fleet.config).surfaces[1] = "event:boostAI2".into();
@@ -200,38 +191,27 @@ fn assigned_trap_only_fires_for_its_enemy_once_until_reset() {
     });
 }
 #[test]
-fn typed_support_clears_the_same_teammates_as_the_diagnostic_command() {
+fn support_clears_slowdown_only_for_teammates() {
     let mut app = World::new();
     let mut fleet = license_trap_fixture(&mut app, "trap1");
     core::in_world(&mut app, || {
-        let reset = |fleet: &mut ScenarioFleet| {
-            for actor in fleet.actors.phase().unwrap().iter_mut() {
-                actor.slow_until = 2000;
-            }
-        };
-        let observe = |fleet: &mut ScenarioFleet| {
-            fleet
-                .actors
-                .phase()
-                .unwrap()
-                .iter()
-                .map(|actor| actor.slow_until)
-                .collect::<Vec<_>>()
-        };
-        reset(&mut fleet);
+        for actor in fleet.actors.phase().unwrap().iter_mut() {
+            actor.slow_until = 2000;
+        }
         assert_eq!(
             fleet
                 .command(&json!({"op":"support","owner":"local","item":12}))
                 .unwrap(),
             json!(["local", "ai-0"])
         );
-        let wire = observe(&mut fleet);
-        assert_eq!(wire, [0, 2000, 2000]);
-        reset(&mut fleet);
-        fleet
-            .with_items(|items| items.clear_support_slowdown("local"))
-            .unwrap();
-        assert_eq!(observe(&mut fleet), wire);
+        let actors = fleet.actors.phase().unwrap();
+        assert_eq!(
+            actors
+                .iter()
+                .map(|actor| actor.slow_until)
+                .collect::<Vec<_>>(),
+            [0, 2000, 2000]
+        );
     });
 }
 #[test]
@@ -327,17 +307,10 @@ fn force_zone_caches_entry_velocity_and_expires_at_the_affect_deadline() {
         fleet
             .command(&json!({"op":"force-zone","index":0,"at":100,"life":500}))
             .unwrap();
-        let wire = fleet.actors.phase().unwrap()[0].force_zone.unwrap();
-        fleet
-            .with_items(|items| items.apply_force_zone(0, 100., 500.))
-            .unwrap();
         let mut actors = fleet.actors.phase().unwrap();
         let actor = &mut actors[0];
-        let typed = actor.force_zone.unwrap();
-        assert_eq!(
-            (typed.0, typed.1, typed.2.values()),
-            (wire.0, wire.1, wire.2.values())
-        );
+        let (start, end, _) = actor.force_zone.unwrap();
+        assert_eq!((start, end), (100., 600.));
         actor.shared.state.velocity = V::default();
         assert_eq!(actor.force_zone_speed_delta(0.125, 225), -10.);
         assert_eq!(actor.force_zone_speed_delta(0.25, 725), -10.);
@@ -368,10 +341,6 @@ fn scenario_mines_project_three_lateral_points_onto_the_road() {
         let command = json!({"op":"mine-placements","index":0});
         let read = |fleet: &mut ScenarioFleet| -> [Option<[f64; 3]>; 3] {
             let wire = fleet.command(&command).unwrap();
-            let typed = fleet
-                .with_items(|items| items.placements(0, PlacementKind::Mines))
-                .unwrap();
-            assert_eq!(json!(typed), wire);
             serde_json::from_value(wire).unwrap()
         };
         let assert_points = |actual: [Option<[f64; 3]>; 3], expected: [Option<f64>; 3]| {

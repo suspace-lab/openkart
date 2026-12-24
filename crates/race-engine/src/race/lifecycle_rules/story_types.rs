@@ -52,7 +52,6 @@ pub(super) struct StoryConfig {
     pub checkpoint: u32,
     pub knockout: u32,
     pub coins: u32,
-    pub item_authority: u32,
     pub ai: u32,
     pub pursuit: u32,
     pub lesson: f64,
@@ -68,7 +67,6 @@ pub(crate) struct DriverRuleBindings {
     pub checkpoint: u64,
     pub knockout: u64,
     pub coins: u64,
-    pub item_authority: u64,
     pub ai: u64,
     pub pursuit: u64,
 }
@@ -81,7 +79,6 @@ impl DriverRuleBindings {
             checkpoint: handle("checkpointHandle"),
             knockout: handle("knockoutHandle"),
             coins: handle("coinsHandle"),
-            item_authority: handle("itemAuthorityHandle"),
             ai: handle("aiHandle"),
             pursuit: handle("pursuitHandle"),
         }
@@ -92,7 +89,6 @@ enum StoryBinding {
     Checkpoint,
     Knockout,
     Coins,
-    ItemAuthority,
     Ai,
     Pursuit,
 }
@@ -103,7 +99,6 @@ impl StoryBinding {
             "checkpointHandle" => Self::Checkpoint,
             "knockoutHandle" => Self::Knockout,
             "coinsHandle" => Self::Coins,
-            "itemAuthorityHandle" => Self::ItemAuthority,
             "aiHandle" => Self::Ai,
             "pursuitHandle" => Self::Pursuit,
             _ => return None,
@@ -115,10 +110,6 @@ impl StoryBinding {
             Self::Checkpoint => (&mut config.checkpoint, &mut config.driver.checkpoint),
             Self::Knockout => (&mut config.knockout, &mut config.driver.knockout),
             Self::Coins => (&mut config.coins, &mut config.driver.coins),
-            Self::ItemAuthority => (
-                &mut config.item_authority,
-                &mut config.driver.item_authority,
-            ),
             Self::Ai => (&mut config.ai, &mut config.driver.ai),
             Self::Pursuit => (&mut config.pursuit, &mut config.driver.pursuit),
         };
@@ -292,7 +283,7 @@ mod config_tests {
     fn config_keeps_both_handle_conversions_and_raw_diagnostics() {
         let wire = json!({
             "offset":-0.0, "checkpointHandle":4294967296_u64, "knockoutHandle":7.75,
-            "coinsHandle":-1, "itemAuthorityHandle":null, "aiHandle":34, "pursuitHandle":5,
+            "coinsHandle":-1, "aiHandle":34, "pursuitHandle":5,
             "diagnostic":{"velocity":-0.0,"empty":null}, "hints":{"corner":"begin","bad":13},
             "timeLimit":500, "checkpointKind":"TimeAttack", "checkpointBonus":10
         });

@@ -19,25 +19,23 @@ fn by_theme<T>(wire: &Value, read: impl Fn(&Value) -> T) -> ByTheme<T> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct TransformRule {
-    pub(crate) probability: Option<f64>,
-    pub(crate) item: i32,
-    pub(crate) has_fields: bool,
+struct TransformRule {
+    probability: Option<f64>,
+    item: i32,
 }
 
 impl TransformRule {
-    pub(crate) fn read(wire: &Value) -> Self {
+    fn read(wire: &Value) -> Self {
         Self {
             probability: wire["probability"].as_f64(),
             item: wire["item"].as_f64().unwrap_or(0.) as i32,
-            has_fields: wire.is_object(),
         }
     }
 }
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(from = "Value")]
-pub(crate) struct Acquisition {
+struct Acquisition {
     cloud_themes: ByTheme<ById<TransformRule>>,
     cloud_karts: ById<TransformRule>,
     themes: ById<ByTheme<ById<TransformRule>>>,
@@ -64,17 +62,17 @@ impl From<Value> for Acquisition {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Pickup<'a> {
-    pub(crate) fixed: bool,
-    pub(crate) kart: i32,
-    pub(crate) theme: &'a str,
-    pub(crate) level: i32,
-    pub(crate) tunes: Tunes,
-    pub(crate) context: EnchantContext,
+struct Pickup<'a> {
+    fixed: bool,
+    kart: i32,
+    theme: &'a str,
+    level: i32,
+    tunes: Tunes,
+    context: EnchantContext,
 }
 
 impl Acquisition {
-    pub(crate) fn resolve(
+    fn resolve(
         &self,
         source: i32,
         pickup: Pickup<'_>,

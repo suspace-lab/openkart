@@ -33,5 +33,4 @@ mod sample_participant_tests;
 pub(crate) use openkart_rules::scenario_ai;
 pub(crate) mod slipstream;
 pub(crate) mod spatial_audio;
-pub(crate) use openkart_rules::story_item_authority;
 pub(crate) mod transfer;

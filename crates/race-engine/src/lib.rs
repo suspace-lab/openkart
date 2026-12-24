@@ -164,7 +164,7 @@ pub(crate) use race::{
     license_targets, lifecycle as race_lifecycle, lifecycle_rules,
     mode_physics as race_mode_physics, modes as race_modes, multiplayer as race_multiplayer,
     physics_observation, process_fx, protocol as race_protocol, recording, scenario_ai,
-    slipstream as race_slipstream, story_item_authority, transfer as race_transfer,
+    slipstream as race_slipstream, transfer as race_transfer,
 };
 #[cfg(feature = "desktop")]
 pub(crate) use race::{

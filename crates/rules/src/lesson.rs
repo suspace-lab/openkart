@@ -21,25 +21,6 @@ pub struct TargetObservation {
     pub damage: bool,
 }
 
-/// Keep missing targets in their original positions. An omitted objective
-/// differs from an active objective whose flag is still false.
-#[derive(Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LicenseFlags {
-    pub targets: Vec<Option<TargetFlags>>,
-    pub item_uses: Vec<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub shield_blocked: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub devil_encountered: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub water_sequence_entered: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub item_changed: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub slots_reordered: Option<bool>,
-}
-
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum LicenseObjectiveCriterion {
@@ -325,36 +306,6 @@ impl Lesson {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn license_results_keep_target_indices_and_distinguish_false_from_absent() {
-        let flags = LicenseFlags {
-            targets: vec![
-                None,
-                Some(TargetFlags {
-                    damage: true,
-                    hit: false,
-                    struck: true,
-                }),
-            ],
-            item_uses: vec![5, 7],
-            shield_blocked: Some(false),
-            devil_encountered: None,
-            water_sequence_entered: Some(true),
-            item_changed: None,
-            slots_reordered: Some(false),
-        };
-        assert_eq!(
-            serde_json::to_value(flags).unwrap(),
-            serde_json::json!({
-                "targets": [null, {"damage": true, "hit": false, "struck": true}],
-                "itemUses": [5, 7],
-                "shieldBlocked": false,
-                "waterSequenceEntered": true,
-                "slotsReordered": false
-            })
-        );
-    }
 
     #[test]
     fn p3563_releases_each_direction_after_one_prompt_and_requires_sustained_input() {

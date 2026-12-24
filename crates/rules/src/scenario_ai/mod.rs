@@ -13,21 +13,11 @@ use serde::{Deserialize, Serialize};
 #[cfg(any(test, feature = "test-fixtures"))]
 use serde_json::json;
 use serde_json::Value;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 mod view;
 use view::{ActorBody, ScenarioPose, ScenarioSample, ScenarioState};
 pub use view::{RouteObservation, ScenarioInfo, ScenarioObservation};
 type Result<T, E = &'static str> = std::result::Result<T, E>;
-
-pub trait ScenarioItems {
-    fn apply_force_zone(&mut self, actor: usize, at: f64, life: f64) -> Result<()>;
-    fn road_tag(&mut self, actor: usize) -> Result<String>;
-    fn placements(&mut self, actor: usize, kind: PlacementKind) -> Result<ItemPlacements>;
-    fn take_school_road_cast(&mut self) -> Result<Option<SchoolRoadCast>>;
-    fn assign_traps(&mut self, actors: [usize; 4]) -> Result<()>;
-    fn claim_trap(&mut self, actor: usize) -> Result<Option<TrapClaim>>;
-    fn clear_support_slowdown(&mut self, owner: &str) -> Result<()>;
-}
 
 #[derive(Clone, Copy)]
 pub enum PlacementKind {
@@ -35,69 +25,11 @@ pub enum PlacementKind {
     Mines,
 }
 
-#[derive(Clone, Copy)]
-pub enum SchoolRoadItem {
-    TimeBomb,
-    Ufo,
-    Mines,
-    Banana,
-}
-
-pub(crate) enum SchoolRoadAction {
-    Cast(SchoolRoadItem),
-    Boost,
-}
-
-impl SchoolRoadAction {
-    pub(crate) fn from_surface(tag: &str) -> Option<Self> {
-        let label = tag.strip_prefix("event:").unwrap_or(tag);
-        let item = match label {
-            "swaterbomb" => SchoolRoadItem::TimeBomb,
-            "ufo" => SchoolRoadItem::Ufo,
-            "trap1" => SchoolRoadItem::Mines,
-            label if label.starts_with("trap") || label.starts_with("banana") => {
-                SchoolRoadItem::Banana
-            }
-            label if label.starts_with("boostAI") => return Some(Self::Boost),
-            _ => return None,
-        };
-        Some(Self::Cast(item))
-    }
-}
-
-#[derive(Clone)]
-pub struct SchoolRoadCast {
-    pub item: SchoolRoadItem,
-    pub at: u32,
-    pub positions: VecDeque<[f64; 3]>,
-}
-
-#[derive(Clone, Copy)]
-struct SchoolRoadEntry {
-    item: SchoolRoadItem,
-    at: u32,
-    position: V,
-    matrix: [f64; 9],
-}
-
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum ItemPlacements {
     Ground(Option<[f64; 3]>),
     Mines([Option<[f64; 3]>; 3]),
-}
-
-impl ItemPlacements {
-    pub fn into_points(self) -> Result<Vec<[f64; 3]>> {
-        let points: Vec<_> = match self {
-            Self::Ground(point) => point.into_iter().collect(),
-            Self::Mines(points) => points.into_iter().flatten().collect(),
-        };
-        if points.iter().flatten().any(|value| !value.is_finite()) {
-            return Err("Invalid scenario item placement");
-        }
-        Ok(points)
-    }
 }
 
 #[derive(Serialize)]
@@ -157,7 +89,6 @@ pub struct Actor {
     boost: Option<u32>,
     boost_ms: u32,
     pull: Option<V>,
-    school_roads: VecDeque<SchoolRoadEntry>,
     recovery: Option<u32>,
     stuck: Option<u32>,
     stuck_position: V,
@@ -643,20 +574,6 @@ impl ScenarioParams<'_, '_> {
         let config = fleet.config.clone();
         fleet.command_with(&mut self.actors, &world_with(&config, kernel), command)
     }
-
-    pub fn with_items<K: core::Kernel, T>(
-        &mut self,
-        fleet: &mut ScenarioFleet,
-        kernel: &mut K,
-        run: impl FnOnce(&mut dyn ScenarioItems) -> Result<T>,
-    ) -> Result<T> {
-        let config = fleet.config.clone();
-        run(&mut ScenarioItemAccess {
-            fleet,
-            access: &mut self.actors,
-            world: &world_with(&config, kernel),
-        })
-    }
 }
 
 fn with_scenario_kernel<T>(
@@ -669,43 +586,6 @@ fn with_scenario_kernel<T>(
     run(&mut params, &mut kernel)
 }
 
-struct ScenarioItemAccess<'f, 'w, A, K: core::Kernel> {
-    fleet: &'f mut ScenarioFleet,
-    access: &'f mut A,
-    world: &'f ScenarioWorld<'w, K>,
-}
-
-impl<A: shared::storage::Access<Actor>, K: core::Kernel> ScenarioItems
-    for ScenarioItemAccess<'_, '_, A, K>
-{
-    fn apply_force_zone(&mut self, actor: usize, at: f64, life: f64) -> Result<()> {
-        self.fleet.apply_force_zone(self.access, actor, at, life)
-    }
-
-    fn road_tag(&mut self, actor: usize) -> Result<String> {
-        self.fleet.item_road_tag(self.access, self.world, Ok(actor))
-    }
-
-    fn placements(&mut self, actor: usize, kind: PlacementKind) -> Result<ItemPlacements> {
-        self.fleet
-            .item_placements(self.access, self.world, actor, kind)
-    }
-    fn take_school_road_cast(&mut self) -> Result<Option<SchoolRoadCast>> {
-        self.fleet.take_school_road_cast(self.access, self.world)
-    }
-
-    fn assign_traps(&mut self, actors: [usize; 4]) -> Result<()> {
-        self.fleet.assign_traps(actors)
-    }
-
-    fn claim_trap(&mut self, actor: usize) -> Result<Option<TrapClaim>> {
-        self.fleet.claim_trap(self.access, self.world, actor, true)
-    }
-
-    fn clear_support_slowdown(&mut self, owner: &str) -> Result<()> {
-        self.fleet.support(self.access, owner, true).map(drop)
-    }
-}
 // Retain authored moving/static ordering, nearest fraction ties, source normals
 // and shared scratch. Batched queries can change collision/ground selection;
 // validate dynamic ray/OBB behavior and isolated CPU tails first.
@@ -948,7 +828,6 @@ impl ScenarioFleet {
                 boost: None,
                 boost_ms: 3000,
                 pull: None,
-                school_roads: VecDeque::new(),
                 recovery: None,
                 stuck: None,
                 stuck_position: position,
@@ -1287,21 +1166,6 @@ impl ScenarioFleet {
         with_scenario_kernel(world, |params, kernel| params.info(self, kernel))
     }
 
-    pub fn observe_in_world(
-        &self,
-        world: &mut bevy_ecs::world::World,
-    ) -> Result<Vec<ScenarioObservation>> {
-        with_scenario_kernel(world, |params, kernel| params.observe(self, kernel))
-    }
-
-    pub fn with_items_in_world<T>(
-        &mut self,
-        world: &mut bevy_ecs::world::World,
-        run: impl FnOnce(&mut dyn ScenarioItems) -> Result<T>,
-    ) -> Result<T> {
-        with_scenario_kernel(world, |params, kernel| params.with_items(self, kernel, run))
-    }
-
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn command(&mut self, c: &Value) -> Result<Value> {
         let config = self.config.clone();
@@ -1311,19 +1175,6 @@ impl ScenarioFleet {
             ScenarioCommand::read(c),
         )
         .map(|reply| json!(reply))
-    }
-
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn with_items<T>(
-        &mut self,
-        run: impl FnOnce(&mut dyn ScenarioItems) -> Result<T>,
-    ) -> Result<T> {
-        let config = self.config.clone();
-        run(&mut ScenarioItemAccess {
-            fleet: self,
-            access: &mut shared::storage::LegacyAccess,
-            world: &world(&config),
-        })
     }
 
     fn apply_force_zone<A: shared::storage::Access<Actor>>(
@@ -1387,47 +1238,6 @@ impl ScenarioFleet {
                 road_ray,
             )?)),
         }
-    }
-
-    fn take_school_road_cast<A: shared::storage::Access<Actor>, K: core::Kernel>(
-        &self,
-        access: &mut A,
-        world: &ScenarioWorld<'_, K>,
-    ) -> Result<Option<SchoolRoadCast>> {
-        use crate::race_items::geometry;
-        let mut actors = access.phase(&self.actors)?;
-        let partner = actors.first_mut().ok_or("Missing school teammate")?;
-        let Some(entry) = partner.school_roads.front().copied() else {
-            return Ok(None);
-        };
-        let road_ray = |origin: [f64; 3], direction: [f64; 3]| {
-            let hit = world
-                .base
-                .ray(V::read(&origin).ai(), 0., direction[1], false)?;
-            Ok(hit.map(|hit| std::array::from_fn(|i| f(origin[i] + direction[i] * hit.fraction))))
-        };
-        let positions = match entry.item {
-            SchoolRoadItem::Mines => ItemPlacements::Mines(geometry::school_mine_placements(
-                entry.position.course().values(),
-                axis(&entry.matrix, 0).course().values(),
-                axis(&entry.matrix, 2).course().values(),
-                road_ray,
-            )?)
-            .into_points()?,
-            SchoolRoadItem::Banana => {
-                geometry::ground_item_point(entry.position.course().values(), road_ray)?
-                    .into_iter()
-                    .map(|point| V::read(&point).ai().values())
-                    .collect()
-            }
-            SchoolRoadItem::TimeBomb | SchoolRoadItem::Ufo => vec![entry.position.values()],
-        };
-        partner.school_roads.pop_front();
-        Ok(Some(SchoolRoadCast {
-            item: entry.item,
-            at: entry.at,
-            positions: positions.into(),
-        }))
     }
 
     fn assign_traps(&mut self, slots: [usize; 4]) -> Result<()> {

@@ -151,14 +151,13 @@ fn next_rule_frame(
 }
 
 /// Independent wire expectation built from the resident typed fields.
-fn rule_wire(world: &mut World, entity: Entity, service_events: Value) -> String {
+fn rule_wire(world: &mut World, entity: Entity) -> String {
     let life = world.get_mut::<Lifecycle>(entity).unwrap();
     let rule = life.rule.as_ref().unwrap();
     serde_json::to_string(&json!({
         "state": rule.state.as_ref().map(StorySnapshot::wire),
         "actions": &rule.actions,
         "ai": &rule.scenario,
-        "serviceEvents": service_events,
     }))
     .unwrap()
 }
@@ -228,17 +227,16 @@ fn rule_sideband_omits_unchanged_frames_and_emits_every_change_and_one_shot() {
     let mut now = 1000.;
     let (_, first) = next_rule_frame(&mut world, race, &mut request, &mut now);
     let first = first.expect("first frame emits the rule sideband");
-    assert_eq!(first, rule_wire(&mut world, entity, json!([])));
+    assert_eq!(first, rule_wire(&mut world, entity));
     let first_value: Value = serde_json::from_str(&first).unwrap();
     assert_eq!(
         first_value.as_object().unwrap().len(),
-        4,
-        "rule sideband schema stays state/actions/ai/serviceEvents"
+        3,
+        "rule sideband schema stays state/actions/ai"
     );
     assert!(first_value["state"].is_object());
     assert_eq!(first_value["actions"], json!([]));
     assert_eq!(first_value["ai"], Value::Null);
-    assert_eq!(first_value["serviceEvents"], json!([]));
     assert_eq!(
         crate::race_frame::test_probe::RULE_SERIALIZATIONS.load(Ordering::Relaxed),
         1
@@ -272,7 +270,7 @@ fn rule_sideband_omits_unchanged_frames_and_emits_every_change_and_one_shot() {
     .unwrap();
     let (_, changed) = next_rule_frame(&mut world, race, &mut request, &mut now);
     let changed = changed.expect("state change emits");
-    assert_eq!(changed, rule_wire(&mut world, entity, json!([])));
+    assert_eq!(changed, rule_wire(&mut world, entity));
     let changed: Value = serde_json::from_str(&changed).unwrap();
     assert_eq!(changed["state"]["passed"], json!(true));
     assert_eq!(
@@ -300,7 +298,7 @@ fn rule_sideband_omits_unchanged_frames_and_emits_every_change_and_one_shot() {
     for _ in 0..200 {
         let (_, sideband) = next_rule_frame(&mut world, race, &mut request, &mut now);
         if let Some(sideband) = sideband {
-            assert_eq!(sideband, rule_wire(&mut world, entity, json!([])));
+            assert_eq!(sideband, rule_wire(&mut world, entity));
             let value: Value = serde_json::from_str(&sideband).unwrap();
             if value["actions"]
                 .as_array()
@@ -334,42 +332,6 @@ fn rule_sideband_omits_unchanged_frames_and_emits_every_change_and_one_shot() {
         3
     );
 
-    // One-shot service events force emission with their exact wire payload.
-    let event_wire = json!([serde_json::to_value(
-        openkart_rules::story_item_authority::NativeItemEvent::test_fixture()
-    )
-    .unwrap()]);
-    world
-        .get_mut::<Lifecycle>(entity)
-        .unwrap()
-        .rule
-        .as_mut()
-        .unwrap()
-        .service_events
-        .push(openkart_rules::story_item_authority::NativeItemEvent::test_fixture());
-    let (_, service) = next_rule_frame(&mut world, race, &mut request, &mut now);
-    let service = service.expect("service event emits");
-    assert_eq!(service, rule_wire(&mut world, entity, event_wire));
-    let service: Value = serde_json::from_str(&service).unwrap();
-    assert_eq!(service["serviceEvents"].as_array().unwrap().len(), 1);
-    assert_eq!(service["serviceEvents"][0]["type"], json!("p872-item"));
-    assert_eq!(service["serviceEvents"][0]["slots"], json!([7]));
-    assert_eq!(
-        crate::race_frame::test_probe::RULE_SERIALIZATIONS.load(Ordering::Relaxed),
-        4
-    );
-    assert_eq!(
-        crate::race_frame::test_probe::RULE_VALUE_BUILDS.load(Ordering::Relaxed),
-        4
-    );
-    assert!(next_rule_frame(&mut world, race, &mut request, &mut now)
-        .1
-        .is_none());
-    assert_eq!(
-        crate::race_frame::test_probe::RULE_VALUE_BUILDS.load(Ordering::Relaxed),
-        4
-    );
-
     // Non-empty resident scenario observations emit on change and omit when stable.
     {
         let mut life = world.get_mut::<Lifecycle>(entity).unwrap();
@@ -379,24 +341,24 @@ fn rule_sideband_omits_unchanged_frames_and_emits_every_change_and_one_shot() {
     }
     let (_, scenario) = next_rule_frame(&mut world, race, &mut request, &mut now);
     let scenario = scenario.expect("scenario emits");
-    assert_eq!(scenario, rule_wire(&mut world, entity, json!([])));
+    assert_eq!(scenario, rule_wire(&mut world, entity));
     let scenario: Value = serde_json::from_str(&scenario).unwrap();
     assert_eq!(scenario["ai"].as_array().unwrap().len(), 1);
     assert_eq!(scenario["ai"][0]["speed"], json!(12.));
     assert_eq!(
         crate::race_frame::test_probe::RULE_SERIALIZATIONS.load(Ordering::Relaxed),
-        5
+        4
     );
     assert_eq!(
         crate::race_frame::test_probe::RULE_VALUE_BUILDS.load(Ordering::Relaxed),
-        5
+        4
     );
     assert!(next_rule_frame(&mut world, race, &mut request, &mut now)
         .1
         .is_none());
     assert_eq!(
         crate::race_frame::test_probe::RULE_VALUE_BUILDS.load(Ordering::Relaxed),
-        5
+        4
     );
     world
         .get_mut::<Lifecycle>(entity)
@@ -411,19 +373,19 @@ fn rule_sideband_omits_unchanged_frames_and_emits_every_change_and_one_shot() {
         .x = 9.;
     let (_, moved) = next_rule_frame(&mut world, race, &mut request, &mut now);
     let moved = moved.expect("scenario change emits");
-    assert_eq!(moved, rule_wire(&mut world, entity, json!([])));
+    assert_eq!(moved, rule_wire(&mut world, entity));
     let moved: Value = serde_json::from_str(&moved).unwrap();
     assert_eq!(moved["ai"][0]["position"]["x"], json!(9.));
     assert_eq!(
         crate::race_frame::test_probe::RULE_VALUE_BUILDS.load(Ordering::Relaxed),
-        6
+        5
     );
     assert!(next_rule_frame(&mut world, race, &mut request, &mut now)
         .1
         .is_none());
     assert_eq!(
         crate::race_frame::test_probe::RULE_VALUE_BUILDS.load(Ordering::Relaxed),
-        6
+        5
     );
 }
 
@@ -438,7 +400,7 @@ fn rule_sideband_reset_and_discontinuity_force_fresh_emission() {
     let mut now = 1000.;
     let (_, first) = next_rule_frame(&mut world, race, &mut request, &mut now);
     let first = first.unwrap();
-    assert_eq!(first, rule_wire(&mut world, entity, json!([])));
+    assert_eq!(first, rule_wire(&mut world, entity));
     assert!(next_rule_frame(&mut world, race, &mut request, &mut now)
         .1
         .is_none());
@@ -457,7 +419,7 @@ fn rule_sideband_reset_and_discontinuity_force_fresh_emission() {
     let reset_sideband = crate::race_frame::take_sideband(&mut world, 7, race)
         .unwrap()
         .expect("reset control emits fresh sideband");
-    assert_eq!(reset_sideband, rule_wire(&mut world, entity, json!([])));
+    assert_eq!(reset_sideband, rule_wire(&mut world, entity));
     let reset_value: Value = serde_json::from_str(&reset_sideband).unwrap();
     let first_value: Value = serde_json::from_str(&first).unwrap();
     assert_eq!(reset_value["state"]["phase"], first_value["state"]["phase"]);
@@ -489,7 +451,7 @@ fn rule_sideband_reset_and_discontinuity_force_fresh_emission() {
     crate::engine_frame::discontinuity(&mut world, 7, race).unwrap();
     let (_, rewound) = next_rule_frame(&mut world, race, &mut request, &mut now);
     let rewound = rewound.expect("generation change invalidates cached sideband");
-    assert_eq!(rewound, rule_wire(&mut world, entity, json!([])));
+    assert_eq!(rewound, rule_wire(&mut world, entity));
     assert_eq!(
         crate::race_frame::test_probe::RULE_SERIALIZATIONS.load(Ordering::Relaxed),
         after_reset + 1
@@ -539,7 +501,7 @@ fn rule_sideband_cache_matches_direct_observation_wire_without_rebuild() {
     let mut now = 1000.;
     let (_, first) = next_rule_frame(&mut world, race, &mut request, &mut now);
     let first = first.expect("first frame emits sideband");
-    assert_eq!(first, rule_wire(&mut world, entity, json!([])));
+    assert_eq!(first, rule_wire(&mut world, entity));
     assert_eq!(
         crate::race_frame::test_probe::RULE_SERIALIZATIONS.load(Ordering::Relaxed),
         1
@@ -577,7 +539,7 @@ fn rule_sideband_cache_matches_direct_observation_wire_without_rebuild() {
     .unwrap();
     let (_, changed) = next_rule_frame(&mut world, race, &mut request, &mut now);
     let changed = changed.expect("state change emits sideband");
-    assert_eq!(changed, rule_wire(&mut world, entity, json!([])));
+    assert_eq!(changed, rule_wire(&mut world, entity));
     assert_eq!(
         crate::race_frame::test_probe::RULE_SERIALIZATIONS.load(Ordering::Relaxed),
         2
@@ -585,44 +547,6 @@ fn rule_sideband_cache_matches_direct_observation_wire_without_rebuild() {
     assert_eq!(
         crate::race_frame::test_probe::RULE_VALUE_BUILDS.load(Ordering::Relaxed),
         2
-    );
-
-    // One-shot service events rebuild immediately and keep the exact schema.
-    let event_wire = json!([serde_json::to_value(
-        openkart_rules::story_item_authority::NativeItemEvent::test_fixture()
-    )
-    .unwrap()]);
-    world
-        .get_mut::<Lifecycle>(entity)
-        .unwrap()
-        .rule
-        .as_mut()
-        .unwrap()
-        .service_events
-        .push(openkart_rules::story_item_authority::NativeItemEvent::test_fixture());
-    let (_, event) = next_rule_frame(&mut world, race, &mut request, &mut now);
-    let event = event.expect("service event emits sideband");
-    assert_eq!(event, rule_wire(&mut world, entity, event_wire));
-    let event: Value = serde_json::from_str(&event).unwrap();
-    assert_eq!(
-        event["serviceEvents"][0]["type"],
-        json!("p872-item"),
-        "ABI46 service event wire stays unchanged"
-    );
-    assert_eq!(
-        crate::race_frame::test_probe::RULE_SERIALIZATIONS.load(Ordering::Relaxed),
-        3
-    );
-    assert_eq!(
-        crate::race_frame::test_probe::RULE_VALUE_BUILDS.load(Ordering::Relaxed),
-        3
-    );
-    assert!(next_rule_frame(&mut world, race, &mut request, &mut now)
-        .1
-        .is_none());
-    assert_eq!(
-        crate::race_frame::test_probe::RULE_VALUE_BUILDS.load(Ordering::Relaxed),
-        3
     );
 }
 

@@ -220,7 +220,7 @@ impl Client {
             }
             "category" => json!(match v["type"].as_str().unwrap_or("") {
                 "clock" | "latency-reply" => "maintenance",
-                "team-charge" | "giant-state" | "p872-item" | "race-effect" => "race",
+                "team-charge" | "giant-state" | "race-effect" => "race",
                 "p2p-signal" | "p2p-relay" => "signaling",
                 _ => "operation",
             }),

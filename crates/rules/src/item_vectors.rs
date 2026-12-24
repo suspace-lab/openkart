@@ -1,4 +1,4 @@
-//! Synthetic cases shared by race rules and the story service. See docs/item-authority.zh-CN.md.
+//! Synthetic item cases and archived classification. See docs/item-authority.zh-CN.md.
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet};
@@ -121,4 +121,43 @@ fn classic_item_vector_inventory() {
         }
     }
     assert_eq!(ids.len(), 178);
+}
+
+/// Preserve the original numeric classification as a reference only.
+/// Live contacts use the typed race item rules.
+#[test]
+fn archived_protection_classification() {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Table {
+        devil: Vec<i32>,
+        special_protection: Vec<i32>,
+        all_protection: Vec<i32>,
+        protection_cases: Vec<Case>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Case {
+        item: i32,
+        shield: bool,
+        independent: bool,
+        mode: String,
+    }
+    let table: Table = serde_json::from_str(include_str!(
+        "../tests/fixtures/classic-item-classification.json"
+    ))
+    .unwrap();
+    assert_eq!(table.protection_cases.len(), 12);
+    for row in table.protection_cases {
+        let mode = if table.devil.contains(&row.item)
+            || table.special_protection.contains(&row.item)
+            || (row.independent && row.shield)
+        {
+            "special"
+        } else if !row.independent && (row.shield || table.all_protection.contains(&row.item)) {
+            "all"
+        } else {
+            "none"
+        };
+        assert_eq!(mode, row.mode, "item {}", row.item);
+    }
 }

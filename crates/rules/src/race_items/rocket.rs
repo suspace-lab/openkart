@@ -6,16 +6,10 @@ pub(crate) enum Block {
     Pet,
 }
 
-// Ordinary launch tests the presence of the parameter, not its percentage.
-// The classic service can additionally supply an equipped enchantment.
-pub(crate) fn ordinary_pair(parameter: Option<f64>, enchanted: bool) -> bool {
-    parameter.is_some_and(|value| value >= 0.) || enchanted
-}
-
 pub(super) fn double_launch(item: Item, kart: Option<&Bonus>, rng: &mut u32) -> bool {
     if item == Item::Rocket {
-        let parameter = kart.and_then(|b| b.chance.get("useTwoRocket"));
-        return ordinary_pair(parameter.copied().map(f64::from), false);
+        // Ordinary launch checks presence, including an explicit zero, without a draw.
+        return kart.is_some_and(|b| b.chance.contains_key("useTwoRocket"));
     }
     // Keep the established launch draw for other items, including gold's
     // independent probability. A guided shot never inherits a rocket pair.

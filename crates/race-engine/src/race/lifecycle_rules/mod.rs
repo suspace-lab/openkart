@@ -59,12 +59,6 @@ impl Owner {
             _ => Err(err("Unknown lifecycle rule kind")),
         }
     }
-    pub(crate) fn rule_phase(&self) -> u32 {
-        match self {
-            Self::Story(story) => story.rule_phase(),
-            _ => 0,
-        }
-    }
     pub(crate) fn story_snapshot(&self) -> Result<StorySnapshot, RuntimeError> {
         match self {
             Self::Story(story) => Ok(story.diagnostics()),

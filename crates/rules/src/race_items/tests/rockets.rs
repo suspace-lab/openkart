@@ -41,8 +41,6 @@ fn ordinary_pair_checks_presence_once_and_spends_one_slot() -> Result<(), String
 
 #[test]
 fn ordinary_pair_does_not_leak_to_converted_rockets() {
-    assert!(!rocket::ordinary_pair(Some(-1.), false));
-    assert!(rocket::ordinary_pair(None, true));
     let mut kart = Bonus::default();
     kart.chance.insert("useTwoRocket".into(), 100);
     for item in [

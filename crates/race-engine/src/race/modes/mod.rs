@@ -200,7 +200,6 @@ enum Mode {
     Maze(Maze),
     Ai(crate::race_ai::Fleet),
     Scenario(crate::scenario_ai::ScenarioFleet),
-    StoryItem(crate::story_item_authority::Owner),
     LicenseTargets(crate::license_targets::Owner),
     LicenseArrow(crate::race::license_arrow::Owner),
     Collision(crate::race_multiplayer::pairs::Framerate),
@@ -287,10 +286,6 @@ pub fn create_packed(
         | "license-lifecycle"
         | "story-checkpoint"
         | "story-knockout" => Mode::Rule(crate::lifecycle_rules::Owner::new(kind, &v)?),
-        "story-item-authority" => {
-            let setup = crate::story_item_authority::StorySetup::from_wire(&v).map_err(err)?;
-            Mode::StoryItem(crate::story_item_authority::Owner::new(setup))
-        }
         "license-targets" => Mode::LicenseTargets(crate::license_targets::Owner::new(&v)?),
         "license-arrow" => Mode::LicenseArrow(crate::race::license_arrow::Owner::new(&v)?),
         "drift-infinite" => Mode::Drift(openkart_simulation::app_runtime::DriftInfinite::new(
@@ -421,12 +416,6 @@ pub(crate) fn invoke(
         Mode::Giant(x) => x.command(&cmd),
         Mode::Lte(x) => x.command(&cmd),
         Mode::Rule(x) => x.command(world, &cmd),
-        Mode::StoryItem(x) => {
-            let request = x.decode_command(cmd);
-            x.apply(&mut LegacyModeContext(world), request)
-                .map_err(err)
-                .and_then(|reply| serde_json::to_value(reply).map_err(err))
-        }
         Mode::LicenseTargets(x) => x.command(world, &cmd),
         Mode::LicenseArrow(x) => x.command(&mut LegacyModeContext(world), cmd),
         Mode::Collision(x) => x.command(cmd).map_err(err),
@@ -472,7 +461,6 @@ pub(crate) fn invoke(
         Mode::Giant(x) => serde_json::to_value(x),
         Mode::Lte(x) => serde_json::to_value(x),
         Mode::Rule(x) => Ok(x.snapshot()),
-        Mode::StoryItem(x) => Ok(x.snapshot()),
         Mode::LicenseTargets(x) => Ok(x.snapshot()),
         Mode::LicenseArrow(_) => Ok(Value::Null),
         Mode::Collision(x) => serde_json::to_value(x),
@@ -573,15 +561,6 @@ pub(crate) fn scenario_info(
     put_scenario(world, id, fleet);
     result
 }
-pub(crate) fn scenario_observation(
-    world: &mut World,
-    id: u32,
-) -> Result<Vec<crate::scenario_ai::ScenarioObservation>, RuntimeError> {
-    let fleet = take_scenario(world, id)?;
-    let result = fleet.observe_in_world(world).map_err(err);
-    put_scenario(world, id, fleet);
-    result
-}
 pub(crate) fn scenario_pose(
     world: &World,
     id: u32,
@@ -669,7 +648,6 @@ pub fn stats(world: &World) -> Vec<f64> {
 /// Separate from the stable four generic counts: finite retained state details.
 pub fn detail_stats(world: &World) -> Vec<f64> {
     let mut scenario = [0.; 6];
-    let mut story = [0.; 6];
     let mut magnet_visual = [0.; 4];
     if let Some(owners) = world.get_resource::<ModeOwners>() {
         for mode in owners.states.values() {
@@ -677,11 +655,6 @@ pub fn detail_stats(world: &World) -> Vec<f64> {
                 Mode::Scenario(owner) => {
                     for (i, n) in owner.stats(world).into_iter().enumerate() {
                         scenario[i] += n;
-                    }
-                }
-                Mode::StoryItem(owner) => {
-                    for (i, n) in owner.stats().into_iter().enumerate() {
-                        story[i] += n;
                     }
                 }
                 Mode::MagnetVisual(owner) => {
@@ -693,11 +666,7 @@ pub fn detail_stats(world: &World) -> Vec<f64> {
             }
         }
     }
-    scenario
-        .into_iter()
-        .chain(story)
-        .chain(magnet_visual)
-        .collect()
+    scenario.into_iter().chain(magnet_visual).collect()
 }
 
 pub fn magnet_visual_placements(world: &World, id: u32) -> Option<Vec<(String, [f64; 16], bool)>> {

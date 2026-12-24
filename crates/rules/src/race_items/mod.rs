@@ -3,20 +3,23 @@
 use crate::item_presentation::{identity_mat4, place_world_matrix, FlightKind, ItemFlightState};
 use serde::Serialize;
 use std::collections::BTreeMap;
-pub(crate) mod acquisition;
+#[cfg(test)]
+mod acquisition;
 pub(crate) mod area_ufo;
 mod cloud;
-pub(crate) mod coins;
+#[cfg(test)]
+mod coins;
 pub use cloud::{Cloud, Goggles};
 mod devil;
 mod draw;
-pub(crate) mod enchant;
+#[cfg(test)]
+mod enchant;
 pub mod geometry;
 mod icons;
 mod mine;
 pub use mine::MineMotion;
 pub mod recovery;
-pub(crate) mod rocket;
+mod rocket;
 mod story_ai;
 pub use story_ai::StoryAi;
 mod talisman;

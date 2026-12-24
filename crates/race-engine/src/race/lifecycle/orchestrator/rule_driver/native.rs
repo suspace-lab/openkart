@@ -8,7 +8,6 @@ use crate::lifecycle_rules::{
 };
 use crate::race_ai::AiAccess;
 use crate::race_modes::{LessonAction, LessonObservation, ModeKernel};
-use crate::story_item_authority::{ItemDriver, LicenseSurfaceInput, StageSurfaceSample};
 use openkart_simulation::race_driver::DriverKernel;
 fn numerical<T>(run: impl FnOnce() -> Result<T, &'static str>) -> Result<T, RuntimeError> {
     run().map_err(error)
@@ -476,13 +475,7 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
     }
 }
 
-type Surface = (
-    f64,
-    openkart_simulation::race_driver::RouteEvent,
-    f64,
-    f64,
-    Vec<f64>,
-);
+type Surface = (f64, openkart_simulation::race_driver::RouteEvent, f64, f64);
 
 impl<K: core::Kernel> RaceRules<K> for Rules<'_, '_, '_, '_, '_, '_> {
     type Error = RuntimeError;
@@ -570,28 +563,7 @@ impl<K: core::Kernel> RaceRules<K> for Rules<'_, '_, '_, '_, '_, '_> {
             life.rule.as_mut().unwrap().scenario = Some(observed?);
         }
         let checkpoint = life.rule.as_ref().unwrap().bindings.checkpoint as u32;
-        let phase = life.word(0);
-        for (event_time, event, lap, speed, point) in events {
-            let authority = life.rule.as_ref().unwrap().bindings.item_authority as u32;
-            if authority != 0 {
-                let input = LicenseSurfaceInput {
-                    tag: &event.tag,
-                    phase,
-                    position: [point[0], -point[2], point[1]],
-                    stage: StageSurfaceSample {
-                        at: event_time,
-                        start_position: driver.initial_position(),
-                    },
-                    driver: ItemDriver {
-                        interaction: driver.interaction,
-                        scales: driver.collision_scale(),
-                    },
-                };
-                let events = self
-                    .modes
-                    .license_item_surface(driver.kernel(), authority, input)?;
-                life.rule.as_mut().unwrap().service_events.extend(events);
-            }
+        for (event_time, event, lap, speed) in events {
             if checkpoint != 0 && event.tag.starts_with("checkPoint") {
                 let elapsed = if life.state[3] != 0. {
                     life.state[4]
@@ -703,7 +675,6 @@ impl<K: core::Kernel> RaceRules<K> for Rules<'_, '_, '_, '_, '_, '_> {
                     event.clone(),
                     driver.route()?[1],
                     driver.kernel().buffer(1, 0, 0, 89, 1, None)?[0],
-                    driver.kernel().buffer(1, 0, 0, 0, 3, None)?,
                 ));
                 Ok(())
             },

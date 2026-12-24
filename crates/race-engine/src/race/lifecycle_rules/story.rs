@@ -1,9 +1,7 @@
 //! Story, license and time-attack orchestration with borrowed gameplay owners.
 mod phases;
 use super::*;
-use openkart_rules::lesson::{
-    LicenseFlags, LicenseObjective, LicenseObjectiveObservation, TargetFlags,
-};
+use openkart_rules::lesson::{LicenseObjective, LicenseObjectiveObservation, TargetFlags};
 
 // Optimization note (lifecycle-callback-continuations): callbacks retain exact original
 // synchronous seams, including nested bounded reentry and field setters. Rust
@@ -99,7 +97,6 @@ struct LinkedModes {
     knockout: Option<KnockoutSnapshot>,
     pursuit: Option<ChallengerSnapshot>,
     ai: Option<crate::scenario_ai::ScenarioInfo>,
-    items: Option<LicenseFlags>,
     coins: Option<crate::license_coins::CoinObservation>,
 }
 
@@ -189,7 +186,6 @@ fn story_wire(
         "knockoutState": modes.knockout,
         "pursuitState": modes.pursuit,
         "aiState": modes.ai,
-        "itemState": modes.items,
         "coinState": modes.coins,
     })
 }
@@ -268,14 +264,6 @@ impl StoryInit {
 }
 
 impl Story {
-    pub(super) fn rule_phase(&self) -> u32 {
-        if self.life.state[0].is_finite() {
-            self.life.state[0] as u32
-        } else {
-            0
-        }
-    }
-
     pub(super) fn new(init: StoryInit) -> Self {
         Self {
             kind: init.kind,
@@ -491,10 +479,6 @@ impl Story {
         if coins != 0 {
             self.linked_modes.coins = Some(world.coin_observation(coins)?);
         }
-        let items = self.config.item_authority;
-        if items != 0 {
-            self.linked_modes.items = Some(world.license_item_flags(items)?);
-        }
         let ai = self.config.ai;
         if ai != 0 {
             self.linked_modes.ai = Some(world.scenario_info(ai)?);
@@ -525,18 +509,6 @@ impl Story {
         }
         if let Some(state) = &self.linked_modes.coins {
             flags.coins_used = state.used_count();
-        }
-        if let Some(state) = &self.linked_modes.items {
-            flags.targets.clear();
-            flags
-                .targets
-                .extend(state.targets.iter().copied().map(Option::unwrap_or_default));
-            flags.magnet_used = state.item_uses.contains(&5);
-            flags.shield_blocked = state.shield_blocked.unwrap_or_default();
-            flags.devil_encountered = state.devil_encountered.unwrap_or_default();
-            flags.water_sequence_entered = state.water_sequence_entered.unwrap_or_default();
-            flags.slots_reordered = state.slots_reordered.unwrap_or_default();
-            flags.item_changed = state.item_changed.unwrap_or_default();
         }
         if let Some(state) = &self.linked_modes.ai {
             flags.ai_failed = state.failed;
@@ -747,45 +719,17 @@ mod observation_tests {
     }
 
     #[test]
-    fn linked_story_item_flags_preserve_missing_targets_and_used_item_codes() {
-        use crate::race_modes::{create, invoke, LegacyModeContext};
-
-        let mut world = World::new();
-        let targets = create(
-            &mut world,
-            "license-targets",
-            r#"{"sources":[{"name":"target1","transform":{"position":[0,0,0],"basis":[[1,0,0],[0,1,0],[0,0,1]]}}]}"#,
-        )
-        .unwrap();
-        let config = json!({"slots": 1, "players": [
-            {"id":"local"},
-            {"id":"ai-0", "targetHandle":targets, "targetIndex":0},
-            {"id":"ai-1", "targetHandle":targets, "targetIndex":1}
-        ]});
-        let items = create(&mut world, "story-item-authority", &config.to_string()).unwrap();
-        invoke(&mut world, targets, &json!({"op":"strike","index":0})).unwrap();
-        invoke(
-            &mut world,
-            items,
-            &json!({"op":"license-event","event":{"action":"cast","playerId":"local","item":5}}),
-        )
-        .unwrap();
-        let mut story =
-            Story::from_wire("story-lifecycle", &json!({"itemAuthorityHandle":items})).unwrap();
-        story
-            .refresh_links(&mut LegacyModeContext(&mut world), LinkedFrame::default())
-            .unwrap();
-
-        let public = invoke(&mut world, items, &json!({"op":"flags"})).unwrap().1;
-        assert_eq!(
-            public,
-            json!({"targets":[{"damage":true,"hit":true,"struck":true},null],"itemUses":[5]})
-        );
-        assert_eq!(story.snapshot()["itemState"], public);
-        let flags = story.linked_flags(StoryFlags::default());
+    fn story_flags_preserve_missing_targets_and_used_item_codes() {
+        let flags = StoryFlags::from_wire(&json!({
+            "targets": [{"hit":true,"damage":true,"struck":true}, null, {"damage":true}],
+            "itemUses": [7, 5]
+        }));
         assert!(flags.magnet_used);
-        assert_eq!(flags.targets.len(), 2);
-        assert!(flags.targets[0].hit && !flags.targets[1].hit);
+        assert_eq!(flags.targets.len(), 3);
+        assert!(flags.targets[0].hit && flags.targets[0].struck);
+        assert!(flags.targets[1] == TargetFlags::default());
+        assert!(flags.targets[2].damage);
+        assert!(!StoryFlags::magnet_used(&json!([7])));
     }
 
     #[test]
@@ -858,29 +802,6 @@ mod observation_tests {
                     "{kind} at {now}"
                 );
             }
-        }
-    }
-
-    #[test]
-    fn typed_story_phase_matches_the_public_snapshot_conversion() {
-        let mut owner = Owner::new("story-lifecycle", &json!({})).unwrap();
-        for phase in [
-            0.,
-            2.,
-            2.75,
-            -1.,
-            f64::from(u32::MAX) + 1.,
-            f64::INFINITY,
-            f64::NAN,
-        ] {
-            let Owner::Story(story) = &mut owner else {
-                unreachable!()
-            };
-            story.life.state[0] = phase;
-            assert_eq!(
-                owner.rule_phase(),
-                number_or_zero(&owner.snapshot()["phase"]) as u32
-            );
         }
     }
 }
@@ -999,16 +920,7 @@ mod license_contact_tests {
             .unwrap();
             story.life.state[0] = 2.;
             story.life.state[2] = 1000.;
-            story.linked_modes.items = Some(LicenseFlags {
-                targets: vec![],
-                item_uses: vec![5],
-                shield_blocked: None,
-                devil_encountered: None,
-                water_sequence_entered: None,
-                slots_reordered: Some(reordered),
-                item_changed: None,
-            });
-            let flags = story.linked_flags(StoryFlags::default());
+            let flags = StoryFlags::from_wire(&json!({"slotsReordered":reordered,"itemUses":[5]}));
             story
                 .racing(
                     &mut crate::race_modes::LegacyModeContext(&mut world),

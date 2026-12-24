@@ -13,16 +13,6 @@ fn add(a: V, b: V) -> V {
 fn scale(a: V, s: f64) -> V {
     a.map(|v| f(v * s))
 }
-fn dot(a: V, b: V) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn length(a: V) -> f64 {
-    f(f(dot(a, a)).sqrt())
-}
-fn unit(a: V) -> V {
-    let n = length(a);
-    a.map(|v| f(v / n))
-}
 fn native(p: V) -> V {
     [p[0], -p[2], p[1]]
 }
@@ -49,7 +39,8 @@ pub(crate) fn mine_placements(
     }
     Ok(points)
 }
-pub(crate) fn school_mine_placements(
+#[cfg(test)]
+fn school_mine_placements(
     p: V,
     right: V,
     up: V,
@@ -117,6 +108,7 @@ pub fn room_mine_placements(
     Ok(sites)
 }
 
+#[cfg(test)]
 // Cloud items sample the current route frame, then apply the authored distance
 // along its horizontal tangent.
 pub fn cloud_position<K: Kernel>(kernel: &mut K, actor: u32, distance: f64) -> Result<Option<V>> {
@@ -124,16 +116,14 @@ pub fn cloud_position<K: Kernel>(kernel: &mut K, actor: u32, distance: f64) -> R
         return Ok(None);
     };
     let forward = [frame[3], 0., frame[5]];
-    if length(forward) == 0. {
+    let length = f(f(forward[0] * forward[0] + forward[2] * forward[2]).sqrt());
+    if length == 0. {
         return Err("Cloud has no horizontal route direction");
     }
     Ok(Some(native(add(
         frame[..3].try_into().unwrap(),
-        scale(unit(forward), distance),
+        scale(forward.map(|v| f(v / length)), distance),
     ))))
-}
-pub fn route<K: Kernel>(k: &mut K, actor: u32) -> Result<V> {
-    route_ahead(k, actor, 200.)
 }
 pub fn route_ahead<K: Kernel>(k: &mut K, actor: u32, ahead: f64) -> Result<V> {
     let point = k
@@ -145,6 +135,7 @@ pub fn route_ahead<K: Kernel>(k: &mut K, actor: u32, ahead: f64) -> Result<V> {
     }
     Ok(p)
 }
+#[cfg(test)]
 pub fn stage_route<K: Kernel>(kernel: &mut K, start: V, distance: f64) -> Result<V> {
     let point = kernel.route(|route| route.sample_from_start(start, distance))?;
     Ok(native([point[0], point[1], point[2]]))
@@ -187,5 +178,29 @@ fn room_mines_drop_only_the_sites_that_miss_the_road() -> Result<()> {
     })?;
     assert!(none.is_empty());
     assert_eq!(misses, 1);
+    Ok(())
+}
+
+#[test]
+fn school_mines_reuse_the_center_projection_and_keep_partial_hits() -> Result<()> {
+    let mut rays = Vec::new();
+    let sites = school_mine_placements(
+        [1., 2., 3.],
+        [1., 0., 0.],
+        [0., 1., 0.],
+        |origin, direction| {
+            rays.push((origin, direction));
+            Ok((origin[0] >= 0.).then_some([origin[0], 0., origin[2]]))
+        },
+    )?;
+    assert_eq!(
+        rays,
+        [
+            ([1., 3., 3.], [0., -100., 0.]),
+            ([7., 5., 3.], [0., -50., 0.]),
+            ([-5., 5., 3.], [0., -50., 0.])
+        ]
+    );
+    assert_eq!(sites, [Some([7., -3., 0.]), Some([1., -3., 0.]), None]);
     Ok(())
 }

@@ -365,27 +365,15 @@ impl Actor {
                 let _ = w.route_cancel(job);
                 return Err("Scenario route surface binding missing");
             };
-            if config.school_team() && self.shared.actor == 1 {
-                // Team school route crossings dispatch from roster entry 1,
-                // including during countdown.
-                let item = match SchoolRoadAction::from_surface(tag) {
-                    Some(SchoolRoadAction::Cast(item)) => item,
-                    Some(SchoolRoadAction::Boost) => {
-                        self.start_boost(now, 3000);
-                        continue;
-                    }
-                    None => continue,
-                };
-                if self.school_roads.len() == 64 {
-                    let _ = w.route_cancel(job);
-                    return Err("School teammate road event capacity");
-                }
-                self.school_roads.push_back(SchoolRoadEntry {
-                    item,
-                    at: now,
-                    position: self.shared.state.position,
-                    matrix: self.shared.state.matrix,
-                });
+            // The teammate's boost can start even during countdown.
+            if config.school_team()
+                && self.shared.actor == 1
+                && tag
+                    .strip_prefix("event:")
+                    .unwrap_or(tag)
+                    .starts_with("boostAI")
+            {
+                self.start_boost(now, 3000);
             }
         }
         Ok(())

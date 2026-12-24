@@ -5,13 +5,10 @@ use super::*;
 use crate::license_coins::CoinObservation;
 use crate::lifecycle_rules::CheckpointSurface;
 use crate::race_ai::AiAccess;
-use crate::scenario_ai::{ScenarioInfo, ScenarioItems, ScenarioObservation};
-use crate::story_item_authority::{ItemContext, LicenseSurfaceInput, NativeItemEvent};
+use crate::scenario_ai::{ScenarioInfo, ScenarioObservation};
 use bevy::ecs::system::SystemParam;
 use core::Kernel as _;
-use openkart_rules::lesson::{LicenseFlags, TargetFlags, TargetObservation};
 use openkart_rules::lifecycle_rules::ModeBuffer;
-use openkart_rules::race_items::geometry;
 use openkart_simulation::app_runtime as core;
 
 pub(crate) trait ModeContext: ModeBuffer {
@@ -23,7 +20,6 @@ pub(crate) trait ModeContext: ModeBuffer {
     ) -> Result<(Lesson, Vec<LessonAction>), RuntimeError>;
     fn linked_rule(&mut self, id: u32) -> Result<&mut crate::lifecycle_rules::Owner, RuntimeError>;
     fn coin_observation(&self, id: u32) -> Result<CoinObservation, RuntimeError>;
-    fn license_item_flags(&self, id: u32) -> Result<LicenseFlags, RuntimeError>;
     fn scenario_info(&mut self, id: u32) -> Result<ScenarioInfo, RuntimeError>;
     fn scene_matrix(&mut self, scene: u32, node: u32) -> Option<[f64; 16]>;
     fn project_route(&mut self) -> core::Result<()>;
@@ -51,47 +47,6 @@ fn coin_observation(mode: Option<&Mode>) -> Result<CoinObservation, RuntimeError
     }
 }
 
-fn license_target_flags(
-    mode: Option<&Mode>,
-    index: usize,
-) -> Result<Option<TargetFlags>, RuntimeError> {
-    match mode {
-        Some(Mode::LicenseTargets(owner)) => Ok(owner.flags_at(index)),
-        Some(_) => Err(err("Foreign native license target owner")),
-        None => Err(err("Stale gameplay owner")),
-    }
-}
-
-fn license_target_observation<C: ModeContext>(
-    mode: &mut Mode,
-    context: &mut C,
-    index: usize,
-) -> Result<TargetObservation, RuntimeError> {
-    match mode {
-        Mode::LicenseTargets(owner) => owner.observe(context, index),
-        _ => Err(err("Foreign native license target owner")),
-    }
-}
-
-fn strike_license_target(mode: Option<&mut Mode>, index: usize) -> Result<(), RuntimeError> {
-    match mode {
-        Some(Mode::LicenseTargets(owner)) => owner.strike(index),
-        Some(_) => Err(err("Foreign native license target owner")),
-        None => Err(err("Stale gameplay owner")),
-    }
-}
-
-fn license_item_flags<C: ItemContext>(
-    mode: Option<&Mode>,
-    context: &C,
-) -> Result<LicenseFlags, RuntimeError> {
-    match mode {
-        Some(Mode::StoryItem(owner)) => owner.license_flags(context).map_err(err),
-        Some(_) => Err(err("Foreign native story item owner")),
-        None => Err(err("Stale gameplay owner")),
-    }
-}
-
 impl ModeContext for LegacyModeContext<'_> {
     fn advance_lesson(
         &mut self,
@@ -114,13 +69,6 @@ impl ModeContext for LegacyModeContext<'_> {
     }
     fn coin_observation(&self, id: u32) -> Result<CoinObservation, RuntimeError> {
         coin_observation(self.0.resource::<ModeOwners>().states.get(&id))
-    }
-    fn license_item_flags(&self, id: u32) -> Result<LicenseFlags, RuntimeError> {
-        let mode = self
-            .0
-            .get_resource::<ModeOwners>()
-            .and_then(|owners| owners.states.get(&id));
-        license_item_flags(mode, self)
     }
     fn scenario_info(&mut self, id: u32) -> Result<ScenarioInfo, RuntimeError> {
         super::scenario_info(self.0, id)
@@ -159,90 +107,6 @@ impl ModeBuffer for LegacyModeContext<'_> {
     }
 }
 
-impl ItemContext for LegacyModeContext<'_> {
-    fn rule_phase(&self, id: u32) -> Result<u32, String> {
-        (|| super::lifecycle_rule(self.0, id).map(crate::lifecycle_rules::Owner::rule_phase))()
-            .map_err(item_context_error)
-    }
-    fn license_target_flags(&self, id: u32, index: usize) -> Result<Option<TargetFlags>, String> {
-        (|| {
-            let mode = self
-                .0
-                .get_resource::<ModeOwners>()
-                .and_then(|owners| owners.states.get(&id));
-            license_target_flags(mode, index)
-        })()
-        .map_err(item_context_error)
-    }
-    fn strike_license_target(&mut self, id: u32, index: usize) -> Result<(), String> {
-        (|| {
-            let mode = self
-                .0
-                .get_resource_mut::<ModeOwners>()
-                .and_then(|owners| owners.into_inner().states.get_mut(&id));
-            strike_license_target(mode, index)
-        })()
-        .map_err(item_context_error)
-    }
-    fn license_target_observation(
-        &mut self,
-        id: u32,
-        index: usize,
-    ) -> Result<TargetObservation, String> {
-        (|| {
-            let mut mode = self
-                .0
-                .resource_mut::<ModeOwners>()
-                .states
-                .remove(&id)
-                .ok_or_else(|| err("Stale gameplay owner"))?;
-            let result = license_target_observation(&mut mode, self, index);
-            self.0.resource_mut::<ModeOwners>().states.insert(id, mode);
-            result
-        })()
-        .map_err(item_context_error)
-    }
-    fn scenario_observation(&mut self, id: u32) -> Result<Vec<ScenarioObservation>, String> {
-        (|| super::scenario_observation(self.0, id))().map_err(item_context_error)
-    }
-    fn scenario_items<T>(
-        &mut self,
-        id: u32,
-        run: impl FnOnce(&mut dyn ScenarioItems) -> Result<T, &'static str>,
-    ) -> Result<T, String> {
-        (|| {
-            let mut fleet = super::take_scenario(self.0, id)?;
-            let result = fleet.with_items_in_world(self.0, run).map_err(err);
-            super::put_scenario(self.0, id, fleet);
-            result
-        })()
-        .map_err(item_context_error)
-    }
-    fn item_driver_state(&mut self, session: u32, race: u32) -> Result<(bool, [f64; 3]), String> {
-        (|| {
-            crate::race_lifecycle::inspect_driver(self.0, session, race, |driver| {
-                Ok((driver.interaction, driver.collision_scale()))
-            })
-        })()
-        .map_err(item_context_error)
-    }
-    fn item_route(&mut self, actor: u32) -> core::Result<[f64; 3]> {
-        core::with_kernel(self.0, |kernel| geometry::route(kernel, actor))
-    }
-    fn item_stage_route(&mut self, start: [f64; 3], distance: f64) -> core::Result<[f64; 3]> {
-        core::with_kernel(self.0, |kernel| {
-            geometry::stage_route(kernel, start, distance)
-        })
-    }
-    fn item_cloud_position(&mut self, actor: u32, distance: f64) -> core::Result<Option<[f64; 3]>> {
-        core::with_kernel(self.0, |kernel| {
-            geometry::cloud_position(kernel, actor, distance)
-        })
-    }
-    fn item_map_position(&mut self, scene: u32, node: u32) -> Option<[f64; 3]> {
-        core::scenes::client_matrix(self.0, scene, node).map(|v| [v[12], v[13], v[14]])
-    }
-}
 #[derive(SystemParam)]
 pub(crate) struct ModeReadParams<'w> {
     owners: Res<'w, ModeOwners>,
@@ -388,12 +252,6 @@ impl<'w, 's> ModeParams<'w, 's> {
     }
 }
 impl ModeFrame<'_, '_, '_> {
-    fn rule_phase(&self, id: u32) -> Result<u32, RuntimeError> {
-        match self.states.get(&id) {
-            Some(Mode::Rule(owner)) => Ok(owner.rule_phase()),
-            _ => Err(err("Foreign native rule binding")),
-        }
-    }
     pub(crate) fn with_scenario<R>(
         &mut self,
         id: u32,
@@ -578,32 +436,6 @@ impl ModeFrame<'_, '_, '_> {
         result
     }
 
-    pub(crate) fn license_item_surface<K: core::Kernel>(
-        &mut self,
-        kernel: &mut K,
-        id: u32,
-        input: LicenseSurfaceInput<'_>,
-    ) -> Result<Vec<NativeItemEvent>, RuntimeError> {
-        let value = self
-            .states
-            .remove(&id)
-            .ok_or_else(|| err("Stale gameplay owner"))?;
-        let result = match &mut *value {
-            Mode::StoryItem(authority) => {
-                let mut context = ModeKernel {
-                    frame: self,
-                    kernel,
-                };
-                authority
-                    .license_surface_native(&mut context, input)
-                    .map_err(err)
-            }
-            _ => Err(err("Foreign native story item authority")),
-        };
-        self.states.insert(id, value);
-        result
-    }
-
     pub(crate) fn checkpoint_surface(
         &mut self,
         id: u32,
@@ -664,12 +496,6 @@ impl ModeFrame<'_, '_, '_> {
                 Mode::Giant(x) => x.command(cmd),
                 Mode::Lte(x) => x.command(cmd),
                 Mode::Rule(x) => x.command_with(&mut context, cmd),
-                Mode::StoryItem(x) => {
-                    let request = x.decode_command(cmd);
-                    x.apply(&mut context, request)
-                        .map_err(err)
-                        .and_then(|reply| serde_json::to_value(reply).map_err(err))
-                }
                 Mode::LicenseTargets(x) => x.command_with(&mut context, cmd),
                 Mode::LicenseArrow(x) => x.command(&mut context, cmd),
                 Mode::Slipstream(x) => x.command_with(&mut context, cmd),
@@ -728,7 +554,6 @@ impl ModeFrame<'_, '_, '_> {
             Mode::Giant(x) => serde_json::to_value(x),
             Mode::Lte(x) => serde_json::to_value(x),
             Mode::Rule(x) => Ok(x.snapshot()),
-            Mode::StoryItem(x) => Ok(x.snapshot()),
             Mode::LicenseTargets(x) => Ok(x.snapshot()),
             Mode::LicenseArrow(_) => Ok(Value::Null),
             Mode::Collision(x) => serde_json::to_value(x),
@@ -803,9 +628,6 @@ impl<K: core::Kernel> ModeContext for ModeKernel<'_, '_, '_, '_, K> {
     fn coin_observation(&self, id: u32) -> Result<CoinObservation, RuntimeError> {
         coin_observation(self.frame.states.get(&id).map(|mode| &**mode))
     }
-    fn license_item_flags(&self, id: u32) -> Result<LicenseFlags, RuntimeError> {
-        license_item_flags(self.frame.states.get(&id).map(|mode| &**mode), self)
-    }
     fn scenario_info(&mut self, id: u32) -> Result<ScenarioInfo, RuntimeError> {
         self.frame.scenario_info(id, self.kernel)
     }
@@ -854,78 +676,6 @@ impl<K: core::Kernel> ModeBuffer for ModeKernel<'_, '_, '_, '_, K> {
         v: Option<&[f64]>,
     ) -> core::Result<Vec<f64>> {
         self.kernel.buffer(d, k, id, o, n, v)
-    }
-}
-
-impl<K: core::Kernel> ItemContext for ModeKernel<'_, '_, '_, '_, K> {
-    fn rule_phase(&self, id: u32) -> Result<u32, String> {
-        (|| self.frame.rule_phase(id))().map_err(item_context_error)
-    }
-    fn license_target_flags(&self, id: u32, index: usize) -> Result<Option<TargetFlags>, String> {
-        (|| license_target_flags(self.frame.states.get(&id).map(|mode| &**mode), index))()
-            .map_err(item_context_error)
-    }
-    fn license_target_observation(
-        &mut self,
-        id: u32,
-        index: usize,
-    ) -> Result<TargetObservation, String> {
-        (|| {
-            let mode = self
-                .frame
-                .states
-                .remove(&id)
-                .ok_or_else(|| err("Stale gameplay owner"))?;
-            let result = license_target_observation(mode, self, index);
-            self.frame.states.insert(id, mode);
-            result
-        })()
-        .map_err(item_context_error)
-    }
-    fn strike_license_target(&mut self, id: u32, index: usize) -> Result<(), String> {
-        (|| {
-            strike_license_target(
-                self.frame.states.get_mut(&id).map(|mode| &mut **mode),
-                index,
-            )
-        })()
-        .map_err(item_context_error)
-    }
-    fn scenario_observation(&mut self, id: u32) -> Result<Vec<ScenarioObservation>, String> {
-        (|| self.frame.scenario_observation(id, self.kernel))().map_err(item_context_error)
-    }
-    fn scenario_items<T>(
-        &mut self,
-        id: u32,
-        run: impl FnOnce(&mut dyn ScenarioItems) -> Result<T, &'static str>,
-    ) -> Result<T, String> {
-        (|| {
-            self.frame.with_scenario(id, |frame, fleet| {
-                frame
-                    .scenario
-                    .with_items(fleet, self.kernel, run)
-                    .map_err(err)
-            })
-        })()
-        .map_err(item_context_error)
-    }
-    fn item_driver_state(&mut self, _session: u32, _race: u32) -> Result<(bool, [f64; 3]), String> {
-        (|| Err(err("Native item phase requires the borrowed Driver facts")))()
-            .map_err(item_context_error)
-    }
-    fn item_route(&mut self, actor: u32) -> core::Result<[f64; 3]> {
-        geometry::route(self.kernel, actor)
-    }
-    fn item_stage_route(&mut self, start: [f64; 3], distance: f64) -> core::Result<[f64; 3]> {
-        geometry::stage_route(self.kernel, start, distance)
-    }
-    fn item_cloud_position(&mut self, actor: u32, distance: f64) -> core::Result<Option<[f64; 3]>> {
-        geometry::cloud_position(self.kernel, actor, distance)
-    }
-    fn item_map_position(&mut self, scene: u32, node: u32) -> Option<[f64; 3]> {
-        self.kernel
-            .scene_client_matrix(scene, node)
-            .map(|v| [v[12], v[13], v[14]])
     }
 }
 
@@ -1047,8 +797,4 @@ mod tests {
         );
         assert_eq!(owners.states.len(), 2);
     }
-}
-
-fn item_context_error(error: RuntimeError) -> String {
-    error.into_message()
 }

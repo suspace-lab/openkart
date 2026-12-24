@@ -3,7 +3,6 @@
 //! duplicated lifecycle. The fifteen-number lifecycle remains an observation.
 use super::*;
 use crate::lifecycle_rules::{DriverRuleBindings, StoryAction, StorySnapshot};
-use crate::story_item_authority::NativeItemEvent;
 pub(crate) mod native;
 #[cfg(test)]
 mod sideband_tests;
@@ -40,7 +39,6 @@ pub struct RuleBinding {
     state: Option<StorySnapshot>,
     actions: Vec<StoryAction>,
     scenario: Option<Vec<crate::scenario_ai::ScenarioObservation>>,
-    service_events: Vec<NativeItemEvent>,
     admitted: bool,
     pending_frame: Option<PreparedFrame>,
 }
@@ -139,16 +137,7 @@ pub fn configure_rule(
                 config.handle,
                 &json!({"op":"accepts-surface","surface":surface,"config":wire}),
             )?;
-            let authority = bindings.item_authority as u32;
-            let accepted = accepted == Value::Bool(true)
-                || authority != 0
-                    && crate::race_modes::invoke(
-                        world,
-                        authority,
-                        &json!({"op":"license-accepts-surface","surface":surface}),
-                    )?
-                    .1 == Value::Bool(true);
-            if !accepted {
+            if accepted != Value::Bool(true) {
                 return Err(error("Unregistered native rule event"));
             }
             registered.push(surface.clone());
@@ -165,18 +154,6 @@ pub fn configure_rule(
             if accepted != Value::Bool(true) {
                 return Err(error("Unregistered native checkpoint event"));
             }
-        }
-        let authority = bindings.item_authority as u32;
-        if authority != 0
-            && crate::race_modes::invoke(
-                world,
-                authority,
-                &json!({"op":"license-accepts-surface","surface":surface}),
-            )?
-            .1 == Value::Bool(true)
-            && !registered.contains(surface)
-        {
-            registered.push(surface.clone());
         }
         // Scenario boost tags require their own resident scenario dispatcher.
         if surface.starts_with("boostAI") && bindings.ai == 0 {
@@ -210,7 +187,6 @@ pub fn configure_rule(
                 state: None,
                 actions: vec![],
                 scenario: None,
-                service_events: vec![],
                 admitted,
                 pending_frame: None,
             });
@@ -247,28 +223,24 @@ fn resident_value(
     state: Option<&StorySnapshot>,
     actions: &[StoryAction],
     scenario: Option<&[crate::scenario_ai::ScenarioObservation]>,
-    service_events: &[NativeItemEvent],
 ) -> Value {
     json!({
         "state": state.map(StorySnapshot::wire),
         "actions": actions,
         "ai": scenario,
-        "serviceEvents": service_events,
     })
 }
 pub(super) fn observe_resident(life: &mut Lifecycle) -> Option<Value> {
     let rule = life.rule.as_mut()?;
-    let service_events = std::mem::take(&mut rule.service_events);
     Some(resident_value(
         rule.state.as_ref(),
         &rule.actions,
         rule.scenario.as_deref(),
-        &service_events,
     ))
 }
 /// Observe the resident rule without building JSON on unchanged frames. The
 /// cache is invalidated by generation/reset/mutation owners like the old Value
-/// payload, while one-shot actions and service events always force emission.
+/// payload, while one-shot actions always force emission.
 pub(crate) fn observe_resident_sideband(
     life: &mut Lifecycle,
     generation: u32,
@@ -277,8 +249,7 @@ pub(crate) fn observe_resident_sideband(
     let Some(rule) = life.rule.as_mut() else {
         return RuleSidebandObservation::Absent;
     };
-    let service_events = std::mem::take(&mut rule.service_events);
-    let one_shot = !rule.actions.is_empty() || !service_events.is_empty();
+    let one_shot = !rule.actions.is_empty();
     if !one_shot
         && cached.is_some_and(|cache| {
             cache.generation == generation
@@ -291,12 +262,7 @@ pub(crate) fn observe_resident_sideband(
     #[cfg(test)]
     crate::race_frame::test_probe::RULE_VALUE_BUILDS
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let value = resident_value(
-        rule.state.as_ref(),
-        &rule.actions,
-        rule.scenario.as_deref(),
-        &service_events,
-    );
+    let value = resident_value(rule.state.as_ref(), &rule.actions, rule.scenario.as_deref());
     RuleSidebandObservation::Emit {
         value,
         cache: RuleObservationCache {

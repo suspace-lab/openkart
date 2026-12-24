@@ -147,9 +147,6 @@ impl Owner {
     pub fn snapshot(&self) -> Value {
         json!({"targets":self.targets.iter().map(Target::flags).collect::<Vec<_>>()})
     }
-    pub(crate) fn flags_at(&self, index: usize) -> Option<TargetFlags> {
-        self.targets.get(index).map(Target::flags)
-    }
 
     pub(crate) fn strike(&mut self, index: usize) -> Result<(), RuntimeError> {
         let target = self
@@ -159,15 +156,6 @@ impl Owner {
         target.struck = true;
         target.hit = target.damage;
         Ok(())
-    }
-
-    pub(crate) fn observe<C: crate::race_modes::ModeContext>(
-        &mut self,
-        world: &mut C,
-        index: usize,
-    ) -> Result<TargetObservation, RuntimeError> {
-        self.bind(world)?;
-        self.observation(index)
     }
 
     fn observation(&self, index: usize) -> Result<TargetObservation, RuntimeError> {
@@ -333,7 +321,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn typed_target_observation_preserves_the_public_query() {
+    fn target_query_and_strike_preserve_pose_and_flags() {
         let mut owner = Owner {
             targets: vec![Target {
                 index: 0,
@@ -342,21 +330,24 @@ mod tests {
                 position: [2., -3., 4.],
                 matrix: [0.; 16],
                 quaternion: [0., 0., 0., 1.],
-                hit: true,
-                struck: true,
+                hit: false,
+                struck: false,
                 route: 31.25,
             }],
             bound: true,
             total_laps: 1,
         };
         let mut world = World::new();
-        let observed = owner
-            .observe(&mut crate::race_modes::LegacyModeContext(&mut world), 0)
+        owner
+            .command(&mut world, &json!({"op":"strike","index":0}))
             .unwrap();
+        assert_eq!(
+            owner.snapshot()["targets"][0],
+            json!({"hit":true,"struck":true,"damage":true})
+        );
         let wire = owner
             .command(&mut world, &json!({"op":"query","index":0}))
             .unwrap();
-        assert_eq!(json!(observed), wire);
         assert_eq!(
             wire,
             json!({

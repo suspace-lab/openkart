@@ -2,6 +2,8 @@
 
 核对基准为 `88970ac9979c768a7eb4c8744078886c3433a6b4`。这份索引配合[退役清单](item-retirement-audit.zh-CN.md#a93-旧服务整体删除清单)和[权威清单](item-authority.zh-CN.md#a84-合成向量去向清单)使用。仅记录基准时**尚无核心测试直接验证该 ID** 的 96 条。其他 82 条已有核心断言。正式规则以 P3563 为准。
 
+**A9.4 已退役旧服务。** 下表 96 条仅归档，旧测试和完整实现可按[基准提交找回](item-retirement-audit.zh-CN.md#找回当时的实现)。
+
 每个 ID 在下表只出现一次。按 ID 在[原始向量](../crates/rules/tests/fixtures/classic-item-authority-vectors.json)查完整输入、抽值、时间和预期，按编号在[合成参数](../crates/rules/tests/fixtures/synthetic-item-rules.json)查表。文中时间均为毫秒，编号对照[道具图标](../crates/rules/src/race_items/icons.rs)。合成预期只能说明旧服务做过什么。涉及原版玩法时仍需另核实资源和正式调用。
 
 ## 复用现有实现的 50 条

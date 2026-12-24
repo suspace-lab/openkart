@@ -19,7 +19,5 @@ pub mod magnet;
 pub mod race_items;
 pub mod race_lifecycle;
 pub mod scenario_ai;
-pub mod special_slot;
-pub mod story_item_authority;
 pub mod warp;
 pub mod wire;

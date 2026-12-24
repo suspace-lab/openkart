@@ -1,7 +1,9 @@
 use serde_json::Value;
+#[cfg(test)]
 use std::collections::BTreeMap;
 
 /// Read non-null rows keyed by canonical decimal IDs.
+#[cfg(test)]
 pub(crate) fn by_id<T>(wire: &Value, read: impl Fn(&Value) -> T) -> BTreeMap<i32, T> {
     wire.as_object()
         .into_iter()
