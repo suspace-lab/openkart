@@ -22,20 +22,13 @@ impl MagnetBody {
         aim(self, Vector::new(target))
     }
 
+    /// Keep sight checks in f64. Only the aim calculation rounds to f32.
+    pub fn position_from_words(words: &[f64]) -> [f64; 3] {
+        std::array::from_fn(|i| if words[i].is_finite() { words[i] } else { 0. })
+    }
+
     pub fn from_words(words: &[f64]) -> Self {
-        // The former driver adapter encoded nonfinite body components as null.
-        // Keep that admission behavior while reading the borrowed words directly.
-        let lane = |start| {
-            let number = |index: usize| {
-                let value = words[index];
-                if value.is_finite() {
-                    value
-                } else {
-                    0.
-                }
-            };
-            Vector::new([number(start), number(start + 1), number(start + 2)])
-        };
+        let lane = |start: usize| Vector::new(Self::position_from_words(&words[start..]));
         Self {
             position: lane(0),
             forward: lane(12),
@@ -445,4 +438,13 @@ pub enum MagnetReply {
     Misfire(bool),
     Effects(Vec<MagnetEvent>),
     Inventory(u32),
+}
+
+#[test]
+fn sight_position_preserves_precision_and_sanitizes_each_coordinate() {
+    let x = 30. + 1e-9;
+    assert_eq!(
+        MagnetBody::position_from_words(&[x, f64::NAN, f64::INFINITY]),
+        [x, 0., 0.]
+    );
 }

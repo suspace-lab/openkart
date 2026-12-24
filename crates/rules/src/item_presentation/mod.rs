@@ -32,16 +32,7 @@ const IDENTITY_MAT4: Mat4 = [
     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];
 
-/// In-World owner for per-race high-frequency item presentation state.
-///
-/// Hosted directly inside the Main World's `DrivingKernel` / `RuleState` component
-/// (no nested `bevy::ecs::World` or sub-`Schedule` allocation) and released with
-/// the owning race session.
-// Deferred optimization (item-presentation-binary-reply): `ItemAuthority` `update`/`render`
-// still serialize a single compact JSON batch per frame (already eliminating
-// per-effect `anchor` and `map-item-place` round-trips). If profiling shows the
-// single batch JSON to be hot, replace it with a typed float buffer or direct
-// scene-node pose binding.
+/// Per-race state for item effects, projectiles and participant poses.
 pub struct ItemPresentation {
     now_ms: f64,
     poses: ParticipantPoseCache,

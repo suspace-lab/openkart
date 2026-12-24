@@ -3,7 +3,7 @@
 use openkart_simulation::race_driver::{HitRecoveryProfile, RecoveryGrades};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum RecoveryProfile {
+enum RecoveryProfile {
     #[default]
     Legacy,
     Classic,
@@ -18,7 +18,7 @@ pub(crate) enum RecoveryProfile {
 
 impl RecoveryProfile {
     /// Decode semantic, parameter-mapping, and era-compatible recovery profile labels.
-    pub(crate) fn from_label(value: &str) -> Option<Self> {
+    fn from_label(value: &str) -> Option<Self> {
         match value {
             "legacy" => Some(Self::Legacy),
             "classic" | "p872" => Some(Self::Classic),
@@ -39,51 +39,35 @@ impl RecoveryProfile {
         }
     }
 
-    pub(crate) fn tracks_hit_input(self) -> bool {
-        self != Self::Legacy
-    }
-
-    pub(crate) fn accepts_hit(self, item: u32, on_map: bool) -> bool {
-        if !on_map && matches!(item, 4 | 9 | 37) {
-            return self.extension_ms() > 0.;
+    fn accepts_hit(self, item: u32) -> bool {
+        if matches!(item, 4 | 9 | 37) {
+            return self.extended();
         }
         if matches!(self, Self::RecoveryV1 | Self::RecoveryV1Extended) {
             // Waterwork-class hits require the extended profile; item identifiers
             // follow the documented item table.
-            let extended = self == Self::RecoveryV1Extended;
-            return if on_map {
-                [17, 45].contains(&item) || (extended && item == 37)
-            } else {
-                [7, 17, 32, 33, 45].contains(&item)
-                    || (extended && [13, 19, 21, 22, 27, 28, 29, 34, 35].contains(&item))
-            };
+            return matches!(item, 7 | 17 | 32 | 33 | 45)
+                || (self == Self::RecoveryV1Extended
+                    && matches!(item, 13 | 19 | 21 | 22 | 27 | 28 | 29 | 34 | 35));
         }
         let later_recovery = matches!(
             self,
             Self::RecoveryV3 | Self::RecoveryV3Extended | Self::RecoveryV3More
         );
-        if on_map {
-            [17, 45].contains(&item) || (later_recovery && item == 37)
-        } else {
-            [7, 17, 32, 33, 45].contains(&item)
-                || (later_recovery && item == 29)
-                || (self == Self::RecoveryV2Extended && item == 27)
-                || (self == Self::RecoveryV3More && [13, 27, 34].contains(&item))
-        }
+        [7, 17, 32, 33, 45].contains(&item)
+            || (later_recovery && item == 29)
+            || (self == Self::RecoveryV2Extended && item == 27)
+            || (self == Self::RecoveryV3More && [13, 27, 34].contains(&item))
     }
 
-    pub(crate) fn extension_ms(self) -> f64 {
-        if matches!(
+    fn extended(self) -> bool {
+        matches!(
             self,
             Self::RecoveryV1Extended
                 | Self::RecoveryV2Extended
                 | Self::RecoveryV3Extended
                 | Self::RecoveryV3More
-        ) {
-            2000.
-        } else {
-            0.
-        }
+        )
     }
 }
 
@@ -114,7 +98,7 @@ pub fn landing_boost(item: u32, authored_ms: Option<u32>) -> Option<(u32, Recove
     let threshold = |profiles: &[RecoveryProfile]| {
         profiles
             .iter()
-            .position(|p| p.accepts_hit(item, false))
+            .position(|p| p.accepts_hit(item))
             .map(|i| i as u8)
     };
     let late = threshold(&[RecoveryV3, RecoveryV3Extended, RecoveryV3More])?;
@@ -162,4 +146,85 @@ fn hit_recovery_profile_prefers_the_label_over_the_vehicle_fallback() {
     assert_eq!(hit_recovery_profile(None, true, false), Early);
     assert_eq!(hit_recovery_profile(None, false, true), Late);
     assert_eq!(hit_recovery_profile(Some("recovery-v2"), true, true), Mid);
+}
+
+#[test]
+fn water_hits_and_special_bombs_keep_their_vehicle_thresholds() {
+    use RecoveryProfile::*;
+    for profile in [
+        Classic,
+        RecoveryV1,
+        RecoveryV1Extended,
+        RecoveryV2,
+        RecoveryV2Extended,
+        RecoveryV3,
+        RecoveryV3Extended,
+        RecoveryV3More,
+    ] {
+        assert!(profile.accepts_hit(7));
+        let extended = matches!(
+            profile,
+            RecoveryV1Extended | RecoveryV2Extended | RecoveryV3Extended | RecoveryV3More
+        );
+        for item in [4, 9, 37] {
+            assert_eq!(
+                profile.accepts_hit(item),
+                extended,
+                "{profile:?} item {item}"
+            );
+        }
+    }
+    for item in [13, 27] {
+        assert!(!RecoveryV1.accepts_hit(item));
+        assert!(RecoveryV1Extended.accepts_hit(item));
+    }
+}
+
+#[test]
+fn mapped_vehicle_grades_select_the_driver_recovery_profile() {
+    use HitRecoveryProfile::*;
+    use RecoveryProfile::*;
+    for grade in 0..=9 {
+        for (extension, more) in [(false, false), (true, false), (false, true)] {
+            let input = serde_json::json!({
+                "parameters": {
+                    "mass":100., "useTransformBooster":0., "motorcycleType":0.,
+                    "useExtendedAfterBooster": u8::from(extension),
+                    "useExtendedAfterBoosterMore":u8::from(more),
+                    "draftTick":2000., "draftMulAccelFactor":1.02, "teamBoosterTime":3000.
+                },
+                "presentation":{"autoChargeLowSpeed":0., "driftGaugeReset":false, "wheelPosition":0.8},
+                "engineGrade":7., "resourceVersion":"p3553", "drivingGrade":grade
+            });
+            let mapping = openkart_resources::parameters::apply("kartMapping", &input).unwrap();
+            let label = mapping["itemRecoveryProfile"].as_str();
+            let profile = match grade {
+                4 | 5 if extension => Some(RecoveryV1Extended),
+                4 | 5 => Some(RecoveryV1),
+                6 | 7 if extension => Some(RecoveryV2Extended),
+                6 | 7 => Some(RecoveryV2),
+                8 | 9 if more => Some(RecoveryV3More),
+                8 | 9 if extension => Some(RecoveryV3Extended),
+                8 | 9 => Some(RecoveryV3),
+                _ => None,
+            };
+            assert_eq!(
+                label.map(|v| RecoveryProfile::from_label(v).unwrap()),
+                profile,
+                "grade {grade}"
+            );
+            let expected = match grade {
+                4 | 5 if extension => EarlyExtended,
+                4 | 5 => Early,
+                6 | 7 if extension => MidExtended,
+                6 | 7 => Mid,
+                _ => Late,
+            };
+            assert_eq!(
+                hit_recovery_profile(label, false, extension),
+                expected,
+                "grade {grade} {label:?}"
+            );
+        }
+    }
 }

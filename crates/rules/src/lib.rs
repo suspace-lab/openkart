@@ -9,7 +9,6 @@ pub mod dead_racing;
 pub mod flag_race;
 pub mod ghost_pose;
 pub mod input_edge;
-pub mod item_authority;
 pub mod item_presentation;
 pub mod json_number;
 pub mod lesson;

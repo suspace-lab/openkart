@@ -135,7 +135,6 @@ impl SimulationParams<'_, '_> {
         session: u32,
         race: u32,
         command: &serde_json::Value,
-        item_participants: &ItemParticipants,
     ) -> Result<(FrameResult, serde_json::Value), RuntimeError> {
         let entity = self.owners.entity(session, race)?;
         let (_, mut life) = self
@@ -150,7 +149,7 @@ impl SimulationParams<'_, '_> {
             modes: &mut modes,
             replay: &mut self.replay,
         }
-        .command(&mut state, &mut driver, command, item_participants)
+        .command(&mut state, &mut driver, command)
     }
     pub(crate) fn command_multiplayer(
         &mut self,
@@ -158,7 +157,6 @@ impl SimulationParams<'_, '_> {
         race: u32,
         c: &serde_json::Value,
         magnet_rows: Option<Vec<crate::replay_runtime::MagnetRankRow>>,
-        item_participants: ItemParticipants,
     ) -> Result<MultiplayerReply, RuntimeError> {
         let entity = self.owners.entity(session, race)?;
         let (_, mut life) = self
@@ -212,12 +210,8 @@ impl SimulationParams<'_, '_> {
                 }
                 _ => {
                     let input = clock.input.command(0, &[])?;
-                    value = multi.command(
-                        c,
-                        &input[16..24],
-                        clock.input.forward_reverse_swapped(),
-                        item_participants,
-                    )?;
+                    value =
+                        multi.command(c, &input[16..24], clock.input.forward_reverse_swapped())?;
                 }
             }
             Ok(value)
@@ -356,9 +350,6 @@ fn advance_multiplayer<K: core::Kernel, A: crate::race_ai::AiAccess>(
         resident::cancel(clock, &mut multi.driver, false)?;
     }
     let flag_restarting = multi.flag_restarting(input_frame.now);
-    if !flag_restarting {
-        multi.advance_item_input_edges(&input_frame.edges, input_frame.now);
-    }
     let subdivide = !flag_restarting && multi.can_subdivide_local_frame(input_frame.now);
     let end = core::number_word(input_frame.now);
     let mut timeline =
@@ -427,7 +418,7 @@ fn dispatch_multiplayer_edge<K: core::Kernel, A: crate::race_ai::AiAccess>(
         return Ok(false);
     };
     if !flag_restarting {
-        for (code, direction, buttons) in edge.commands(multi.handles_item_commands_in_host()) {
+        for (code, direction, buttons) in edge.commands() {
             multi.apply_driving_command(
                 code,
                 direction,
@@ -509,6 +500,16 @@ mod resident_tests {
             r#"{"slotCount":2,"bodyScale":1,"surfaces":[""]}"#,
         )
         .unwrap();
+        for command in [
+            r#"{"op":"item-authority-configure"}"#,
+            r#"{"op":"item-authority"}"#,
+        ] {
+            let err = super::super::command_multiplayer(&mut world, 7, race, command).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "Unknown native multiplayer semantic command"
+            );
+        }
         world
             .get_mut::<Lifecycle>(entity)
             .unwrap()
@@ -875,7 +876,16 @@ mod resident_tests {
         core::in_world(&mut world, core::reset);
     }
     #[test]
-    fn rule_item_advance_ingests_edges_and_gates_host_item_commands() {
+    fn rule_advance_reorders_without_using_booster_when_throttle_is_released() {
+        check_driver_edges(false, [14., 6.]);
+    }
+
+    #[test]
+    fn rule_advance_dispatches_driver_edges_after_frame_begin() {
+        check_driver_edges(true, [14., -1.]);
+    }
+
+    fn check_driver_edges(throttle: bool, expected_slots: [f64; 2]) {
         let (mut world, race, entity) = fixture();
         crate::race_frame::configure(
             &mut world,
@@ -910,63 +920,14 @@ mod resident_tests {
             .to_string(),
         )
         .unwrap();
-        super::super::command_rule(
-            &mut world,
-            7,
-            race,
-            &serde_json::json!({
-                "op": "item-authority-configure",
-                "config": {
-                    "localId": "local",
-                    "roomId": "story",
-                    "raceId": "story",
-                    "roster": [],
-                    "members": [],
-                    "cubes": [],
-                    "radius": 1,
-                    "definitions": {
-                        "17": { "states": [{ "name": "AfterBoost", "life": 3000 }] }
-                    }
-                }
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let revision = crate::engine_frame::revision(&world, 7, race)
-            .unwrap()
-            .simulation;
-        let identity = crate::race_item_presentation::identity_mat4();
-        let commands = [
-            serde_json::json!({"action":"project-reticle","worldInverse":identity,"projection":identity,"width":800,"height":600}),
-            serde_json::json!({"action":"visible-slots"}),
-            serde_json::json!({"action":"slot-ready","index":0}),
-            serde_json::json!({"action":"remote-basis","player":"ai-0"}),
-        ];
-        for mut command in commands {
-            command["op"] = serde_json::json!("item-authority");
-            super::super::command_rule(&mut world, 7, race, &command.to_string()).unwrap();
-            assert_eq!(
-                crate::engine_frame::revision(&world, 7, race)
-                    .unwrap()
-                    .simulation,
-                revision
-            );
+        for command in [
+            r#"{"op":"item-authority-configure"}"#,
+            r#"{"op":"item-authority"}"#,
+        ] {
+            let err = super::super::command_rule(&mut world, 7, race, command).unwrap_err();
+            assert_eq!(err.to_string(), "Unregistered native Rule gameplay command");
         }
-        super::super::command_rule(
-            &mut world,
-            7,
-            race,
-            r#"{"op":"item-authority","action":"render","time":0}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            crate::engine_frame::revision(&world, 7, race)
-                .unwrap()
-                .simulation,
-            revision + 1
-        );
-        // Put race into active driving phase (phase = 2) with 2 speed slots so
-        // driver code 6 (use) / 7 (reorder) would mutate slots if not gated.
+        // Active driving with two speed slots. Use and reorder go to the driver.
         {
             let mut life = world.get_mut::<Lifecycle>(entity).unwrap();
             life.clock.state[0] = 2.;
@@ -976,7 +937,12 @@ mod resident_tests {
         }
         core::in_world(&mut world, || {
             assert_eq!(core::batch(&[46], &[1., 1., 0.]).unwrap(), vec![0.]);
-            core::buffer(1, 0, 0, 308, 3, Some(&[2., 6., 1.])).unwrap();
+            // Two slots, team boosters enabled. Words 309 and 310 are durations.
+            core::buffer(1, 0, 0, 308, 3, Some(&[2., 1000., 1000.])).unwrap();
+            core::buffer(1, 0, 0, 293, 1, Some(&[1.])).unwrap();
+            core::buffer(1, 0, 0, 240, 2, Some(&[6., 14.])).unwrap();
+            // No previous swap. A zero timestamp would start the 350 ms cooldown.
+            core::buffer(1, 0, 0, 117, 1, Some(&[-1.])).unwrap();
         });
         run(&mut world, |params| {
             params.with_driver(7, race, |driver| driver.synchronize_clock(10000., false))
@@ -990,6 +956,7 @@ mod resident_tests {
             r#"{"op":"frame-begin","now":0,"cancelled":false,"acknowledgements":0}"#,
         )
         .unwrap();
+        let forward = f64::from(throttle);
         let mut access = SystemState::<SimulationParams>::new(&mut world);
         {
             let mut params = access.get_mut(&mut world);
@@ -997,8 +964,11 @@ mod resident_tests {
                 .advance(
                     7,
                     race,
-                    &InputFrame::decode(&[0., 0., 0., 0., 1., 4., 1., 5., 1., 6., 1.], true)
-                        .unwrap(),
+                    &InputFrame::decode(
+                        &[0., 0., 0., 0., 1., 2., forward, 4., 1., 5., 1., 6., 1.],
+                        true,
+                    )
+                    .unwrap(),
                 )
                 .unwrap();
             assert_eq!(out.input[4], 1.);
@@ -1007,9 +977,9 @@ mod resident_tests {
         let drift_dir =
             core::in_world(&mut world, || core::buffer(1, 0, 0, 227, 1, None)).unwrap()[0];
         assert_eq!(drift_dir, 1.);
-        // Slots must remain untouched because host_item_commands skips codes 6 & 7.
-        let slots = core::in_world(&mut world, || core::buffer(1, 0, 0, 309, 2, None)).unwrap();
-        assert_eq!(slots, vec![6., 1.]);
+        // Only a held throttle permits the driver to consume the front booster.
+        let slots = core::in_world(&mut world, || core::buffer(1, 0, 0, 240, 2, None)).unwrap();
+        assert_eq!(slots, expected_slots);
 
         // Legacy path: frame-begin + driving-command + empty advance still succeeds.
         super::super::command_rule(

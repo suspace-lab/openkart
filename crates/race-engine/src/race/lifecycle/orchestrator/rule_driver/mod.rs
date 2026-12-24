@@ -43,7 +43,6 @@ pub struct RuleBinding {
     service_events: Vec<NativeItemEvent>,
     admitted: bool,
     pending_frame: Option<PreparedFrame>,
-    item_authority: Option<crate::race_multiplayer::item_authority::ItemAuthority>,
 }
 impl RuleBinding {
     pub(super) fn note_reset(&mut self) {
@@ -95,21 +94,8 @@ pub(super) fn resident_stats(life: &Lifecycle) -> [f64; 9] {
     if let Some(rule) = &life.rule {
         out[0] = 1.;
         out[1] = rule.pending_frame.is_some() as u8 as f64;
-        if let Some(owner) = &rule.item_authority {
-            out[2] = 1.;
-            out[3..].copy_from_slice(&owner.stats());
-        }
     }
-    if let Some(stats) = life
-        .multiplayer
-        .as_ref()
-        .and_then(|multi| multi.item_stats())
-    {
-        out[2] += 1.;
-        for (i, n) in stats.into_iter().enumerate() {
-            out[3 + i] += n;
-        }
-    }
+    // Keep the diagnostics record width. The last seven counters are reserved.
     out
 }
 pub fn configure_rule(
@@ -227,7 +213,6 @@ pub fn configure_rule(
                 service_events: vec![],
                 admitted,
                 pending_frame: None,
-                item_authority: None,
             });
         }
         crate::race_modes::invoke(world, handle, &json!({"op":"info","config":wire}))?;
@@ -343,25 +328,8 @@ pub fn command_rule(
     {
         return warp_driver::command(world, session, id, &command);
     }
-    let item_participants = if command["op"] == "item-authority" {
-        let life = read(world, session, id);
-        let owner = life.and_then(|life| life.rule.as_ref()?.item_authority.as_ref());
-        let rows = if let Some(fleet) = owner.and_then(|owner| owner.fleet()) {
-            crate::replay_runtime::fleet_item_poses(world, fleet)
-        } else {
-            crate::race_modes::local_item_poses(
-                world,
-                owner.and_then(|owner| owner.license_targets()),
-                life.and_then(owner_scenario),
-            )
-        };
-        ItemParticipants::from_native(rows)
-    } else {
-        ItemParticipants::default()
-    };
-    let (out, result) = native_phase::run(world, |params| {
-        params.command_rule(session, id, &command, &item_participants)
-    })?;
+    let (out, result) =
+        native_phase::run(world, |params| params.command_rule(session, id, &command))?;
     let read_only = crate::race_frame::read_only_command(&command);
     let project = if read_only {
         crate::race_frame::observe_driver

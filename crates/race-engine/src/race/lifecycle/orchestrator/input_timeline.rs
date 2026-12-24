@@ -25,15 +25,10 @@ impl AcceptedEdge {
         }))
     }
 
-    pub(super) fn commands(&self, host_items: bool) -> impl Iterator<Item = (u32, f64, &[f64])> {
-        self.response[24..].chunks_exact(3).filter_map(move |row| {
-            let code = row[0] as u32;
-            (!host_items || !matches!(code, 6 | 7)).then_some((
-                code,
-                row[1],
-                &self.response[16..24],
-            ))
-        })
+    pub(super) fn commands(&self) -> impl Iterator<Item = (u32, f64, &[f64])> {
+        self.response[24..]
+            .chunks_exact(3)
+            .map(move |row| (row[0] as u32, row[1], &self.response[16..24]))
     }
 }
 

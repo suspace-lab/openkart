@@ -4,18 +4,11 @@
 use super::{MineLaunch, Point as V, TrapSite};
 use openkart_simulation::app_runtime::{Kernel, Result};
 
-pub(crate) fn flatten_basis(basis: [V; 3]) -> [f64; 9] {
-    std::array::from_fn(|i| basis[i / 3][i % 3])
-}
-
 fn f(v: f64) -> f64 {
     v as f32 as f64
 }
 fn add(a: V, b: V) -> V {
     std::array::from_fn(|i| f(a[i] + b[i]))
-}
-fn sub(a: V, b: V) -> V {
-    std::array::from_fn(|i| f(a[i] - b[i]))
 }
 fn scale(a: V, s: f64) -> V {
     a.map(|v| f(v * s))
@@ -23,25 +16,15 @@ fn scale(a: V, s: f64) -> V {
 fn dot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-pub(crate) fn length(a: V) -> f64 {
+fn length(a: V) -> f64 {
     f(f(dot(a, a)).sqrt())
 }
 fn unit(a: V) -> V {
     let n = length(a);
     a.map(|v| f(v / n))
 }
-fn cross(a: V, b: V) -> V {
-    [
-        f(a[1] * b[2] - a[2] * b[1]),
-        f(a[2] * b[0] - a[0] * b[2]),
-        f(a[0] * b[1] - a[1] * b[0]),
-    ]
-}
-pub(crate) fn native(p: V) -> V {
+fn native(p: V) -> V {
     [p[0], -p[2], p[1]]
-}
-pub(crate) fn ray<K: Kernel>(k: &mut K, o: V, d: V) -> Result<Option<V>> {
-    Ok(k.presentation_ray(o, d)?.map(|h| h.point))
 }
 // Project the kart and each lateral mine onto the road independently.
 pub(crate) fn ground_item_point(
@@ -166,89 +149,6 @@ pub fn stage_route<K: Kernel>(kernel: &mut K, start: V, distance: f64) -> Result
     let point = kernel.route(|route| route.sample_from_start(start, distance))?;
     Ok(native([point[0], point[1], point[2]]))
 }
-fn contacts<K: Kernel>(k: &mut K, center: V, axes: [V; 3]) -> Result<Vec<V>> {
-    let mut out = vec![];
-    let mut box_values = [0.; 15];
-    box_values[..3].copy_from_slice(&center);
-    for i in 0..3 {
-        box_values[3 + i * 3..6 + i * 3].copy_from_slice(&axes[i]);
-    }
-    box_values[12..].fill(0.5);
-    let moving = k.physics(|p| Ok(p.io()[15]))?;
-    if moving >= 0. {
-        out.extend(
-            k.dynamic_contacts(moving as u32, &box_values)?
-                .into_iter()
-                .map(|c| c.normal),
-        );
-    }
-    out.extend(k.static_contacts(&box_values)?);
-    Ok(out)
-}
-pub(crate) fn rolling<K: Kernel>(
-    k: &mut K,
-    p: V,
-    back: V,
-    basis: [V; 3],
-    speed: f64,
-    life: f64,
-) -> Result<(V, [f64; 9])> {
-    let mut position = sub(p, scale(back, 2.));
-    let mut direction = unit([-back[0], 0., -back[2]]);
-    let mut velocity = scale(direction, f(speed + 55.));
-    let mut elapsed = 0.;
-    let mut updated = false;
-    while elapsed < life {
-        let step = (life - elapsed).min(2.);
-        elapsed += step;
-        let old = position;
-        let mut next = add(old, scale(velocity, f(step / 1000.)));
-        let mut blocked = false;
-        if let Some(hit) = ray(k, add(next, [0., 2., 0.]), [0., -4., 0.])? {
-            next = hit;
-            let heading = unit(sub(next, old));
-            let right = unit(cross(heading, [0., 1., 0.]));
-            let normal = unit(cross(right, heading));
-            for normal in contacts(
-                k,
-                add(next, [0., f(0.5 + f(0.2)), 0.]),
-                [right, heading, normal],
-            )? {
-                if dot(normal, heading) >= 0. || normal[1] >= f(0.65) {
-                    continue;
-                }
-                blocked = true;
-                let component = scale(normal, f(dot(velocity, normal)));
-                velocity = sub(velocity, scale(component, 2.));
-                let speed = f(length(velocity) * f(0.9));
-                velocity[1] = 0.;
-                velocity = scale(unit(velocity), speed);
-            }
-            if !blocked {
-                position = next;
-                direction = heading;
-            }
-        } else if ray(k, add(next, [0., 2., 0.]), [0., -30., 0.])?.is_some() {
-            next[1] = f(next[1] - step / 1000. * length(velocity));
-            direction = unit(sub(next, old));
-            position = next;
-        }
-        updated = true;
-        if old == position && !blocked {
-            break;
-        }
-    }
-    let end_basis = if updated {
-        let direction = native(direction);
-        let right = unit(cross(direction, [0., 0., 1.]));
-        let normal = unit(cross(right, direction));
-        [right, direction, normal]
-    } else {
-        basis
-    };
-    Ok((native(position), flatten_basis(end_basis)))
-}
-
 #[test]
 fn room_mines_drop_only_the_sites_that_miss_the_road() -> Result<()> {
     let origin = [0., 2., 4.];

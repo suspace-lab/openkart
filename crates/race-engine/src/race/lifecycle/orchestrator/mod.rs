@@ -1,6 +1,5 @@
 //! Native ordinary-session orchestration, using the existing lifecycle/input.
 use super::*;
-use crate::race_multiplayer::item_authority::ItemParticipants;
 use crate::race_protocol::{ControlFrame, ControlKind, FrameResult, InputFrame};
 use openkart_simulation::race_driver::{Driver, DriverFrame};
 #[cfg(not(target_arch = "wasm32"))]
@@ -505,19 +504,8 @@ pub fn command_multiplayer(
     } else {
         None
     };
-    let item_participants = if c["op"] == "item-authority" {
-        let fleet =
-            read(world, session, id).and_then(|life| life.multiplayer.as_ref()?.item_fleet());
-        ItemParticipants::from_native(
-            fleet
-                .map(|fleet| crate::replay_runtime::fleet_item_poses(world, fleet))
-                .unwrap_or_default(),
-        )
-    } else {
-        ItemParticipants::default()
-    };
     let reply = native_phase::run(world, |params| {
-        params.command_multiplayer(session, id, &c, magnet_rows, item_participants)
+        params.command_multiplayer(session, id, &c, magnet_rows)
     })?;
     project_multiplayer_reply(
         world,

@@ -87,7 +87,6 @@ pub struct Participants {
     effects: Vec<(usize, crate::race_fx::BoosterTimeline)>,
     hidden: std::collections::BTreeSet<u32>,
     pub(super) shadows: Vec<(usize, usize, usize, usize, [f64; 4], bool)>,
-    players: std::collections::BTreeMap<u32, String>,
 }
 impl Participants {
     pub(super) fn contains(&self, actor: usize) -> bool {
@@ -389,7 +388,6 @@ fn bind(
         effects: timelines,
         hidden: Default::default(),
         shadows,
-        players,
     });
     Ok(())
 }
@@ -448,8 +446,6 @@ pub(crate) struct ParticipantPreparation<'w, 's> {
     drivers: crate::race_lifecycle::DriverParams<'w, 's>,
     replay: crate::replay_runtime::MutableReplayPresentationParams<'w>,
     modes: crate::race_modes::ModeParams<'w, 's>,
-    scenes: Query<'w, 's, &'static mut core::SceneColumns>,
-    scene_index: Option<Res<'w, core::SceneIndex>>,
     publications: ResMut<'w, crate::gpu_publication::Queue>,
 }
 impl ParticipantPreparation<'_, '_> {
@@ -499,53 +495,21 @@ impl ParticipantPreparation<'_, '_> {
             }
         }
         for &Binding { actor, pose, flags } in &participants.bindings {
-            // Resolve the resident effect before consuming presentation history.
-            // AI/scenario and replay own different pose families; each composes
-            // the same sampled effect through its own admitted presentation path.
-            let affect = participants
-                .players
-                .get(&actor)
-                .and_then(|player| {
-                    self.drivers
-                        .item_actor_affect_binding(session, player, time as f64)
-                })
-                .and_then(|(scene, node, elapsed)| {
-                    let entity = self.scene_index.as_ref()?.entity(scene)?;
-                    self.scenes
-                        .get_mut(entity)
-                        .ok()?
-                        .instance()
-                        .sample_authored_motion(node, elapsed)
-                        .ok()
-                });
             let mut input = match pose {
                 Pose::Driver(i) => Some(drivers[i]),
                 Pose::Fleet(id) => match participants.story {
-                    Some((fleet, elapsed)) => {
-                        self.modes.scenario_actor_input(fleet, id, elapsed, affect)
-                    }
+                    Some((fleet, elapsed)) => self.modes.scenario_actor_input(fleet, id, elapsed),
                     None => self
                         .drivers
-                        .ai_actor_input(session, id, time, affect, &mut self.modes),
+                        .ai_actor_input(session, id, time, &mut self.modes),
                 },
-                Pose::Replay(pose) => {
-                    let mut input = self
-                        .replay
-                        .actor_input_mode(pose, time, flags & 2 == 0, &self.modes, &self.drivers)
-                        .ok_or_else(|| error("Unadmitted participant presentation"))?;
-                    if let Some(affect) = affect {
-                        self.replay
-                            .apply_actor_affect(
-                                pose,
-                                &mut input,
-                                affect,
-                                &self.modes,
-                                &self.drivers,
-                            )
-                            .ok_or_else(|| error("Participant item-affect pose unavailable"))?;
-                    }
-                    Some(input)
-                }
+                Pose::Replay(pose) => self.replay.actor_input_mode(
+                    pose,
+                    time,
+                    flags & 2 == 0,
+                    &self.modes,
+                    &self.drivers,
+                ),
             }
             .ok_or_else(|| error("Unadmitted participant presentation"))?;
             if !matches!(pose, Pose::Driver(_)) {

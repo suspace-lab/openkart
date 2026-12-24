@@ -53,11 +53,7 @@ pub(crate) fn read_only_command(command: &Value) -> bool {
     matches!(
         op,
         "observe" | "map-item-place" | "map-contacts" | "flag-restarting"
-    ) || (op == "item-authority"
-        && matches!(
-            command["action"].as_str(),
-            Some("project-reticle" | "visible-slots" | "slot-ready" | "remote-basis")
-        ))
+    )
 }
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]

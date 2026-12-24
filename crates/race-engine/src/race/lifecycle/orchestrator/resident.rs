@@ -187,13 +187,8 @@ pub(super) trait RaceRules<K: core::Kernel> {
         step: &WorldStep,
         actions: &mut Vec<[f64; 5]>,
     ) -> Result<PreparedFrame, Self::Error>;
-    fn prepare_input(
-        &mut self,
-        _life: &mut State<'_>,
-        _input: &InputFrame,
-        _frame: &PreparedFrame,
-    ) -> Result<bool, Self::Error> {
-        Ok(false)
+    fn validate_bindings(&mut self, _life: &State<'_>) -> Result<(), Self::Error> {
+        Ok(())
     }
     fn booster_window(
         &mut self,
@@ -481,7 +476,7 @@ pub(super) fn advance<K: core::Kernel, R: RaceRules<K>>(
         }
         driver.synchronize_clock(time, driver.check_framerate)?;
     } else {
-        let item_commands = rules.prepare_input(&mut life, input, &frame)?;
+        rules.validate_bindings(&life)?;
         let cancelled = frame.cancel || input.cancel;
         let mut timeline =
             InputTimeline::new(input, &mut driver, time as u32, frame.timed && !cancelled)?;
@@ -515,7 +510,7 @@ pub(super) fn advance<K: core::Kernel, R: RaceRules<K>>(
             if applied.map_press {
                 driver.map_press((scheduled.edge.action as u32).min(2), at as f64);
             }
-            for (code, direction, buttons) in applied.commands(item_commands) {
+            for (code, direction, buttons) in applied.commands() {
                 let window = rules.booster_window(&mut life, &mut driver, at as f64)?;
                 if driver.driving_command(
                     code,

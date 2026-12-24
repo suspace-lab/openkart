@@ -834,32 +834,6 @@ impl ObservationOwnerParams<'_, '_> {
             Some(life.driver.as_ref()?.route_presentation)
         })
     }
-    pub(crate) fn item_actor_affect_binding(
-        &self,
-        session: u32,
-        player: &str,
-        time: f64,
-    ) -> Option<(u32, u32, f64)> {
-        for (race, handle) in &self.sessions.entries {
-            if handle.session != session {
-                continue;
-            }
-            let Ok((identity, life)) = self.rows.get(handle.entity) else {
-                continue;
-            };
-            if identity.session != session || identity.handle != *race {
-                continue;
-            }
-            if let Some(value) = life
-                .multiplayer
-                .as_ref()
-                .and_then(|multi| multi.item_affect(player, time))
-            {
-                return Some(value);
-            }
-        }
-        None
-    }
     pub(crate) fn giant_scale(&self, session: u32, race: u32) -> Option<[f64; 3]> {
         let entity = self.sessions.indexed_entity(session, race)?;
         let (identity, life) = self.rows.get(entity).ok()?;
@@ -1071,7 +1045,6 @@ impl ObservationOwnerParams<'_, '_> {
         session: u32,
         actor: u32,
         time: u32,
-        affect: Option<[f64; 16]>,
         modes: &mut crate::race_modes::ModeParams<'_, '_>,
     ) -> Option<[f64; 64]> {
         for (race, handle) in &self.sessions.entries {
@@ -1085,7 +1058,7 @@ impl ObservationOwnerParams<'_, '_> {
                 continue;
             }
             if let Some(id) = closed::owner_scenario(life) {
-                return modes.scenario_actor_input(id, actor, time, affect);
+                return modes.scenario_actor_input(id, actor, time);
             }
         }
         for (race, handle) in &self.sessions.entries {
@@ -1104,7 +1077,7 @@ impl ObservationOwnerParams<'_, '_> {
                 .as_mut()
                 .or_else(|| life.multiplayer.as_mut()?.ai.as_mut());
             if let Some(fleet) = fleet {
-                return modes.ai_actor_input(fleet, actor, time, affect);
+                return modes.ai_actor_input(fleet, actor, time);
             }
         }
         None

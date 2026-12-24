@@ -20,7 +20,6 @@ use openkart_rules::{
 use openkart_simulation::{app_runtime as core, race_driver::Driver};
 use serde_json::{json, Value};
 mod flag_restart;
-pub(crate) use openkart_rules::item_authority;
 pub(crate) mod mutation;
 pub(crate) mod pairs;
 type Result<T> = std::result::Result<T, &'static str>;
@@ -159,8 +158,6 @@ pub struct DrivingState {
     item_race: bool,
     dead_racing: Option<dead_racing::DeadRacing>,
     shadow: bool,
-    item_authority: Option<item_authority::ItemAuthority>,
-    item_peers: Vec<MagnetPeer>,
     pub(crate) pairing: Option<pairs::Pairing>,
     weather: Weather,
     scheduled: bool,
@@ -257,29 +254,6 @@ impl DrivingState {
         }
         self.lap_started_at = time;
         self.timed_lap = lap;
-    }
-    pub(crate) fn item_fleet(&self) -> Option<u32> {
-        self.item_authority.as_ref()?.fleet()
-    }
-    pub(crate) fn item_affect(&self, player: &str, time: f64) -> Option<(u32, u32, f64)> {
-        self.item_authority.as_ref()?.remote_affect(player, time)
-    }
-    pub(crate) fn item_stats(&self) -> Option<[f64; 6]> {
-        self.item_authority.as_ref().map(|owner| owner.stats())
-    }
-    pub(crate) fn advance_item_input_edges(
-        &mut self,
-        edges: &[crate::race_protocol::InputEdge],
-        time: f64,
-    ) {
-        if let Some(auth) = self.item_authority.as_mut() {
-            auth.advance_input_edges(edges, time);
-        }
-    }
-    pub(crate) fn handles_item_commands_in_host(&self) -> bool {
-        self.item_authority
-            .as_ref()
-            .is_some_and(|auth| !auth.effects_only())
     }
     fn active_ability_allowed_with(&self, reset_phase: f64) -> bool {
         self.life.state == 2 && reset_phase == 0. && !(1..=4).contains(&self.warp.phase)
@@ -384,8 +358,6 @@ impl Driving {
                     .transpose()?,
                 shadow: mode == "shadow",
                 weather: Weather::default(),
-                item_authority: None,
-                item_peers: Vec::new(),
                 pairing: None,
                 scheduled: false,
                 clock_origin: 0.,
@@ -1007,10 +979,6 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
         };
         Ok((state, result, mutation))
     }
-    fn item_body(&mut self) -> Result<item_authority::ItemBody> {
-        let words = get_native(self.driver.kernel(), 0, 0, 18)?;
-        Ok(item_authority::ItemBody::from_words(&words))
-    }
     fn sync_policy(&mut self) -> Result<()> {
         let mut mode = self.driver.kernel().buffer(1, 4, 0, 0, 64, None)?;
         if let Some(giant) = &self.state.giant {
@@ -1034,15 +1002,6 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
                 mode[10] = 1.;
                 mode[11..14].copy_from_slice(&target);
             }
-            if let Some(target) = self
-                .state
-                .item_authority
-                .as_ref()
-                .and_then(|owner| owner.target_position(&self.state.item_peers))
-            {
-                mode[10] = 1.;
-                mode[11..14].copy_from_slice(&target);
-            }
         }
         self.driver.kernel().buffer(1, 4, 0, 0, 64, Some(&mode))?;
         Ok(())
@@ -1055,7 +1014,6 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
         c: &Value,
         input: &[f64],
         forward_reverse_swapped: bool,
-        item_participants: item_authority::ItemParticipants,
     ) -> Result<Value> {
         if let Some(value) =
             driver_command_native(&mut self.driver, self.state.giant.as_mut(), c, input)?
@@ -1087,51 +1045,6 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
                 .as_mut()
                 .ok_or("Native collision owner missing")?
                 .command(c),
-            "item-authority-configure" => {
-                if self.state.item_authority.is_some() {
-                    return Err("Native item authority already configured");
-                }
-                let config = item_authority::AuthorityConfig::from_wire(&c["config"])?;
-                self.state.item_authority =
-                    Some(item_authority::ItemAuthority::from_config(config)?);
-            }
-            "item-authority" => {
-                let body = self.item_body()?;
-                let read_only = crate::race_frame::read_only_command(c);
-                let item_authority::ItemParticipants { poses, peers } = item_participants;
-                let peers = if read_only {
-                    &peers
-                } else {
-                    self.state.item_peers = peers;
-                    &self.state.item_peers
-                };
-                let owner = self
-                    .state
-                    .item_authority
-                    .as_mut()
-                    .ok_or("Native item authority is missing")?;
-                let request = owner.decode_command(c, &poses)?;
-
-                value = owner.apply_request(
-                    request,
-                    &mut self.driver,
-                    item_authority::ItemCommandFrame {
-                        input,
-                        phase: self.state.life.state,
-                        body,
-                        poses: &poses,
-                        peers,
-                        number_hypot3: crate::race_transfer::number_hypot3,
-                    },
-                    |reply| {
-                        serde_json::to_value(reply)
-                            .map_err(|_| "Invalid native item authority reply")
-                    },
-                )?;
-                if !read_only {
-                    self.sync_policy()?;
-                }
-            }
             "observe" => {}
             "active-ability" => value = json!(self.active_ability_allowed()),
             "flag-restart" => {
@@ -1412,7 +1325,8 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
         &mut self,
         rows: &[MagnetRankRow],
     ) -> Result<(Vec<MagnetPeer>, Option<f64>)> {
-        let [body_x, body_y, body_z] = self.item_body()?.position();
+        let [body_x, body_y, body_z] =
+            MagnetBody::position_from_words(&get_native(self.driver.kernel(), 0, 0, 3)?);
         let identity = self.state.random.as_ref().and_then(RandomAbility::draws);
         let sight = identity.is_some_and(|draws| {
             draws.get(&self.state.magnet_local).map(String::as_str) != Some("short-sight")

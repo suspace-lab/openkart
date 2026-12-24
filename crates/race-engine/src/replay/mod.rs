@@ -929,18 +929,6 @@ impl MutableReplayPresentationParams<'_> {
             modes.giant_scale_with_driver(id, drivers)
         })
     }
-    pub(crate) fn apply_actor_affect(
-        &self,
-        id: u32,
-        input: &mut [f64; 64],
-        affect: [f64; 16],
-        modes: &crate::race_modes::ModeParams<'_, '_>,
-        drivers: &crate::race_lifecycle::DriverParams<'_, '_>,
-    ) -> Option<()> {
-        let pose = self.actor_pose(id, modes, drivers)?;
-        apply_pose_affect(&pose, input, affect);
-        Some(())
-    }
 }
 
 pub struct ActorPose {
@@ -1088,27 +1076,6 @@ pub(crate) fn fleet_magnet_rows(
     time: f64,
 ) -> Result<Vec<MagnetRankRow>, RuntimeError> {
     fleet::with_params(world, |params| params.magnet_rows(id, time))
-}
-/// Course position and basis from the resident motion owners without ticking.
-pub fn fleet_item_poses(world: &World, id: u32) -> Vec<ItemPoseRow> {
-    let Some(owners) = world.get_resource::<Owners>() else {
-        return Vec::new();
-    };
-    let Some(fleet) = fleet::state(world, id) else {
-        return Vec::new();
-    };
-    fleet
-        .events
-        .pose_handles()
-        .into_iter()
-        .filter_map(|(id, handle)| {
-            let Owner::Remote(motion) = owners.entries.get(&handle)? else {
-                return None;
-            };
-            let (position, basis) = motion.pose()?;
-            Some((id, position, basis))
-        })
-        .collect()
 }
 fn view_motion_entries(owners: &mut Owners, id: u32) -> Option<ViewMotion> {
     match owners.entries.get_mut(&id)? {
@@ -1317,23 +1284,6 @@ fn presentation_matrix(pose: &ActorPose, affect: crate::actor_math::M) -> [f64; 
         1.,
     ]
 }
-/// Read-only presentation update for resident item effects: no motion history,
-/// sample, animation, pending event or wheel state is consumed a second time.
-#[cfg(test)]
-pub fn apply_actor_affect(
-    world: &World,
-    id: u32,
-    input: &mut [f64; 64],
-    affect: [f64; 16],
-) -> Option<()> {
-    let pose = actor_pose(world, id)?;
-    apply_pose_affect(&pose, input, affect);
-    Some(())
-}
-fn apply_pose_affect(pose: &ActorPose, input: &mut [f64; 64], affect: [f64; 16]) {
-    let client: crate::actor_math::M = std::array::from_fn(|i| affect[(i % 4) * 4 + i / 4]);
-    input[12..28].copy_from_slice(&presentation_matrix(pose, client));
-}
 // Optimization note (replay-actor-input): retain the exact legacy modelMount affine,
 // recorded velocity and character/animation ordering. SIMD/transform fusion gains
 // NOT_MEASURED; require model matrices, seek, rolling-only wheels, ghost flags,
@@ -1372,17 +1322,9 @@ mod presentation_tests {
             crate::race_modes::ModeParams,
             crate::race_lifecycle::DriverParams,
         )>::new(&mut resident);
-        let mut affect = [0.; 16];
-        for diagonal in [0, 5, 10, 15] {
-            affect[diagonal] = 1.;
-        }
-        affect[12] = -0.;
-        affect[13] = 2.;
-        affect[14] = -3.;
         for recorded in [true, false, true, false] {
             let expected_pose = actor_pose(&legacy, id).unwrap();
-            let mut expected = actor_input_mode(&mut legacy, id, 100, recorded).unwrap();
-            apply_actor_affect(&legacy, id, &mut expected, affect).unwrap();
+            let expected = actor_input_mode(&mut legacy, id, 100, recorded).unwrap();
             let (mut replay, modes, drivers) = access.get_mut(&mut resident);
             let pose = replay.actor_pose(id, &modes, &drivers).unwrap();
             assert_eq!(
@@ -1393,11 +1335,8 @@ mod presentation_tests {
                 pose.velocity.map(f64::to_bits),
                 expected_pose.velocity.map(f64::to_bits)
             );
-            let mut actual = replay
+            let actual = replay
                 .actor_input_mode(id, 100, recorded, &modes, &drivers)
-                .unwrap();
-            replay
-                .apply_actor_affect(id, &mut actual, affect, &modes, &drivers)
                 .unwrap();
             assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
         }

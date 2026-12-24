@@ -1,4 +1,4 @@
-//! Landing window shared by placed mines and item authority.
+//! Landing window shared by placed mines and dynamic item hits.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -107,4 +107,43 @@ impl Recovery {
         }
         accepted
     }
+}
+
+#[test]
+fn landing_accepts_both_key_boundaries_and_consumes_once() {
+    for extension in [0., 2000.] {
+        for (offset, accepted) in [
+            (-251. - extension, false),
+            (-250. - extension, true),
+            (100. + extension, true),
+            (101. + extension, false),
+        ] {
+            let mut recovery = Recovery::default();
+            recovery.start(12000., 0., 9000.);
+            let press = 12000. + offset;
+            if offset < 0. {
+                recovery.forward(press);
+            }
+            assert_eq!(
+                recovery.update(12000., true, extension, true),
+                offset < 0. && accepted
+            );
+            if offset > 0. {
+                recovery.forward(press);
+                assert_eq!(recovery.update(press, true, extension, true), accepted);
+            }
+            assert!(!recovery.update(12000. + offset.max(0.) + 1., true, extension, true));
+        }
+    }
+}
+
+#[test]
+fn repeated_recovery_ends_after_the_inclusive_landing_window() {
+    let mut recovery = Recovery::default();
+    recovery.start(10000., 3000., 10000.);
+    recovery.forward(10750.);
+    assert!(!recovery.update(10750., false, 0., false));
+    assert!(recovery.update(11000., true, 0., false));
+    assert!(recovery.update(11500., true, 0., false));
+    assert!(!recovery.update(11501., true, 0., false));
 }

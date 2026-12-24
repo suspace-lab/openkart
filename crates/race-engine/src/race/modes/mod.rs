@@ -8,7 +8,6 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 pub(crate) mod context;
 use openkart_rules::{
-    item_presentation::ItemPoseRow,
     magnet,
     wire::{boolean_or_nonzero, number_or_zero},
 };
@@ -596,31 +595,6 @@ pub(crate) fn scenario_pose(
     }
 }
 
-pub(crate) fn local_item_poses(
-    world: &World,
-    targets: Option<u32>,
-    scenario: Option<u32>,
-) -> Vec<ItemPoseRow> {
-    let Some(owners) = world.get_resource::<ModeOwners>() else {
-        return vec![];
-    };
-    let (mut poses, offset) = match targets.and_then(|id| owners.states.get(&id)) {
-        Some(Mode::LicenseTargets(owner)) => (owner.item_poses().collect(), owner.len()),
-        _ => (Vec::new(), 0),
-    };
-    if let Some(Mode::Scenario(fleet)) = scenario.and_then(|id| owners.states.get(&id)) {
-        poses.extend((1..=7).filter_map(|actor| {
-            fleet.pose(world, actor).map(|(p, basis, _)| {
-                (
-                    format!("ai-{}", offset + actor as usize - 1),
-                    p.values(),
-                    basis,
-                )
-            })
-        }));
-    }
-    poses
-}
 pub(crate) fn bind_driving_aliases(
     world: &mut World,
     session: u32,
@@ -759,46 +733,32 @@ mod entity_tests;
 mod packed_route_admission_tests {
     use super::*;
     #[test]
-    fn local_items_keep_target_ordinals_when_a_target_is_destroyed() {
+    fn license_target_ordinals_survive_strikes_and_reset() {
         let mut world = World::new();
         let transform = json!({"position":[7.,8.,9.],"basis":[[0.,1.,0.],[-1.,0.,0.],[0.,0.,1.]]});
         let targets = create(&mut world, "license-targets", &json!({
             "sources":[{"name":"target1","transform":transform},{"name":"iron","transform":transform}],
         }).to_string()).unwrap();
-        let fleet = crate::scenario_ai::test_fixtures::license_trap_fixture(&mut world, "trap1");
-        world
-            .resource_mut::<ModeOwners>()
-            .states
-            .insert(targets + 1, Mode::Scenario(fleet));
-        let poses = |world: &World| local_item_poses(world, Some(targets), Some(targets + 1));
-        let before = poses(&world);
-        assert_eq!(
-            before[0],
-            (
-                "ai-0".to_owned(),
-                [7., 8., 9.],
-                [[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]]
-            )
-        );
-        assert_eq!(
-            before
-                .iter()
-                .map(|(id, ..)| id.as_str())
-                .collect::<Vec<_>>(),
-            ["ai-0", "ai-1", "ai-2", "ai-3", "ai-4"]
-        );
+        let (_, before) = invoke(&mut world, targets, &json!({"op":"flags"})).unwrap();
         invoke(&mut world, targets, &json!({"op":"strike","index":0})).unwrap();
+        let (_, first) = invoke(&mut world, targets, &json!({"op":"flags"})).unwrap();
+        assert_eq!(first["targets"][0]["struck"], true);
+        assert_eq!(first["targets"][1], before["targets"][1]);
         invoke(&mut world, targets, &json!({"op":"strike","index":1})).unwrap();
-        assert_eq!(poses(&world), before[1..]);
+
         let (_, flags) = invoke(&mut world, targets, &json!({"op":"flags"})).unwrap();
+        assert_eq!(
+            flags["targets"][0],
+            json!({"damage":true,"hit":true,"struck":true})
+        );
         assert_eq!(
             flags["targets"][1],
             json!({"damage":false,"hit":false,"struck":true})
         );
         invoke(&mut world, targets, &json!({"op":"reset"})).unwrap();
-        assert_eq!(poses(&world), before);
+
         let (_, flags) = invoke(&mut world, targets, &json!({"op":"flags"})).unwrap();
-        assert_eq!(flags["targets"][1]["struck"], false);
+        assert_eq!(flags, before);
     }
 
     #[test]

@@ -8,9 +8,6 @@ use crate::lifecycle_rules::{
 };
 use crate::race_ai::AiAccess;
 use crate::race_modes::{LessonAction, LessonObservation, ModeKernel};
-use crate::race_multiplayer::item_authority::{
-    AuthorityConfig, ItemAuthority, ItemBody, ItemCommandFrame,
-};
 use crate::story_item_authority::{ItemDriver, LicenseSurfaceInput, StageSurfaceSample};
 use openkart_simulation::race_driver::DriverKernel;
 fn numerical<T>(run: impl FnOnce() -> Result<T, &'static str>) -> Result<T, RuntimeError> {
@@ -360,7 +357,6 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
         life: &mut State<'_>,
         driver: &mut DriverKernel<'_, K>,
         command: &Value,
-        item_participants: &ItemParticipants,
     ) -> Result<(FrameResult, Value), RuntimeError> {
         if life.rule.is_none() {
             return Err(error("Native rule is not configured"));
@@ -398,58 +394,6 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
                 )?;
                 value = json!({"time":prepared.time,"active":![4,5].contains(&life.word(0))});
                 life.rule.as_mut().unwrap().pending_frame = Some(prepared);
-            }
-            "item-authority-configure" => {
-                let rule = life.rule.as_mut().unwrap();
-                if rule.item_authority.is_some() {
-                    return Err(error("Native item authority already configured"));
-                }
-                let config = AuthorityConfig::from_wire(&command["config"]).map_err(error)?;
-                rule.item_authority = Some(ItemAuthority::from_config(config).map_err(error)?);
-            }
-            "item-authority" => {
-                let phase = life.word(0);
-                numerical(|| {
-                    let words = driver.kernel().buffer(1, 0, 0, 0, 18, None)?;
-                    let body = ItemBody::from_words(&words);
-                    let owner = life
-                        .rule
-                        .as_mut()
-                        .unwrap()
-                        .item_authority
-                        .as_mut()
-                        .ok_or("Native item authority missing")?;
-                    let request = owner.decode_command(command, &item_participants.poses)?;
-
-                    value = owner.apply_request(
-                        request,
-                        driver,
-                        ItemCommandFrame {
-                            input: &input[16..24],
-                            phase,
-                            body,
-                            poses: &item_participants.poses,
-                            peers: &item_participants.peers,
-                            number_hypot3: crate::race_transfer::number_hypot3,
-                        },
-                        |reply| {
-                            serde_json::to_value(reply)
-                                .map_err(|_| "Invalid native item authority reply")
-                        },
-                    )?;
-                    if crate::race_frame::read_only_command(command) {
-                        return Ok(());
-                    }
-                    let mut mode = driver.kernel().buffer(1, 4, 0, 0, 64, None)?;
-                    mode[0] = 1.;
-                    mode[10] = 0.;
-                    if let Some(target) = owner.target_position(&item_participants.peers) {
-                        mode[10] = 1.;
-                        mode[11..14].copy_from_slice(&target);
-                    }
-                    driver.kernel().buffer(1, 4, 0, 0, 64, Some(&mode))?;
-                    Ok(())
-                })?;
             }
             "item-driver" => numerical(|| {
                 let mut mode = driver.kernel().buffer(1, 4, 0, 0, 64, None)?;
@@ -588,25 +532,7 @@ impl<K: core::Kernel> RaceRules<K> for Rules<'_, '_, '_, '_, '_, '_> {
             )
         }
     }
-    fn prepare_input(
-        &mut self,
-        life: &mut State<'_>,
-        input_frame: &InputFrame,
-        prepared: &PreparedFrame,
-    ) -> Result<bool, RuntimeError> {
-        let time = prepared.time;
-        if !prepared.dispatched_driving_command {
-            if let Some(auth) = life.rule.as_mut().unwrap().item_authority.as_mut() {
-                auth.advance_input_edges(&input_frame.edges, time);
-            }
-        }
-        let host_item_commands = life
-            .rule
-            .as_ref()
-            .unwrap()
-            .item_authority
-            .as_ref()
-            .is_some_and(|auth| !auth.effects_only());
+    fn validate_bindings(&mut self, life: &State<'_>) -> Result<(), RuntimeError> {
         let scenario_id = life.rule.as_ref().unwrap().bindings.ai as u32;
         if scenario_id != 0 {
             self.modes.validate_scenario(scenario_id)?;
@@ -615,7 +541,7 @@ impl<K: core::Kernel> RaceRules<K> for Rules<'_, '_, '_, '_, '_, '_> {
         if coins_id != 0 {
             self.modes.validate_coins(coins_id)?;
         }
-        Ok(host_item_commands)
+        Ok(())
     }
     fn booster_window(
         &mut self,

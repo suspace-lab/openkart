@@ -341,19 +341,17 @@ impl<'w, 's> ModeParams<'w, 's> {
         fleet: &mut crate::race_ai::Fleet,
         actor: u32,
         time: u32,
-        affect: Option<[f64; 16]>,
     ) -> Option<[f64; 64]> {
-        self.ai.actor_input(fleet, actor, time, affect)
+        self.ai.actor_input(fleet, actor, time, None)
     }
     pub(crate) fn scenario_actor_input(
         &mut self,
         id: u32,
         actor: u32,
         time: u32,
-        affect: Option<[f64; 16]>,
     ) -> Option<[f64; 64]> {
         match self.owners.states.get(&id)? {
-            Mode::Scenario(fleet) => self.scenario.actor_input(fleet, actor, time, affect),
+            Mode::Scenario(fleet) => self.scenario.actor_input(fleet, actor, time, None),
             _ => None,
         }
     }

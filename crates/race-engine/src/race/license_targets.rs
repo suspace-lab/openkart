@@ -2,7 +2,6 @@
 //! route identity. Content/model bytes remain the existing resource catalog.
 use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
-use openkart_rules::item_presentation::ItemPoseRow;
 use openkart_rules::lesson::{TargetFlags, TargetObservation};
 use openkart_rules::wire::{number_or_zero, text_or_empty};
 use serde_json::{json, Value};
@@ -131,23 +130,6 @@ impl Owner {
             total_laps: number_or_zero(&v["totalLaps"]) as u32,
         })
     }
-    pub(crate) fn len(&self) -> usize {
-        self.targets.len()
-    }
-
-    pub(crate) fn item_poses(&self) -> impl Iterator<Item = ItemPoseRow> + '_ {
-        self.targets
-            .iter()
-            .enumerate()
-            .filter(|(_, target)| !target.hit)
-            .map(|(index, target)| {
-                let basis = std::array::from_fn(|column| {
-                    std::array::from_fn(|row| target.matrix[column * 4 + row])
-                });
-                (format!("ai-{index}"), target.position, basis)
-            })
-    }
-
     pub(crate) fn first_unstruck(&self) -> Option<[f64; 3]> {
         self.targets
             .iter()
