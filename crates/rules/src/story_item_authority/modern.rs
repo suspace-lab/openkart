@@ -1,5 +1,4 @@
-//! Complete P872 single-player item authority continuations. Each event is
-//! yielded before the next decision so listeners can mutate/reenter the owner.
+//! Legacy service events yield to listeners before the next decision.
 use super::enchant_rules;
 use super::rules::*;
 use super::*;
@@ -1164,22 +1163,12 @@ impl Owner {
                 if !gift_task.pending {
                     return Ok(Step::Done);
                 }
-                let mut item = choose!(gift(
-                    &self.config.rules.fired_gains,
-                    local.equipment.kart,
+                let item = choose!(fired_gift(
+                    &self.config,
+                    &local.equipment,
                     gift_task.item,
                     entropy
                 ));
-                if item.is_none() {
-                    item = choose!(enchant_rules::gain(
-                        &self.config.rules.enchant,
-                        &local.equipment,
-                        enchant_rules::GainHook::Fired,
-                        gift_task.item,
-                        self.config.enchant_context(),
-                        entropy
-                    ));
-                }
                 gift_task.pending = false;
                 Ok(if let Some(item) = item.filter(|item| self.gain(*item)) {
                     Step::Event(event(
@@ -1218,8 +1207,8 @@ impl Owner {
             coins: amount,
         } = if defense.is_some() {
             Mitigation::default()
-        } else if [17, 25].contains(&item) {
-            choose!(mine(
+        } else {
+            choose!(mitigation(
                 item,
                 &self.config.rules,
                 &local.equipment,
@@ -1228,18 +1217,6 @@ impl Owner {
                 self.config.enchant_context(),
                 d
             ))
-        } else {
-            Mitigation {
-                response: choose!(rules::defense(
-                    item,
-                    &self.config.rules,
-                    &local.equipment,
-                    self.config.ice_theme,
-                    self.config.enchant_context(),
-                    d
-                )),
-                coins: 0.,
-            }
         };
         let phase = if amount > 0. {
             "EatBonus"

@@ -420,7 +420,7 @@ pub(super) fn coins(rules: &StoryRules, e: &Equipment, item: i32, d: &mut Entrop
     })
 }
 
-pub(super) fn mine(
+pub(super) fn mitigation(
     item: i32,
     rules: &StoryRules,
     e: &Equipment,
@@ -429,13 +429,12 @@ pub(super) fn mine(
     context: EnchantContext,
     d: &mut Entropy,
 ) -> Choice<Mitigation> {
-    let kart = rules.capabilities.kart(e.kart);
-    let chance = if item == 17 {
-        kart.eat_mine
-    } else {
-        kart.eat_force_zone
+    let chance = match item {
+        17 => rules.capabilities.kart(e.kart).eat_mine,
+        25 if !map => rules.capabilities.kart(e.kart).eat_force_zone,
+        _ => None,
     };
-    if !(item == 25 && map) && d.succeeds(chance)? {
+    if d.succeeds(chance)? {
         let amount = coins(rules, e, item, d)?;
         if amount > 0. {
             return Ok(Mitigation {
@@ -460,6 +459,27 @@ pub(super) fn gift(table: &Gains, kart: i32, item: i32, d: &mut Entropy) -> Choi
         } else {
             None
         },
+    )
+}
+
+// A received gift falls back to the tune only if the kart gave nothing.
+// Firing rewards can grant both, so they must not use this fallback.
+pub(super) fn fired_gift(
+    config: &StoryConfig,
+    equipment: &Equipment,
+    item: i32,
+    d: &mut Entropy,
+) -> Choice<Option<i32>> {
+    if let Some(gain) = gift(&config.rules.fired_gains, equipment.kart, item, d)? {
+        return Ok(Some(gain));
+    }
+    enchant_rules::gain(
+        &config.rules.enchant,
+        equipment,
+        enchant_rules::GainHook::Fired,
+        item,
+        config.enchant_context(),
+        d,
     )
 }
 

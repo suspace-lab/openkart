@@ -253,8 +253,11 @@ impl Owner {
                 let Mitigation {
                     response,
                     coins: amount,
-                } = if [17, 25].contains(&item) {
-                    choose!(mine(
+                } = if devil(item) {
+                    // Devil equipment was already checked before active protection.
+                    Mitigation::default()
+                } else {
+                    choose!(mitigation(
                         item,
                         &self.config.rules,
                         &player.equipment,
@@ -263,20 +266,6 @@ impl Owner {
                         self.config.enchant_context(),
                         d
                     ))
-                } else if devil(item) {
-                    Mitigation::default()
-                } else {
-                    Mitigation {
-                        response: choose!(defense(
-                            item,
-                            &self.config.rules,
-                            &player.equipment,
-                            self.config.ice_theme,
-                            self.config.enchant_context(),
-                            d
-                        )),
-                        coins: 0.,
-                    }
                 };
                 if amount > 0. {
                     impact.bonuses.insert(id.clone(), amount);
@@ -479,23 +468,7 @@ impl Owner {
                 };
                 let local = &players[0];
                 let gift = if id == "local" {
-                    let authored = choose!(gift(
-                        &self.config.rules.fired_gains,
-                        local.equipment.kart,
-                        item,
-                        d
-                    ));
-                    match authored {
-                        Some(item) => Some(item),
-                        None => choose!(enchant_rules::gain(
-                            &self.config.rules.enchant,
-                            &local.equipment,
-                            enchant_rules::GainHook::Fired,
-                            item,
-                            self.config.enchant_context(),
-                            d
-                        )),
-                    }
+                    choose!(fired_gift(&self.config, &local.equipment, item, d))
                 } else {
                     None
                 };

@@ -1415,10 +1415,22 @@ fn lockdown_crossfire_keeps_both_shield_contacts() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires P2626 and P3563"]
-fn magnet_rewards_can_strike_during_launch() -> Result<(), String> {
-    for version in [2626, 3563] {
+mod magnet_rewards_can_strike_during_launch {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn p3563() -> Result<(), String> {
+        check(3563)
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P2626_DATA"]
+    fn p2626() -> Result<(), String> {
+        check(2626)
+    }
+
+    fn check(version: u32) -> Result<(), String> {
         let path =
             std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).ok_or("missing package")?;
         let mut client = Client::open_with_region(path.as_ref(), Region::Cn)?;
@@ -1518,8 +1530,8 @@ fn magnet_rewards_can_strike_during_launch() -> Result<(), String> {
                 }
             }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 #[test]

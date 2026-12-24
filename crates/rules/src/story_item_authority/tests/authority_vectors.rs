@@ -851,83 +851,67 @@ fn synthetic_ground_mine_uses_first_eligible_racer() {
     }
 }
 
-/// T3: the synthetic 101..120 tunes reach the production decision functions, not
-/// only the shared vector harness. Draws prove the authored chance is consumed
-/// once and that an unmodified Equipment stays draw-free.
 #[test]
-fn synthetic_enchant_tunes_fire_through_the_production_rules() {
-    use super::enchant_rules::{self, EnchantContext, GainHook};
+fn service_enchant_defense_respects_tune_order_and_slot_limit() {
     let rules = synthetic_item_rules();
-    let context = EnchantContext {
-        item_game: true,
-        ai_game: false,
-        boss: false,
-    };
-    // Group 101 tier 2: shield against a water bomb (Escape phase).
-    let mut shield = Equipment {
-        present: true,
-        ..Equipment::default()
-    };
-    shield.enchant[0] = 101 * 10 + 2;
-    shield.enchant_count = 1;
-    let mut d = rules::Entropy {
-        values: &[0],
-        cursor: 0,
-    };
-    let response = rules::defense(9, &rules, &shield, false, context, &mut d).unwrap();
-    assert!(response.map(|row| row.phase) == Some(rules::ResponsePhase::Escape));
-    assert_eq!(d.cursor, 1);
-
-    // Group 116 Tune id 1: fast escape from the same water bomb.
-    let mut escape = Equipment {
-        present: true,
-        ..Equipment::default()
-    };
-    escape.enchant[0] = 116 * 10 + 1;
-    escape.enchant_count = 1;
-    let mut d = rules::Entropy {
-        values: &[0],
-        cursor: 0,
-    };
-    let response = rules::defense(9, &rules, &escape, false, context, &mut d).unwrap();
-    assert!(response.map(|row| row.phase) == Some(rules::ResponsePhase::EscapeAffect));
-
-    // Group 111 tier 3: rocket becomes a gold rocket on acquire.
-    let mut gold = Equipment {
-        present: true,
-        ..Equipment::default()
-    };
-    gold.enchant[0] = 111 * 10 + 3;
-    gold.enchant_count = 1;
-    let mut d = rules::Entropy {
-        values: &[0],
-        cursor: 0,
-    };
-    assert_eq!(
-        enchant_rules::gain(&rules.enchant, &gold, GainHook::Acquire, 7, context, &mut d).unwrap(),
-        Some(32)
-    );
-    // Group 117 tier 3: two rockets.
-    let mut two = Equipment {
-        present: true,
-        ..Equipment::default()
-    };
-    two.enchant[0] = 117 * 10 + 3;
-    two.enchant_count = 1;
-    assert!(enchant_rules::two_rocket(&rules.enchant, &two));
-
-    // A stock kart keeps the pre-T3 behavior and consumes no draws.
-    let plain = Equipment {
-        present: true,
-        ..Equipment::default()
-    };
-    let mut d = rules::Entropy {
+    let plain = serde_json::from_value(json!({})).unwrap();
+    let mut empty = rules::Entropy {
         values: &[],
         cursor: 0,
     };
-    assert!(rules::defense(9, &rules, &plain, false, context, &mut d)
-        .unwrap()
-        .is_none());
-    assert_eq!(d.cursor, 0);
+    assert!(
+        rules::defense(9, &rules, &plain, false, Default::default(), &mut empty)
+            .unwrap()
+            .is_none()
+    );
     assert!(!enchant_rules::two_rocket(&rules.enchant, &plain));
+
+    let equipment: Equipment = serde_json::from_value(json!({"enchantAbilities":[
+        {"groupId":1,"tier":3}, {"groupId":116,"tier":4},
+        {"groupId":101,"tier":2}, {"groupId":116,"tier":1},
+        {"groupId":111,"tier":3}, {"groupId":117,"tier":3}
+    ]}))
+    .unwrap();
+    // Invalid rows use no slots. The fourth valid tune would grant a rocket pair.
+    assert!(!enchant_rules::two_rocket(&rules.enchant, &equipment));
+    for (draws, phase) in [(&[12][..], "Escape"), (&[13, 0][..], "EscapeAffect")] {
+        let mut d = rules::Entropy {
+            values: draws,
+            cursor: 0,
+        };
+        let response = rules::defense(9, &rules, &equipment, false, Default::default(), &mut d)
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.phase.name(), phase);
+        assert_eq!(d.cursor, draws.len());
+    }
+}
+
+#[test]
+fn received_gift_only_tries_the_tune_after_a_kart_miss() {
+    let mut o = owner();
+    o.config.rules = synthetic_item_rules();
+    o.config.rules.fired_gains = serde_json::from_value(json!({
+        "8": {"42": {"item": 10, "probability": 50}}
+    }))
+    .unwrap();
+    let equipment = serde_json::from_value(json!({
+        "kart":42, "enchantAbilities":[{"groupId":109,"tier":3}]
+    }))
+    .unwrap();
+    for (draws, expected) in [
+        (&[49][..], Some(10)),
+        (&[50, 29][..], Some(6)),
+        (&[50, 30][..], None),
+    ] {
+        let mut d = rules::Entropy {
+            values: draws,
+            cursor: 0,
+        };
+        assert_eq!(
+            rules::fired_gift(&o.config, &equipment, 8, &mut d),
+            Ok(expected)
+        );
+        assert_eq!(d.cursor, draws.len());
+    }
 }

@@ -3,20 +3,12 @@ use super::super::equipment_rules::CubeRank;
 use super::enchant_rules::{self, EnchantContext};
 use super::*;
 use crate::item_vectors::group;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 #[derive(Deserialize)]
 struct Draw {
     limit: u32,
     value: u32,
-}
-
-#[derive(Default, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase")]
-struct EnchantTuneWire {
-    #[serde(rename = "groupId")]
-    group_id: u16,
-    tier: u8,
 }
 
 fn enchant_context(name: &str) -> EnchantContext {
@@ -27,7 +19,7 @@ fn enchant_context(name: &str) -> EnchantContext {
     }
 }
 
-fn enchant_equipment(tunes: &[EnchantTuneWire]) -> Equipment {
+fn enchant_equipment(tunes: &[Value]) -> Equipment {
     serde_json::from_value(json!({"enchantAbilities": tunes})).unwrap()
 }
 
@@ -36,7 +28,7 @@ fn enchant_equipment(tunes: &[EnchantTuneWire]) -> Equipment {
 struct EnchantVector {
     id: String,
     operation: String,
-    tunes: Vec<EnchantTuneWire>,
+    tunes: Vec<Value>,
     item: i32,
     context: String,
     draws: Vec<Draw>,
@@ -48,7 +40,7 @@ struct EnchantVector {
 struct EquipmentVector {
     id: String,
     operation: String,
-    enchant: Vec<EnchantTuneWire>,
+    enchant: Vec<Value>,
     context: String,
     item: i32,
     kart: i32,
@@ -67,22 +59,11 @@ struct EquipmentVector {
 
 impl EquipmentVector {
     fn run(&self, rules: &StoryRules, draws: &[u32]) -> (Choice<Value>, usize) {
-        let mut equipment = Equipment {
-            kart: self.kart,
-            pet: self.pet,
-            character: self.character,
-            bonus_card: self.bonus_card,
-            present: true,
-            ..Equipment::default()
-        };
-        for tune in self.enchant.iter().take(3) {
-            if !(101..=120).contains(&tune.group_id) || !(1..=3).contains(&tune.tier) {
-                continue;
-            }
-            equipment.enchant[equipment.enchant_count as usize] =
-                tune.group_id * 10 + tune.tier as u16;
-            equipment.enchant_count += 1;
-        }
+        let equipment: Equipment = serde_json::from_value(json!({
+            "kart": self.kart, "pet": self.pet, "character": self.character,
+            "bonusCard": self.bonus_card, "enchantAbilities": self.enchant,
+        }))
+        .unwrap();
         let context = enchant_context(&self.context);
         let mut d = Entropy {
             values: draws,
@@ -106,7 +87,7 @@ impl EquipmentVector {
                 &mut d,
             )
             .map(|response| json!({"response":response})),
-            "mine" | "forceZone" => mine(
+            "mine" | "forceZone" => mitigation(
                 self.item,
                 rules,
                 &equipment,
@@ -334,7 +315,8 @@ fn run_enchant(
             "blocked": enchant_rules::defense(&rules.enchant, equipment, item, context, d)?.is_some()
         }),
         "waterEscape" => json!({
-            "escaped": enchant_rules::water_escape(&rules.enchant, equipment, item, context, d)?
+            "escaped": enchant_rules::defense(&rules.enchant, equipment, item, context, d)?
+                == Some(enchant_rules::DefenseOutcome::WaterEscape)
         }),
         "acquire" => json!({
             "gain": enchant_rules::gain(&rules.enchant, equipment, GainHook::Acquire, item, context, d)?

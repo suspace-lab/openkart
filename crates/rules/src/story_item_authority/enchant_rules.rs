@@ -1,13 +1,6 @@
-//! P1141 `TuneGroup 101..120` item abilities for the story authority.
-//!
-//! The shared `rules.enchant` payload supplies the same rule table to this engine
-//! and the Go multiplayer authority. Numeric `item`/`gain` values are the
-//! shared P872 item ids; `-1` marks a P1141-only item this table cannot act on.
-//!
-//! Draw discipline: for each matching effect, exactly one `pick(100)` is
-//! consumed and the effect succeeds when the value is below `prob`. Tunes are
-//! walked in wire order, then the group's tiers, then authored effect order, so
-//! the shared vectors pin the outcome in both languages.
+//! Legacy TuneGroup 101..120 effects use the service's numeric item IDs.
+//! Check equipped tiers in slot order and stop at the first successful effect.
+//! Two-rocket is a presence check and never draws.
 use super::equipment_rules::Equipment;
 use super::rules::Entropy;
 use serde::Deserialize;
@@ -54,7 +47,7 @@ struct Effect {
 /// `groupId -> tier -> authored effects`.
 #[derive(Clone, Default)]
 pub(super) struct EnchantRules {
-    groups: BTreeMap<u16, BTreeMap<u8, Vec<Effect>>>,
+    groups: BTreeMap<u8, BTreeMap<u8, Vec<Effect>>>,
 }
 
 impl EnchantRules {
@@ -87,7 +80,7 @@ impl EnchantRules {
                     .collect();
                 tiers.insert(tier_id as u8, effects);
             }
-            groups.insert(id as u16, tiers);
+            groups.insert(id as u8, tiers);
         }
         Self { groups }
     }
@@ -126,12 +119,12 @@ pub(super) fn water_item(item: i32) -> bool {
     WATER_ITEMS.contains(&item)
 }
 
-/// Wire encoding is `groupId * 10 + tier` so three tunes stay `Copy`.
-fn tunes(equipment: &Equipment) -> impl Iterator<Item = (u16, u8)> + '_ {
-    (0..equipment.enchant_count as usize).filter_map(move |index| {
-        let code = equipment.enchant[index];
-        (code >= 1011).then(|| (code / 10, (code % 10) as u8))
-    })
+fn tunes(equipment: &Equipment) -> impl Iterator<Item = (u8, u8)> + '_ {
+    equipment
+        .enchant
+        .iter()
+        .copied()
+        .take_while(|&(group, _)| group != 0)
 }
 
 /// Walk the player's tunes and stop at the first effect that succeeds.
@@ -203,34 +196,6 @@ pub(super) fn defense(
             })
         },
     )
-}
-
-/// Dedicated water-escape query used by the shared vectors; production
-/// defense() already folds this outcome into its shield/escape decision.
-#[cfg(test)]
-pub(super) fn water_escape(
-    rules: &EnchantRules,
-    equipment: &Equipment,
-    item: i32,
-    context: EnchantContext,
-    entropy: &mut Entropy,
-) -> Choice<bool> {
-    Ok(scan(
-        rules,
-        equipment,
-        context,
-        item,
-        entropy,
-        |kind, _tier, effect, entropy| {
-            Ok(match kind {
-                Kind::WaterEscape if water_item(item) => {
-                    roll(effect.prob, entropy)?.then_some(true)
-                }
-                _ => None,
-            })
-        },
-    )?
-    .unwrap_or(false))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

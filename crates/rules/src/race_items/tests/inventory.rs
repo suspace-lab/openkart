@@ -575,3 +575,59 @@ fn full_winner_does_not_pass_box_to_another_car_in_range() -> Result<(), String>
     assert_eq!(game.cars[0].slot, Some(Item::Shield));
     Ok(())
 }
+
+#[test]
+fn race_rewards_match_classic_gift_vectors() {
+    use crate::item_vectors::{group, RULES};
+    use serde_json::{json, Value};
+
+    let rules: Value = serde_json::from_str(RULES).unwrap();
+    let rows = group::<Value>("equipment");
+    let item = |id: &Value| match id.as_u64().unwrap() {
+        6 => Item::Booster,
+        10 => Item::Shield,
+        31 => Item::AnimalBooster,
+        other => panic!("unknown reward {other}"),
+    };
+    for (id, seed) in [
+        ("magnet-firing-gain", 320),
+        ("magnet-firing-gain-boundary", 346),
+        ("rocket-firing-gain", 759),
+        ("disabled-rocket-firing-gain", 759),
+        ("ufo-received-gain", 1946),
+        ("devil-received-gain", 707),
+        ("devil-received-gain-boundary", 733),
+    ] {
+        let row = rows.iter().find(|r| r["id"] == id).unwrap();
+        let table = match row["operation"].as_str().unwrap() {
+            "firingGift" => &rules["firingGains"]["1"],
+            "firedGift" => &rules["firedGains"],
+            other => panic!("unexpected operation {other}"),
+        };
+        let rule = &table[row["item"].to_string()][row["kart"].to_string()];
+        let chance = u32::try_from(rule["probability"].as_u64().unwrap()).unwrap();
+        // The host omits disabled rewards before the race starts.
+        let entry = (chance > 0).then(|| (item(&rule["item"]).name().to_owned(), chance));
+        let mut expected_seed = seed;
+        for draw in row["draws"].as_array().unwrap() {
+            assert_eq!(
+                *draw,
+                json!({"limit":100, "value":roll(&mut expected_seed, 100)}),
+                "{id}"
+            );
+        }
+        let mut state = ItemState::new(1, 0, seed);
+        state.now = 120;
+        state.reward(0, &racer(0, 0.), entry.as_ref());
+        let expected = &row["expected"]["item"];
+        let slot = (!expected.is_null()).then(|| item(expected));
+        assert_eq!(state.cars[0].slot, slot, "{id}");
+        assert_eq!(state.awards, u32::from(slot.is_some()), "{id}");
+        assert_eq!(
+            state.cars[0].usable_at[0],
+            if slot.is_some() { 620 } else { 0 },
+            "{id}"
+        );
+        assert_eq!(state.rng, expected_seed, "{id} draw count");
+    }
+}
