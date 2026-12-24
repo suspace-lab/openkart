@@ -24,7 +24,7 @@
 | 抽取与转换 | [Draws::choose](../crates/rules/src/race_items/draw.rs) → `Bonus::convert` | 房间按排名和距离分档，剧情用关卡列表 |
 | 入槽、递补与可用时间 | `Inventory::insert`、`pop`、`front_ready` | 入槽同时写道具和可用时间，递补时两者一起移动。见[库存时序](#库存时序) |
 | 瞄准、释放、失手 | `aim_at`、`target`、`tick_items` | [MagnetBody](../crates/rules/src/magnet.rs) 计算瞄准分数，比赛选择符合条件的对象 |
-| 剧情 NPC 施放 | [StoryAi::decide](../crates/rules/src/race_items/story_ai.rs) → `tick_items` | P3563 关卡直接施放，跳过普通库存、瞄准和发射奖励。调度使用不同的随机算法，推进同一个 `rng` |
+| [剧情 NPC 施放](#剧情-npc-决策) | [StoryAi::decide](../crates/rules/src/race_items/story_ai.rs) → `tick_items` | P3563 关卡直接施放，跳过普通库存、瞄准和发射奖励。调度使用不同的随机算法，推进同一个 `rng` |
 | 导弹双发与抵抗 | [race_items::rocket](../crates/rules/src/race_items/rocket.rs) 的 `double_launch`、`RocketRules` | [按资源表选择抵抗顺序](#导弹施放与命中)，每一发独立结算 |
 | 施放与受击奖励 | `tick_items`、`ItemState::reward` | 发射者和受击者各自读取赛车能力。库存奖励从实际发奖时起等待 500 ms |
 | 路线采样 | [race_items::geometry](../crates/rules/src/race_items/geometry.rs) 的 `route_ahead`、`stage_route`、`cloud_position` | [房间](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs)、[桌面剧情](../crates/race-engine/src/desktop_api.rs)和[无窗口剧情](../crates/race-engine/src/session_api/race_and_replay.rs)共用前方采样。[脚本](../crates/race-engine/src/race/modes/context.rs)还可从起点采样，云雾沿水平切线放置 |
@@ -130,6 +130,54 @@ P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用
 
 [历史服务的施放](../crates/rules/src/story_item_authority/modern.rs) 和[装备防御](../crates/rules/src/story_item_authority/rules.rs) 复用普通双发条件与共享参数的判定顺序。服务仍从自身的装备输入读取附魔，通过可暂停的抽取接口取值。正式比赛未提供这一套附魔输入，本次没有替玩家推定附魔效果。
 
+## 剧情 NPC 决策
+
+### 原始关卡配置与接入缺口
+
+A8.5.1 按国服资源的 `scenario.bml`、`scenarioSteps.bml` 和 `aiKart.bml` 逐级核对类型 34、35 中 `gameType=item` 的关卡。下表的 130 个关卡均通过 [RacePack::story_mission](../crates/race-host/src/story.rs) 加载。末列仅统计非零等级中显式设置 `isAiItemFree=false` 的关卡。
+
+| 资源 | AI 道具关卡 | 非零等级 | 零级 | 限定道具池 |
+| --- | ---: | ---: | ---: | ---: |
+| P872 CN | 39 | 32 | 7 | 3 |
+| P3563 CN | 91 | 80 | 11 | 21 |
+
+[关卡装配与输入](../crates/race-host/src/story/items.rs)只为 P3563 有对手的普通 AI 道具赛创建 `StoryAi`。创建后 NPC 槽容量为零，等级为零也不会退回普通库存。缺省等级为 0，缺省 `isAiItemFree` 为真。重试时恢复初始调度和比赛随机数状态。独立攻击关卡走 `AttackSlot`。
+
+**P872 的 32 个非零等级关卡没有接入定时决策。** 当前 NPC 按普通库存和 `itemActive` 输入使用道具。资源可以证明等级和列表的存在。原客户端如何使用这些字段、两版是否采用相同的决策公式仍待核对。
+
+两版 `chapter_nymph:17:0` 均配置等级 2、限定列表，原文将 `Shield` 写成 `Shild`。玩家道具池通过 [canonical](../crates/race-host/src/item_tables.rs) 修正拼写，P3563 NPC 直接匹配原文，因此该关的 NPC 池不含护盾。这项差异与 P872 接入缺口都保留现状，后续若修正需单独验证。
+
+### 正式调度和施放
+
+[StoryAi::decide](../crates/rules/src/race_items/story_ai.rs) 在 [ItemState::tick_items](../crates/rules/src/race_items/mod.rs) 处理碰箱前为全场决定至多一次施放。NPC 使用 CRT 随机数算法，和碰箱共用同一个 `rng`。调整抽取次数或先后顺序会影响玩家下一次拾取。
+
+基础权重按抽取顺序为云 10、飞碟 3、恶魔 4、水苍蝇 7、导弹 13、香蕉 8、水炸弹 11、护盾 7、地雷 5、加速器 15。先按关卡筛选，再按本轮名次调整。列表中的重复名称不会增加权重。
+
+1. 等级为零或没有对手时不抽取。以首个非零时间为起点，严格超过 3000 ms 才尝试。先重设起点，再抽 0 到 99，抽值不超过 `20 × 等级 + 20` 才继续。失败也要等到下一轮。
+2. 按路线进度排名。施放者权重为 `8 − 与玩家的名次差`，相邻时再乘等级。目标抽值小于 `40 + 10 × 等级` 或仅有一辆 NPC 时选玩家，否则额外抽一辆 NPC，抽到自己则顺延一位并循环。
+3. 按表序累计权重。目标落后于施放者时排除水苍蝇、水炸弹和导弹，否则排除云、香蕉和地雷。选中领先的玩家时，已启用的飞碟加权 `4 × 等级 + 4`。总权重为零时跳过道具抽取。
+4. 导弹追踪选定目标，水苍蝇追踪施放者前一名，飞碟追踪第一名。施放者自己领先时飞碟已抽取但不发射。直接施放跳过库存、瞄准、赛车双发和发射奖励。水炸弹按施放车辆前方 200 的路线位置投放。
+
+### 旧服务行为归档
+
+以下依据来自 `a3809f9` 的[服务调度](../crates/rules/src/story_item_authority/mod.rs)、[决策](../crates/rules/src/story_item_authority/decision.rs)、[施放](../crates/rules/src/story_item_authority/modern.rs)和[服务测试](../crates/rules/src/story_item_authority/tests.rs)。A8.5.2 仅记录差异，未将旧服务作为原版行为依据。
+
+| 核对点 | 旧服务 | 正式比赛 |
+| --- | --- | --- |
+| 随机数和道具池 | 逐次请求外部整数抽取，限定池按数字 ID 过滤 | 比赛种子驱动，限定池按名称匹配。云和地雷仅进入自由池，磁铁不在十项表内 |
+| 选敌 | 组队时先剔除自己和已知同队车辆，再抽候选。无敌方时可以放弃 | 普通剧情车没有队伍，选车不走组队筛选 |
+| 水炸弹 | 限定池、目标为玩家、水炸弹权重非零时，按单精度计算进度差的绝对值。大于 100 且不超过 150 时增加 `4 × 等级 + 4` | 名次不变时不按这段距离额外加权 |
+| 实际目标与装备 | 水苍蝇和飞碟沿用决策目标，普通导弹检查赛车及附魔双发 | 按上节重新选取实际目标，直接导弹只发一枚 |
+
+以 `chapter_tomb:10:0` 为例，等级 1、玩家领先唯一 NPC 120 时，正式权重总和为 46。只加入旧水炸弹加权会使总和变成 54。保持正式随机算法和抽取顺序，种子 19、23、22 的结果将从导弹、水苍蝇、加速器分别变成水炸弹、导弹、水炸弹。这是规则差异复算，尚无原客户端实测结论。
+
+[规则回归](../crates/rules/src/race_items/tests/story_npc.rs)覆盖阈值、名次、目标、距离、随机数顺序和直接发射。[关卡回归](../crates/race-host/src/story/items/stage_tests.rs)核对两版装配和 P3563 实际施放。第二条命令需要设置 `OPENKART_TEST_P872_DATA` 和 `OPENKART_TEST_P3563_DATA`。
+
+```sh
+cargo test --locked -p openkart-rules --lib -- story_npc
+cargo test --locked -p openkart-race-host --lib -- --ignored --test-threads=1 story_npc_schedule p3563_stage_items
+```
+
 ## 其他道具的判定边界
 
 | 行为 | 保留差异的依据 |
@@ -163,7 +211,7 @@ A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-eng
 | 导弹、装备和附魔 | [装备表规则](../crates/rules/src/story_item_authority/equipment_rules.rs)、[附魔](../crates/rules/src/story_item_authority/enchant_rules.rs)记录双发、抵抗、挣脱、奖励和金币判定 | **部分共用**。[导弹判定](#导弹施放与命中)已抽出共用条件。正式比赛未提供同一套附魔输入，保留附魔向量和适用模式，不能按车辆编号推定附魔 |
 | 区域飞碟、EMP 和持续接触 | [旧飞行处理](../crates/rules/src/story_item_authority/modern/flight.rs)记录飞碟刷新、爆炸持续期间迟入、逐车去重与过期 | **部分共用**。[区域飞碟回归](#区域飞碟回归)覆盖范围和刷新。迁移时分别比较接触时刻、目标、持续时间与解除顺序 |
 | 盾、警笛、陷阱和地图道具 | [保护登记](../crates/rules/src/story_item_authority/protection.rs)、[事件用例](../crates/rules/src/story_item_authority/tests/authority_vectors.rs)记录实例消耗、地图来源、首次有效命中与奖励顺序 | **待逐项对照**。[正式防御](../crates/rules/src/race_items/tests/defense.rs)和[陷阱](../crates/rules/src/race_items/tests/traps.rs)已有相应用例。地图事件与玩家施放需分开核对 |
-| 剧情 NPC 和关卡脚本 | [决策](../crates/rules/src/story_item_authority/decision.rs)和[脚本](../crates/rules/src/story_item_authority/modern/scenario.rs)记录先选敌车再抽道具、整数抽取、道具箱原始序号以及脚本发射者 | **待核对**。对照 [StoryAi](../crates/rules/src/race_items/story_ai.rs) 与具体关卡，保留 NPC 直接施放跳过玩家库存的差异 |
+| 剧情 NPC 和关卡脚本 | [决策](../crates/rules/src/story_item_authority/decision.rs)和[脚本](../crates/rules/src/story_item_authority/modern/scenario.rs)记录先选敌车再抽道具、整数抽取、道具箱原始序号以及脚本发射者 | [调度差异已归档](#剧情-npc-决策)。P872 定时决策、距离加权及课程专属脚本仍需原版依据 |
 | 驾照目标和重试 | [驾照事件](../crates/rules/src/story_item_authority/license.rs)和[关卡测试](../crates/rules/src/story_item_authority/tests.rs)记录盾防御回执、恶魔触发次序、五个起跑路线落点、水苍蝇后续触发及重试重置 | **保留课程语义**。用 `linked_story_item_flags_preserve_missing_targets_and_used_item_codes` 核对旧服务到课程的传递。独立验证考核结果的缺项与布尔值 |
 | 特殊槽、换位卡与回调 | [特殊槽](../crates/rules/src/special_slot.rs)、[服务测试](../crates/rules/src/story_item_authority/tests.rs)记录尝试次数和持久库存的区别、调用重入与重试只能扣费一次 | **区分玩法与协议**。保留消耗、重试与抽取顺序。暂停回调、旧消息格式和回执序列化留在旧入口，剧情 `AttackSlot` 另行验证 |
 
