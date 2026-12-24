@@ -1128,7 +1128,7 @@ impl Owner {
         world: &mut C,
         task: &mut NativeTask,
         entropy: &mut Entropy,
-        reply: &ContinuationReply,
+        reply: &OpaqueReply,
     ) -> Result<Step, String> {
         match task {
             NativeTask::Collect(collect) => self.collect_step(world, collect, entropy),

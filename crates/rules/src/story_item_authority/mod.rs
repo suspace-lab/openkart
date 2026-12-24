@@ -1,6 +1,5 @@
-//! Original Web P872 single-player item service authority, resident in Main
-//! World. host callbacks deliver effects/entropy only, one continuation at a
-//! time, preserving listener mutation and nested service calls.
+//! Legacy item service for course events, scripted casts and listener callbacks.
+//! Story race NPC scheduling belongs to race_items::StoryAi.
 // Optimization note (story-entropy): preserve the supplied platform/test entropy
 // callback stream and callback count. Candidate seeded native RNG changes
 // authored service decisions; require entropy/order/reentry oracles and CPU
@@ -15,8 +14,6 @@ mod slots;
 use protection::*;
 mod configuration;
 use configuration::*;
-mod decision;
-use decision::*;
 mod classification;
 mod collision_body;
 mod effect_wire;
@@ -414,7 +411,7 @@ struct ReceivedGift {
     item: i32,
     event_id: f64,
     pending: bool,
-    contact_reply: Option<ContinuationReply>,
+    contact_reply: Option<OpaqueReply>,
 }
 
 #[derive(Clone, Copy)]
@@ -524,14 +521,6 @@ enum Program {
         draws: Vec<u32>,
     },
     Done,
-    ScheduleUpdate {
-        time: f64,
-        ai_done: bool,
-    },
-    Decision {
-        decision: Decision,
-        update: bool,
-    },
 }
 
 impl Program {
@@ -559,45 +548,6 @@ impl Program {
         }
     }
 }
-#[derive(Clone, Serialize)]
-#[serde(untagged)]
-enum ContinuationValue {
-    Listener(OpaqueReply),
-    Decision(Option<DecisionResult>),
-}
-
-#[derive(Clone, Serialize)]
-#[serde(transparent)]
-struct ContinuationReply {
-    value: ContinuationValue,
-    #[serde(skip)]
-    nested: bool,
-}
-
-impl ContinuationReply {
-    fn retain(value: &Value) -> Self {
-        Self {
-            value: ContinuationValue::Listener(OpaqueReply::retain(value)),
-            nested: value.get("$nested").is_some_and(|v| *v == true),
-        }
-    }
-
-    fn decision(value: Option<DecisionResult>) -> Self {
-        Self {
-            value: ContinuationValue::Decision(value),
-            nested: false,
-        }
-    }
-
-    fn initial(nested: bool) -> Self {
-        if nested {
-            Self::retain(&json!({"$nested":true}))
-        } else {
-            Self::retain(&Value::Null)
-        }
-    }
-}
-
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
 enum ReorderAcknowledgment {
@@ -632,7 +582,7 @@ impl ReorderReceipt {
 enum ContinuationInput {
     Random(Option<f64>),
     Reply {
-        result: Option<ContinuationReply>,
+        result: OpaqueReply,
         receipt: Option<ReorderReceipt>,
     },
 }
@@ -646,7 +596,6 @@ enum BeginAction<'a> {
     },
     Roads,
     TeamScript(&'a str),
-    Decision(Decision),
     Update(f64),
 }
 
@@ -661,7 +610,6 @@ impl<'a> BeginAction<'a> {
             },
             "roads" => Self::Roads,
             "team-script" => Self::TeamScript(args["tag"].as_str().unwrap_or("")),
-            "decision" => Self::Decision(Decision::from_wire(args)?),
             "update" => Self::Update(args["time"].as_f64().unwrap_or(0.)),
             _ => return Err(err("Unknown story item action")),
         })
@@ -673,14 +621,13 @@ struct Run {
     context: u64,
     program: Program,
     draw_total: Option<u32>,
-    integer_draw: bool,
-    result: ContinuationReply,
+    result: OpaqueReply,
 }
 
 enum ContinuationEffect {
-    Random { total: u32, integer: Option<bool> },
+    Random { total: u32 },
     Event(StoryEvent),
-    Done(ContinuationReply),
+    Done(OpaqueReply),
 }
 
 #[derive(Serialize)]
@@ -696,8 +643,6 @@ enum ContinuationMessage {
     Random {
         call: ListenerCall,
         total: u32,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        integer: Option<bool>,
         context: u64,
     },
     Event {
@@ -707,7 +652,7 @@ enum ContinuationMessage {
     },
     Done {
         done: bool,
-        result: ContinuationReply,
+        result: OpaqueReply,
         context: u64,
     },
 }
@@ -715,10 +660,9 @@ enum ContinuationMessage {
 impl ContinuationEffect {
     fn into_wire(self, context: u64) -> ContinuationMessage {
         match self {
-            Self::Random { total, integer } => ContinuationMessage::Random {
+            Self::Random { total } => ContinuationMessage::Random {
                 call: ListenerCall::Random,
                 total,
-                integer,
                 context,
             },
             Self::Event(args) => ContinuationMessage::Event {
@@ -741,7 +685,6 @@ pub struct StoryRequest<'a> {
     cleanup_on_error: bool,
     diagnostic: Option<Result<Vec<Player>, String>>,
     phase: Option<u32>,
-    ai: Option<ScheduledAi>,
     command: Result<StoryCommand<'a>, String>,
 }
 
@@ -792,8 +735,6 @@ pub struct Owner {
     angels: Vec<ProtectionDeadline>,
     now: f64,
     sequence: u64,
-    last_ai: Option<f64>,
-    ai: ScheduledAi,
     dead: bool,
     runs: Vec<Run>,
     next_context: u64,
@@ -819,7 +760,6 @@ struct StorySnapshot<'a> {
     angels: &'a [ProtectionDeadline],
     now: f64,
     sequence: u64,
-    last_ai: Option<f64>,
     dead: bool,
     shots_generation: u64,
     steering: bool,
@@ -887,8 +827,6 @@ impl Owner {
             angels: vec![],
             now: 0.,
             sequence: 0,
-            last_ai: None,
-            ai: ScheduledAi::read(&Value::Null),
             dead: false,
             runs: vec![],
             next_context: 0,
@@ -1004,7 +942,6 @@ impl Owner {
             angels: &self.angels,
             now: self.now,
             sequence: self.sequence,
-            last_ai: self.last_ai,
             dead: self.dead,
             shots_generation: self.shot_generation,
             steering: self.steering,
@@ -1304,19 +1241,13 @@ impl Owner {
         })
     }
 
-    fn push(&mut self, program: Program, nested: bool) {
-        let context = if nested {
-            self.runs.last().map_or(self.next_context, |r| r.context)
-        } else {
-            self.next_context += 1;
-            self.next_context
-        };
+    fn push(&mut self, program: Program) {
+        self.next_context += 1;
         self.runs.push(Run {
-            context,
+            context: self.next_context,
             program,
             draw_total: None,
-            integer_draw: false,
-            result: ContinuationReply::initial(nested),
+            result: OpaqueReply::retain(&Value::Null),
         })
     }
     fn continuation_input(&self, wire: &Value) -> Option<ContinuationInput> {
@@ -1325,7 +1256,7 @@ impl Owner {
             ContinuationInput::Random(wire.as_f64())
         } else {
             ContinuationInput::Reply {
-                result: (!pending.result.nested).then(|| ContinuationReply::retain(wire)),
+                result: OpaqueReply::retain(wire),
                 receipt: pending
                     .program
                     .transaction_id()
@@ -1345,20 +1276,15 @@ impl Owner {
                 .runs
                 .pop()
                 .ok_or_else(|| err("Missing item continuation"))?;
-            let nested = run.result.nested;
             let roll = if let Some(total) = run.draw_total.take() {
                 let Some(ContinuationInput::Random(Some(value))) = response.take() else {
                     return Err(err("Missing story item random value"));
                 };
-                let roll = if run.integer_draw {
-                    value
-                } else {
-                    if !value.is_finite() || value < 0. || value >= 1. {
-                        return Err(err("Invalid story item random value"));
-                    }
-                    (value * total as f64).floor()
-                };
-                if roll.fract() != 0. || roll < 0. || roll >= total as f64 {
+                if !value.is_finite() || value < 0. || value >= 1. {
+                    return Err(err("Invalid story item random value"));
+                }
+                let roll = (value * total as f64).floor();
+                if roll >= total as f64 {
                     return Err(err("Invalid story item random modulus"));
                 }
                 Some(roll as u32)
@@ -1369,9 +1295,7 @@ impl Owner {
                 if let Some((transaction, receipt)) = run.program.transaction_id().zip(receipt) {
                     self.reorder_receipts.insert(transaction.into(), receipt);
                 }
-                if let Some(result) = result {
-                    run.result = result;
-                }
+                run.result = result;
             }
             match std::mem::replace(&mut run.program, Program::Done) {
                 Program::Updating {
@@ -1411,10 +1335,7 @@ impl Owner {
                         modern::Step::Draw(total) => {
                             run.draw_total = Some(total);
                             self.runs.push(run);
-                            return Ok(ContinuationEffect::Random {
-                                total,
-                                integer: None,
-                            });
+                            return Ok(ContinuationEffect::Random { total });
                         }
                         modern::Step::Event(args) => {
                             self.runs.push(run);
@@ -1455,10 +1376,7 @@ impl Owner {
                             run.program = Program::Native { task, draws };
                             run.draw_total = Some(total);
                             self.runs.push(run);
-                            return Ok(ContinuationEffect::Random {
-                                total,
-                                integer: None,
-                            });
+                            return Ok(ContinuationEffect::Random { total });
                         }
                         modern::Step::Event(args) => {
                             run.program = Program::Native { task, draws };
@@ -1467,102 +1385,7 @@ impl Owner {
                         }
                     }
                 }
-                Program::Done => {
-                    if nested {
-                        continue;
-                    }
-                    return Ok(ContinuationEffect::Done(run.result));
-                }
-                Program::Decision {
-                    mut decision,
-                    update,
-                } => match decision.advance(roll)? {
-                    Draw::Pick(total) => {
-                        run.program = Program::Decision { decision, update };
-                        run.draw_total = Some(total);
-                        let integer = run.integer_draw;
-                        self.runs.push(run);
-                        return Ok(ContinuationEffect::Random {
-                            total,
-                            integer: Some(integer),
-                        });
-                    }
-                    Draw::Done(value) => {
-                        if !update {
-                            run.program = Program::Done;
-                            if !nested {
-                                run.result = ContinuationReply::decision(value);
-                            }
-                            self.runs.push(run);
-                        } else {
-                            let program = match value {
-                                Some(value) => self.modern_npc(
-                                    world,
-                                    Some(value.item),
-                                    value.actor_id.as_player(),
-                                    value.target_id.as_player(),
-                                )?,
-                                None => Program::Done,
-                            };
-                            run.program = program;
-                            self.runs.push(run);
-                        }
-                    }
-                },
-                Program::ScheduleUpdate { time, ai_done } => {
-                    if !ai_done {
-                        run.program = Program::ScheduleUpdate {
-                            time,
-                            ai_done: true,
-                        };
-                        self.runs.push(run);
-                        if self.ai.enabled {
-                            let last = *self.last_ai.get_or_insert(time);
-                            if time - last > 3000. {
-                                self.last_ai = Some(time);
-                                let ordered = self.order(world)?;
-                                let rows = self
-                                    .players(world)?
-                                    .into_iter()
-                                    .map(|player| {
-                                        let rank =
-                                            ordered.iter().position(|row| row.id == player.id)?;
-                                        Some(DecisionPlayer {
-                                            id: DecisionIdentity::Player(player.id),
-                                            team: player.team.map(|team| team as usize),
-                                            progress: player.progress,
-                                            rank: rank as f64,
-                                        })
-                                    })
-                                    .collect::<Option<Vec<_>>>();
-                                if let Some(rows) = rows {
-                                    self.push(
-                                        Program::Decision {
-                                            decision: Decision::from_native(
-                                                {
-                                                    let mut parameters =
-                                                        self.ai.parameters.map_err(err)?;
-                                                    parameters.team_mode = self.config.team_mode;
-                                                    parameters
-                                                },
-                                                rows,
-                                            )?,
-                                            update: true,
-                                        },
-                                        true,
-                                    )
-                                }
-                            }
-                        }
-                        continue;
-                    }
-                    let queue = self.shots.clone();
-                    run.program = Program::Updating {
-                        task: Box::new(ShotUpdate::new(queue, self.shot_generation)),
-                        draws: vec![],
-                    };
-                    self.runs.push(run);
-                }
+                Program::Done => return Ok(ContinuationEffect::Done(run.result)),
             }
         }
         Err(err("Story item continuation budget"))
@@ -1573,7 +1396,6 @@ impl Owner {
         world: &mut C,
         action: BeginAction<'_>,
     ) -> Result<ContinuationEffect, String> {
-        let integer_draw = matches!(&action, BeginAction::Decision(_));
         let program = match action {
             BeginAction::Request(request) => Program::native(self.request_modern(world, request)?),
             BeginAction::Npc {
@@ -1590,10 +1412,6 @@ impl Owner {
                 .map_or(Program::Done, |event| {
                     Program::native(NativeTask::emit(event))
                 }),
-            BeginAction::Decision(decision) => Program::Decision {
-                decision,
-                update: false,
-            },
             BeginAction::Update(_) if self.dead => Program::Done,
             BeginAction::Update(now) => {
                 if !now.is_finite()
@@ -1611,16 +1429,15 @@ impl Owner {
                         let events = self.collect_scenario_cubes(&players, true);
                         Program::native(NativeTask::Events { events, cursor: 0 })
                     }
-                    2 => Program::ScheduleUpdate {
-                        time: now,
-                        ai_done: false,
+                    2 => Program::Updating {
+                        task: Box::new(ShotUpdate::new(self.shots.clone(), self.shot_generation)),
+                        draws: vec![],
                     },
                     _ => Program::Done,
                 }
             }
         };
-        self.push(program, false);
-        self.runs.last_mut().unwrap().integer_draw = integer_draw;
+        self.push(program);
         self.drive(world, None)
     }
 
@@ -1640,7 +1457,6 @@ impl Owner {
             phase: wire
                 .get("phase")
                 .map(|phase| phase.as_f64().unwrap_or(0.) as u32),
-            ai: wire.get("ai").map(ScheduledAi::read),
             command: StoryCommand::from_wire(
                 op,
                 wire,
@@ -1661,7 +1477,6 @@ impl Owner {
             cleanup_on_error,
             diagnostic,
             phase,
-            ai,
             command,
         } = request;
         if resumes && self.runs.last().is_none_or(|run| run.context != context) {
@@ -1673,9 +1488,6 @@ impl Owner {
             }
             if let Some(phase) = phase {
                 self.config.phase = phase;
-            }
-            if let Some(ai) = ai {
-                self.ai = ai;
             }
             self.apply_command(world, command?, context)
                 .map(StoryResponse)
@@ -1755,7 +1567,6 @@ impl Owner {
                 }
                 self.shields.clear();
                 self.angels.clear();
-                self.last_ai = None;
                 self.entered.clear();
                 self.steering = false;
                 self.item_uses.clear();
@@ -1859,14 +1670,7 @@ impl Owner {
             StoryCommand::Order => Ok(StoryReply::Participants(
                 self.order(world)?.iter().map(|p| p.id.clone()).collect(),
             )),
-            StoryCommand::Configure { edits, ai } => {
-                self.config.apply_edits(edits);
-                if let Some(ai) = ai {
-                    self.ai = ai;
-                }
-                Ok(StoryReply::Empty)
-            }
-            StoryCommand::Bind(edits) => {
+            StoryCommand::Edit(edits) => {
                 self.config.apply_edits(edits);
                 Ok(StoryReply::Empty)
             }

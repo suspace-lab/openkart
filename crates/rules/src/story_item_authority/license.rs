@@ -243,7 +243,7 @@ impl Owner {
         } else {
             return Ok(LicenseSurface::empty(true));
         };
-        self.push(Program::Done, false);
+        self.push(Program::Done);
         let mut effect = ContinuationEffect::Event(initial_event);
         let mut events = vec![];
         for _ in 0..16 {

@@ -2,6 +2,8 @@
 
 从实际比赛入口定位判定和状态写入点。下表记录当前实现，原版还原程度需要单独验证。道具来源和资源检查见[道具赛核对说明](item-mode.zh-CN.md)。
 
+**版本优先级**　本项目的道具玩法优先对齐 P3563，P872 作为未来可选版本。两版共用已核实的规则。需要保留的差异先在关卡数据和装配参数中表达。只有 P872 证据时，单独标明适用范围，继续保留当前行为，等 P3563 依据补齐后再决定是否调整。
+
 ## 一局比赛由谁推进
 
 | 入口 | 创建与推进 | 状态归属 |
@@ -24,7 +26,7 @@
 | 抽取与转换 | [Draws::choose](../crates/rules/src/race_items/draw.rs) → `Bonus::convert` | 房间按排名和距离分档，剧情用关卡列表 |
 | 入槽、递补与可用时间 | `Inventory::insert`、`pop`、`front_ready` | 入槽同时写道具和可用时间，递补时两者一起移动。见[库存时序](#库存时序) |
 | 瞄准、释放、失手 | `aim_at`、`target`、`tick_items` | [MagnetBody](../crates/rules/src/magnet.rs) 计算瞄准分数，比赛选择符合条件的对象 |
-| [剧情 NPC 施放](#剧情-npc-决策) | [StoryAi::decide](../crates/rules/src/race_items/story_ai.rs) → `tick_items` | P3563 关卡直接施放，跳过普通库存、瞄准和发射奖励。调度使用不同的随机算法，推进同一个 `rng` |
+| [剧情 NPC 施放](#剧情-npc-决策) | [StoryAi::decide](../crates/rules/src/race_items/story_ai.rs) → `tick_items` | P3563 关卡直接施放，跳过普通库存、瞄准和发射奖励。调度和拾取推进同一个 `rng`。P872 仍用普通库存和 `itemActive` |
 | 导弹双发与抵抗 | [race_items::rocket](../crates/rules/src/race_items/rocket.rs) 的 `double_launch`、`RocketRules` | [按资源表选择抵抗顺序](#导弹施放与命中)，每一发独立结算 |
 | 施放与受击奖励 | `tick_items`、`ItemState::reward` | 发射者和受击者各自读取赛车能力。库存奖励从实际发奖时起等待 500 ms |
 | 路线采样 | [race_items::geometry](../crates/rules/src/race_items/geometry.rs) 的 `route_ahead`、`stage_route`、`cloud_position` | [房间](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs)、[桌面剧情](../crates/race-engine/src/desktop_api.rs)和[无窗口剧情](../crates/race-engine/src/session_api/race_and_replay.rs)共用前方采样。[脚本](../crates/race-engine/src/race/modes/context.rs)还可从起点采样，云雾沿水平切线放置 |
@@ -143,9 +145,17 @@ A8.5.1 按国服资源的 `scenario.bml`、`scenarioSteps.bml` 和 `aiKart.bml` 
 
 [关卡装配与输入](../crates/race-host/src/story/items.rs)只为 P3563 有对手的普通 AI 道具赛创建 `StoryAi`。创建后 NPC 槽容量为零，等级为零也不会退回普通库存。缺省等级为 0，缺省 `isAiItemFree` 为真。重试时恢复初始调度和比赛随机数状态。独立攻击关卡走 `AttackSlot`。
 
-**P872 的 32 个非零等级关卡没有接入定时决策。** 当前 NPC 按普通库存和 `itemActive` 输入使用道具。资源可以证明等级和列表的存在。原客户端如何使用这些字段、两版是否采用相同的决策公式仍待核对。
+**P872 的 32 个非零等级关卡没有接入定时决策。** 当前 NPC 按普通库存和 `itemActive` 输入使用道具。未来如启用 P872 定时决策，优先复用 `StoryAi`，单独核对道具编号、限定列表和实际施放目标。当前没有新增版本开关。
 
 两版 `chapter_nymph:17:0` 均配置等级 2、限定列表，原文将 `Shield` 写成 `Shild`。玩家道具池通过 [canonical](../crates/race-host/src/item_tables.rs) 修正拼写，P3563 NPC 直接匹配原文，因此该关的 NPC 池不含护盾。这项差异与 P872 接入缺口都保留现状，后续若修正需单独验证。
+
+### 原版决策依据
+
+A8.5.3 静态核对了 P3563、P872 原客户端的普通和 Ex 两种 AI 关卡。P3563 快照记录的源文件哈希与本地原客户端一致。P872 仅有快照可供核对。以下结论限于决策代码，未做原客户端实机逐帧对照。
+
+- 四个入口均要求等级大于零、计时间隔严格超过 3000 ms。施放概率、施放者名次权重、目标抽取和道具名次筛选与下节的公式一致。对领跑玩家的飞碟加权可达。
+- **水炸弹不按距离加权。** 每个入口分别检查自由池和限定池，共八条路径。沿条件分支检查到权重求和，八处均无条件跳过距离计算，没有其他分支进入该段。名次仍影响道具能否入选。此结论只涉及抽取概率，投放位置另算。
+- 两版抽取顺序和基础权重相同，首项云的编号不同，P3563 为 114，P872 为 0。旧服务限定池中的距离加权不迁入任一版本。
 
 ### 正式调度和施放
 
@@ -160,7 +170,9 @@ A8.5.1 按国服资源的 `scenario.bml`、`scenarioSteps.bml` 和 `aiKart.bml` 
 
 ### 旧服务行为归档
 
-以下依据来自 `a3809f9` 的[服务调度](../crates/rules/src/story_item_authority/mod.rs)、[决策](../crates/rules/src/story_item_authority/decision.rs)、[施放](../crates/rules/src/story_item_authority/modern.rs)和[服务测试](../crates/rules/src/story_item_authority/tests.rs)。A8.5.2 仅记录差异，未将旧服务作为原版行为依据。
+A8.5.4 移除 `story_item_authority` 的独立决策与定时调度。仓库内直连和剧情比赛均未调用这两条路径。旧服务不再接受 `begin(kind=decision)`、命令顶层的 `ai` 或 `configure.settings.ai` 配置，快照不再输出 `lastAi`。外部调用方如有使用需调整。指定道具和车辆的 `begin(kind=npc)`、课程脚本、驾照判定、飞行与命中更新仍保留。
+
+下表归档退役前的差异。可用 `git show 494cab0:crates/rules/src/story_item_authority/decision.rs` 复查旧决策，同一提交下的 `mod.rs`、`modern.rs` 和 `tests.rs` 分别记录调度、施放和旧协议用例。
 
 | 核对点 | 旧服务 | 正式比赛 |
 | --- | --- | --- |
@@ -169,12 +181,12 @@ A8.5.1 按国服资源的 `scenario.bml`、`scenarioSteps.bml` 和 `aiKart.bml` 
 | 水炸弹 | 限定池、目标为玩家、水炸弹权重非零时，按单精度计算进度差的绝对值。大于 100 且不超过 150 时增加 `4 × 等级 + 4` | 名次不变时不按这段距离额外加权 |
 | 实际目标与装备 | 水苍蝇和飞碟沿用决策目标，普通导弹检查赛车及附魔双发 | 按上节重新选取实际目标，直接导弹只发一枚 |
 
-以 `chapter_tomb:10:0` 为例，等级 1、玩家领先唯一 NPC 120 时，正式权重总和为 46。只加入旧水炸弹加权会使总和变成 54。保持正式随机算法和抽取顺序，种子 19、23、22 的结果将从导弹、水苍蝇、加速器分别变成水炸弹、导弹、水炸弹。这是规则差异复算，尚无原客户端实测结论。
+以 `chapter_tomb:10:0` 为例，等级 1、玩家领先唯一 NPC 120 时，正式权重总和为 46。只加入旧水炸弹加权会使总和变成 54。保持正式随机算法和抽取顺序，种子 19、23、22 的结果将从导弹、水苍蝇、加速器分别变成水炸弹、导弹、水炸弹。这些种子用于 OpenKart 回归，原版是否执行加权由上面的控制流核对确定。
 
-[规则回归](../crates/rules/src/race_items/tests/story_npc.rs)覆盖阈值、名次、目标、距离、随机数顺序和直接发射。[关卡回归](../crates/race-host/src/story/items/stage_tests.rs)核对两版装配和 P3563 实际施放。第二条命令需要设置 `OPENKART_TEST_P872_DATA` 和 `OPENKART_TEST_P3563_DATA`。
+[规则回归](../crates/rules/src/race_items/tests/story_npc.rs)覆盖阈值、名次、目标、距离、随机数顺序和直接发射。自由池和限定池均检查进度差 100、101、120、150、151，另用自由池相邻抽值核对水炸弹的权重边界及抽取后的种子。[关卡回归](../crates/race-host/src/story/items/stage_tests.rs)核对两版装配和 P3563 实际施放。第二条命令需要设置 `OPENKART_TEST_P872_DATA` 和 `OPENKART_TEST_P3563_DATA`。
 
 ```sh
-cargo test --locked -p openkart-rules --lib -- story_npc
+cargo test --locked -p openkart-rules --lib -- story_npc legacy_service_rejects_npc team_rocket_rechecks_target_team
 cargo test --locked -p openkart-race-host --lib -- --ignored --test-threads=1 story_npc_schedule p3563_stage_items
 ```
 
@@ -211,7 +223,7 @@ A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-eng
 | 导弹、装备和附魔 | [装备表规则](../crates/rules/src/story_item_authority/equipment_rules.rs)、[附魔](../crates/rules/src/story_item_authority/enchant_rules.rs)记录双发、抵抗、挣脱、奖励和金币判定 | **部分共用**。[导弹判定](#导弹施放与命中)已抽出共用条件。正式比赛未提供同一套附魔输入，保留附魔向量和适用模式，不能按车辆编号推定附魔 |
 | 区域飞碟、EMP 和持续接触 | [旧飞行处理](../crates/rules/src/story_item_authority/modern/flight.rs)记录飞碟刷新、爆炸持续期间迟入、逐车去重与过期 | **部分共用**。[区域飞碟回归](#区域飞碟回归)覆盖范围和刷新。迁移时分别比较接触时刻、目标、持续时间与解除顺序 |
 | 盾、警笛、陷阱和地图道具 | [保护登记](../crates/rules/src/story_item_authority/protection.rs)、[事件用例](../crates/rules/src/story_item_authority/tests/authority_vectors.rs)记录实例消耗、地图来源、首次有效命中与奖励顺序 | **待逐项对照**。[正式防御](../crates/rules/src/race_items/tests/defense.rs)和[陷阱](../crates/rules/src/race_items/tests/traps.rs)已有相应用例。地图事件与玩家施放需分开核对 |
-| 剧情 NPC 和关卡脚本 | [决策](../crates/rules/src/story_item_authority/decision.rs)和[脚本](../crates/rules/src/story_item_authority/modern/scenario.rs)记录先选敌车再抽道具、整数抽取、道具箱原始序号以及脚本发射者 | [调度差异已归档](#剧情-npc-决策)。P872 定时决策、距离加权及课程专属脚本仍需原版依据 |
+| 剧情 NPC 和关卡脚本 | [旧服务行为归档](#旧服务行为归档)记录先筛敌车再抽道具、整数抽取与旧距离加权。[脚本](../crates/rules/src/story_item_authority/modern/scenario.rs)保留道具箱原始序号及发射者 | **旧决策已退役**。[正式调度](#正式调度和施放)以 P3563 为准，两版均跳过距离加权。课程专属脚本仍需单独核对 |
 | 驾照目标和重试 | [驾照事件](../crates/rules/src/story_item_authority/license.rs)和[关卡测试](../crates/rules/src/story_item_authority/tests.rs)记录盾防御回执、恶魔触发次序、五个起跑路线落点、水苍蝇后续触发及重试重置 | **保留课程语义**。用 `linked_story_item_flags_preserve_missing_targets_and_used_item_codes` 核对旧服务到课程的传递。独立验证考核结果的缺项与布尔值 |
 | 特殊槽、换位卡与回调 | [特殊槽](../crates/rules/src/special_slot.rs)、[服务测试](../crates/rules/src/story_item_authority/tests.rs)记录尝试次数和持久库存的区别、调用重入与重试只能扣费一次 | **区分玩法与协议**。保留消耗、重试与抽取顺序。暂停回调、旧消息格式和回执序列化留在旧入口，剧情 `AttackSlot` 另行验证 |
 

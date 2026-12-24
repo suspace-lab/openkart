@@ -311,11 +311,7 @@ pub(super) enum StoryCommand<'a> {
         name: &'a str,
     },
     Order,
-    Configure {
-        edits: Vec<StoryConfigEdit>,
-        ai: Option<ScheduledAi>,
-    },
-    Bind(Vec<StoryConfigEdit>),
+    Edit(Vec<StoryConfigEdit>),
     ResetSlots(InitialSlots),
     LicenseRoadsReset,
     Snapshot,
@@ -337,6 +333,9 @@ impl<'a> StoryCommand<'a> {
         admitted: bool,
         capacity: usize,
     ) -> Result<Self, String> {
+        if !wire["ai"].is_null() || (op == "configure" && !wire["settings"]["ai"].is_null()) {
+            return Err(err("Story item service no longer schedules NPCs"));
+        }
         let string = |key| wire[key].as_str().unwrap_or("");
         let number = |key| wire[key].as_f64().unwrap_or(0.);
         Ok(match op {
@@ -410,17 +409,14 @@ impl<'a> StoryCommand<'a> {
                 ]
                 .into_iter()
                 .filter_map(|key| settings.get(key).map(|value| (key, value)));
-                Self::Configure {
-                    edits: StoryConfigEdit::decode(changes).map_err(err)?,
-                    ai: settings.get("ai").map(ScheduledAi::read),
-                }
+                Self::Edit(StoryConfigEdit::decode(changes).map_err(err)?)
             }
             "bind" if admitted => return Err(err("Story item authority already admitted")),
             "bind" => {
                 let config = wire["config"]
                     .as_object()
                     .ok_or_else(|| err("Invalid story item binding"))?;
-                Self::Bind(
+                Self::Edit(
                     StoryConfigEdit::decode(
                         config.iter().map(|(key, value)| (key.as_str(), value)),
                     )

@@ -510,7 +510,7 @@ fn license_mines_arm_separately_and_keep_player_team_contact_scope() {
                 context,
                 &mut task,
                 &mut entropy,
-                &ContinuationReply::initial(false),
+                &OpaqueReply::retain(&Value::Null),
             )
             .unwrap()
         else {
@@ -1485,74 +1485,44 @@ fn reorder_receipt_reentry_and_retry_never_swap_or_charge_twice() {
 }
 
 #[test]
-fn team_npc_chooses_enemy_before_item_weighting_and_rechecks_impact() {
-    let mut d = Decision::from_wire(&json!({
-        "parameters":{"itemLevel":1,"itemFree":false,"allowedItems":[7],"teamMode":true},
-        "players":[
-            {"id":"local","team":0,"rank":2,"progress":0},
-            {"id":"ally","team":0,"rank":1,"progress":100},
-            {"id":"enemy","team":1,"rank":0,"progress":200},
-        ],
-    }))
-    .unwrap();
-    assert!(matches!(d.advance(None).unwrap(), Draw::Pick(100)));
-    d.advance(Some(0)).unwrap();
-    d.advance(Some(0)).unwrap();
-    assert!(matches!(d.advance(Some(0)).unwrap(), Draw::Pick(1)));
-    assert!(matches!(d.advance(Some(0)).unwrap(), Draw::Pick(13)));
-    let Draw::Done(value) = d.advance(Some(0)).unwrap() else {
-        panic!("missing decision")
-    };
-    assert_eq!(
-        json!(value),
-        json!({"actorId":"ally","targetId":"enemy","item":7})
-    );
+fn team_rocket_rechecks_target_team_at_impact() {
     let mut o = owner();
     o.config.team_mode = true;
     o.diagnostic.as_mut().unwrap()[0].team = Some(0);
     o.diagnostic.as_mut().unwrap()[1].team = Some(1);
     o.slots[0] = 7;
     request(&mut o, json!({"action":"use","targetId":"enemy"}), &[]);
+    assert_eq!(o.shots.len(), 1);
+    assert_eq!(o.shots[0].targets, ["enemy"]);
     o.diagnostic.as_mut().unwrap()[1].team = Some(0);
     assert!(update(&mut o, 100, &[]).is_empty());
 }
 
 #[test]
-fn explicit_npc_decision_preserves_integer_draws_and_opaque_wire_ids() {
+fn legacy_service_rejects_npc_decisions_and_scheduling() {
     let mut o = owner();
     let mut world = TestContext::default();
-    let actor = json!({"role":"npc","slot":1});
-    let target = json!(["npc", 2]);
-    let begin = json!({"op":"begin","kind":"decision","args":{
-        "parameters":{"itemLevel":1,"itemFree":false,"allowedItems":[7],"teamMode":true},
-        "players":[
-            {"id":"local","team":{"color":"blue"},"rank":2,"progress":0},
-            {"id":actor,"team":{"color":"blue"},"rank":1,"progress":100},
-            {"id":target,"team":{"color":"red"},"rank":0,"progress":200},
-        ],
+    let ai = json!({"itemLevel":1,"itemFree":false,"allowedItems":[7]});
+    let decision = json!({"op":"begin","kind":"decision","args":{
+        "parameters":ai,
+        "players":[{"id":"local","rank":0,"progress":120},{"id":"npc","rank":1,"progress":0}]
     }});
-    let mut effect = o.command(&mut world, &begin).unwrap();
-    for total in [100, 13, 100, 1, 13] {
+    assert_eq!(
+        o.command(&mut world, &decision).unwrap_err(),
+        "Unknown story item action"
+    );
+    for command in [
+        json!({"op":"configure","settings":{"ai":ai}}),
+        json!({"op":"begin","kind":"update","args":{"time":1},"ai":ai}),
+    ] {
         assert_eq!(
-            effect,
-            json!({"call":"random","integer":true,"total":total,"context":1})
+            o.command(&mut world, &command).unwrap_err(),
+            "Story item service no longer schedules NPCs"
         );
-        effect = o
-            .command(&mut world, &json!({"op":"next","value":0,"context":1}))
-            .unwrap();
     }
-    assert_eq!(
-        effect,
-        json!({"done":true,"result":{"actorId":actor,"targetId":target,"item":7},"context":1})
-    );
-
-    let first = o.command(&mut world, &begin).unwrap();
-    assert_eq!(first["context"], 2);
-    assert_eq!(
-        o.command(&mut world, &json!({"op":"next","value":41,"context":2}))
-            .unwrap(),
-        json!({"done":true,"result":null,"context":2})
-    );
+    assert!(update(&mut o, 1, &[]).is_empty());
+    assert!(update(&mut o, 3002, &[]).is_empty());
+    assert!(o.snapshot().get("lastAi").is_none());
 }
 
 #[test]

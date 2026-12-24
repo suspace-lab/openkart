@@ -125,6 +125,25 @@ fn tomb_pool_uses_the_same_weights_across_the_legacy_water_bomb_window() {
 }
 
 #[test]
+fn free_pool_keeps_water_bomb_draw_boundaries_at_every_gap() {
+    // With a leading player the free pool totals 68. WaterBomb occupies 35..46.
+    for gap in [100., 101., 120., 150., 151.] {
+        let cars = [racer(0, gap), racer(1, 0.)];
+        for (mut seed, expected, after) in [
+            (56, Rocket, 2_573_120_124),    // 34
+            (55, WaterBomb, 3_143_590_443), // 35
+            (52, WaterBomb, 560_034_104),   // 45
+            (50, Shield, 1_700_974_742),    // 46
+        ] {
+            let mut ai = StoryAi::new(1, true, "");
+            assert!(ai.decide(8, &cars, &mut seed).is_none());
+            let launch = ai.decide(3009, &cars, &mut seed).unwrap();
+            assert_eq!((launch.item, seed), (expected, after), "gap {gap}");
+        }
+    }
+}
+
+#[test]
 fn direct_rocket_skips_kart_pair_and_firing_reward() -> Result<(), String> {
     let mut rules = test_rules(Rocket);
     rules.karts[1] = 1;
