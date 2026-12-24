@@ -1,8 +1,10 @@
-# A9.1 旧剧情道具服务退役前的功能核对
+# 旧剧情道具服务退役核对与删除清单
 
 **结论**　房间和剧情 AI 赛已经共用 [ItemState](../crates/rules/src/race_items/mod.rs)。可以把旧服务当作一个整体退役。删除前最值得单独保存的是附魔、拾取转换顺序、金币金额和课程脚本。仓库内只有测试显式创建旧服务。旧服务仍包含正式比赛没有接入的规则。
 
-基准为 OpenKart 提交 `3f461a4d861db3c5d078513e48c5b380ec963434`。本次对照正式入口、旧代码、合成输入和现有测试。正式玩法统一以 P3563 为准。旧实现能证明项目写过什么，不能单独证明原版 P3563 应当怎么做。外部调用兼容性不影响退役决定。
+[A9.3 整体删除清单](#a93-旧服务整体删除清单)按实际依赖安排删除顺序。[96 条用例索引](item-retirement-cases.zh-CN.md)可按 ID 查询。
+
+A9.1 基准为 OpenKart 提交 `3f461a4d861db3c5d078513e48c5b380ec963434`。本次对照正式入口、旧代码、合成输入和现有测试。正式玩法统一以 P3563 为准。旧实现能证明项目写过什么，不能单独证明原版 P3563 应当怎么做。外部调用兼容性不影响退役决定。
 
 **A9.2.3 进度**　下表保留 A9.1 基准计数。“提取”类的 50 条用例已有独立核心测试，包含 [19 条附魔](item-authority.zh-CN.md#a921-道具附魔)、[17 条拾取转换和 4 条拾取事件](item-authority.zh-CN.md#a922-拾取转换)、[10 条金币奖励](item-authority.zh-CN.md#a923-金币奖励)。其中 4 条拾取、5 条陷阱和 3 条飞碟仍由旧服务验证完整流程。旧服务独测剩 96 条，分别属于复用 50 条和归档 46 条。正式比赛沿用现有奖励判定，未接入旧金额表。
 
@@ -80,22 +82,85 @@
 
 **队友路线脚本**　[SchoolRoadAction::from_surface](../crates/rules/src/scenario_ai/mod.rs)允许省略 `event:` 前缀。`swaterbomb` 是定时水炸弹，`ufo` 是飞碟，`trap1` 是地雷，其他 `trap*` 和 `banana*` 是香蕉。`boostAI*` 直接触发队友加速 3000 ms。普通考试 34 的队友施放另按路线标签去重。不要将这些脚本变成普通 NPC 的随机选物规则。
 
-## 退役时按什么顺序处理
+## A9.3 旧服务整体删除清单
 
-1. 先保留合成输入、参数和本页记录。用下方命令从基准提交取回原函数和断言。附魔、转换和金币优先验证输入来源与抽取顺序。确定有消费者的算法再迁入核心，复用现有奖励、库存和防御入口。
-2. 保留核心测试使用的 82 条输入。包括半径 5、装备 34、区域接触 2、爆炸窗口 12、地雷接触 3、附魔 19、拾取事件 4、定时施放 3。不能按整组删除 `equipment`、`cubeCollect`、`timedCast` 或 `blastWindows`。其余 96 条即使只作资料，也应能按 ID 搜到。
-3. 删除旧服务时一并移除旧命令分发、事件回执和暂停恢复、冗余快照与统计、专属测试驱动。清理引擎 `Mode::StoryItem`、课程的旧服务句柄绑定、`serviceEvents` 和相关测试，保留通用课程目标、靶标和其他比赛事件。`special_slot.rs` 仅由旧服务引用，可随独立技能资料一起归档。
-4. [路线事件生产者](../crates/rules/src/scenario_ai/actor.rs)在队友过点时入队，队列上限 64。[取出事件](../crates/rules/src/scenario_ai/mod.rs)的唯一非测试调用在旧 `roads_step`。删掉消费者时同步处理生产者，保留独立加速、AI 驾驶和房间地雷落点计算。切勿整块删除 `scenario_ai` 或 `lesson`。
-5. 退役后重新验证房间与剧情比赛、地图碰撞、课程目标、回放和重试。删除旧服务专属断言前，先检查正式测试能否单独捕捉库存时序、同帧发奖、叠盾、爆炸迟入和错误目标。区分不再运行的旧用例与实际通过的正式测试。
+**范围**　基准 `88970ac9979c768a7eb4c8744078886c3433a6b4`。本轮完成核对，未删服务。仓库内显式创建 `story-item-authority` 的调用只见于引擎测试。仍有可执行的通用模式入口和按句柄启用的课程分支。可以整体移除旧服务，调用它的引擎分支需同步清理。房间和剧情 AI 赛继续使用 [ItemState](../crates/rules/src/race_items/mod.rs)。
+
+**用例核对**　[96 条逐项索引](item-retirement-cases.zh-CN.md)列出 ID、旧预期、正式对照和差异。按下面两套口径计数，不能相加。
+
+| 口径 | 核对结果 |
+| --- | --- |
+| 基准当前由谁断言 | 核心独测 43，双测 39，旧服务独测 96。合计 178 |
+| A9.1 的 146 条旧独测 | 50 条已提取，其中 38 条改为核心独测、12 条双测。另 50 条可复用正式行为、46 条保留差异，合计 146 |
+
+### 删除前保存
+
+- [ ] 保留[全部向量](../crates/rules/tests/fixtures/classic-item-authority-vectors.json)、[合成参数](../crates/rules/tests/fixtures/synthetic-item-rules.json)、[测试读取与抽值校验](../crates/rules/src/item_vectors.rs)。保留 16 组、178 个 ID 的完整性检查。删除服务后仍有 82 条由核心直接验证，另外 96 条作为可追溯的资料。同步更新测试归属，不能把 178 当作通过的玩法测试数。
+- [ ] **先移出服务内的分类表。** [classic-item-classification.json](../crates/rules/src/story_item_authority/classic-item-classification.json)在待删目录内，另存于规则测试资料目录，核对与基准内容相同。表中还有 12 条 `protectionCases`，不计入 178 条。须连同 [classification.rs](../crates/rules/src/story_item_authority/classification.rs) 的防护优先级一起留证。该表不作为正式装备配置加载。
+- [ ] 保留[附魔](../crates/rules/src/race_items/enchant.rs)、[拾取转换](../crates/rules/src/race_items/acquisition.rs)、[金币](../crates/rules/src/race_items/coins.rs)和各自的独立测试。旧服务删后重新查调用方，若只剩测试，就用测试编译条件保留实现。禁止据此给正式车辆增加效果。共享的几何、恢复、区域飞碟、导弹和拾取时间规则继续正常编译。
+- [ ] 对照[课程表](#合成用例之外的课程和库存规则)和[归档索引](item-retirement-cases.zh-CN.md#归档差异与独有规则的-46-条)保留触发顺序、重试条件、特殊技能、事件号、滚动弹终点和缺失项。下方基准能直接取回测试驱动与完整代码。将两份清单中指向已删文件的链接改为基准路径，保留仍有效的正式代码链接。
+
+**向量外的优先级证据。** 基准 `classification::mode` 先将恶魔与 3、26 判为只查特殊盾。其余独立攻击在有盾标志时只查特殊盾，否则不查。余下情况有盾标志或属于 24、46 才查全部防护。保存这条顺序可解释同一件道具因标志不同产生的反例。
+
+[旧服务单测](../crates/rules/src/story_item_authority/tests.rs)还保存了没有单独向量 ID 的顺序约束。保留以下基准测试名，便于恢复场景。
+
+| 要查的边界 | 测试定位 |
+| --- | --- |
+| 陷阱批次校验先于扣槽，部分射线落空时保留有效落点 | `trap_placement_rejects_the_whole_batch_before_consumption`、`multiple_mine_placements_skip_only_missed_rays` |
+| 被动抵抗仍可能获赠，地图响应在获赠前发出 | `passive_resistance_still_gives_received_gift`、`native_map_response_precedes_received_gift` |
+| 滚动弹获赠恢复后保留已命中集合，定时弹冻结载体姿态 | `rolling_gift_resumes_before_the_next_shot_and_keeps_contact_history`、`timer_bomb_freezes_carrier_pose_and_hits_new_entrants_once_until_expiry` |
+| 关卡攻击不计作玩家用道具，重试时仅补当次额度 | `stage_script_source_survives_cast_and_hit_without_becoming_local_item_use`、`attempt_cards_reset_to_five_but_persistent_stock_does_not_refill` |
+
+### 分步删除和保留边界
+
+按顺序先解除引用，再删实现。每步编译相关包。方框只在实际删除并完成验证后勾选。
+
+1. [ ] **课程与引擎事件。** 在 [story_types.rs](../crates/race-engine/src/race/lifecycle_rules/story_types.rs) 清理 `itemAuthorityHandle`、两处 `item_authority` 和 `ItemAuthority` 绑定更新。在 [story.rs](../crates/race-engine/src/race/lifecycle_rules/story.rs) 清理 `refresh_links` 和 `linked_flags` 对 `linked_modes.items` 的读写。保留靶标原位置、磁铁使用码 5、盾挡、恶魔、水系、换位与换物的目标判定。把 `school_slot_change_requires_confirmed_reorder_and_timely_finish` 改为直接提供课程标志。旧创建测试 `linked_story_item_flags_preserve_missing_targets_and_used_item_codes` 的缺靶与物品码断言单独留在目标层。
+2. [ ] **赛道回调与事件输出。** 在 [rule_driver/mod.rs](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/mod.rs) 清理两处 `license-accepts-surface` 和 `service_events` 的存储、取出、序列化、一次性发送条件。在 [native.rs](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs) 删 `LicenseSurfaceInput` 组装及 `license_item_surface` 调用，保留普通事件、检查点及 AI。同步修改 [sideband_tests.rs](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/sideband_tests.rs) 的 `rule_wire`、字段数和两处旧事件注入，保留状态、动作、AI、重置、缓存和单次投递测试。
+3. [ ] **模式入口。** 清理 [modes/mod.rs](../crates/race-engine/src/race/modes/mod.rs) 中的 `Mode::StoryItem`、构造、命令、快照和清理分支，以及 [context.rs](../crates/race-engine/src/race/modes/context.rs) 的 `license_item_flags`、`license_item_surface`、两套 `ItemContext` 实现和模式分派。再删 [race/mod.rs](../crates/race-engine/src/race/mod.rs) 与 [lib.rs](../crates/race-engine/src/lib.rs) 的旧服务导入。保留通用 `ModeContext`、`race_mode_create`、`ModeBuffer` 和独立比赛模式。
+4. [ ] **规则目录。** 在 [规则入口](../crates/rules/src/lib.rs) 移除 `story_item_authority` 与 `special_slot` 导出。分类表移出后整删 `crates/rules/src/story_item_authority/`（基准共 19 个文件，含服务专属测试），以及仅此服务使用的 [special_slot.rs](../crates/rules/src/special_slot.rs)。保留剧情 [AttackSlot](../crates/race-host/src/story/items.rs)、车辆库存、[lesson](../crates/rules/src/lesson.rs) 与真正的课程目标。对 `LicenseFlags` 等仅用于旧传输的类型按剩余引用单独处理。
+5. [ ] **队友事件与车队桥接。** [actor.rs](../crates/rules/src/scenario_ai/actor.rs) 的 `school_roads` 入队和 [scenario_ai/mod.rs](../crates/rules/src/scenario_ai/mod.rs) 的队列、读取方法、`SchoolRoadCast` 等一起清理，避免只删 `roads_step` 留下无人消费的队列。保留 `boostAI*` 原地加速及路线准入检查。核对 `ScenarioItems`、`with_items`、`with_items_in_world` 及 [context_tests.rs](../crates/rules/src/scenario_ai/context_tests.rs) 中直接走桥接的断言。将仍有效的覆盖移至命令或车队层。[command.rs](../crates/rules/src/scenario_ai/command.rs) 也会调用力场、放置、陷阱分配与认领、支援逻辑，不能随桥接删除。
+6. [ ] **独立路径复查。** [回放客户端](../crates/race-engine/src/replay/client.rs) 另有 `p872-item` 分类，按删除后的生产者与回放输入单独核对。保留 [地图接触](../crates/simulation/src/race_driver/maps.rs)、[多人接触回执](../crates/race-engine/src/race/multiplayer/mod.rs)、[剧情反应与落点](../crates/race-engine/src/session_api/race_and_replay.rs) 和 [正式剧情道具](../crates/race-host/src/story/items.rs)。名称包含 item 或 authority 不能作为整块删除的依据。
+
+### 验收
+
+- [ ] 从仓库根执行下面的搜索。旧服务、句柄、事件类型和队列在生产代码中应无残留。单独复查传输标签、课程目标与测试，确认没有残留的旧驱动依赖。测试不能因为筛选后运行 0 项而算通过。
+- [ ] 核心与宿主、课程与引擎、地图接触分别通过。P3563 实包核对宠物、香蕉、磁铁、持续盾、恶魔和 EMP。对照删除前后的正式路径结果，单列随服务退役的测试。重试、回放和多人事件仍须覆盖。
+- [ ] 运行[用例 ID 核对](item-retirement-cases.zh-CN.md#复核方式)，再检查分类表、合成输入、基准路径和文档链接。`git show` 仅用于取回历史实现，不能代替核心回归。
+
+```sh
+rg -n 'story_item_authority|story-item-authority|Mode::StoryItem|itemAuthorityHandle|item_authority\b|license_item_(flags|surface)|NativeItemEvent|serviceEvents|service_events|take_school_road_cast|school_roads|special_slot\b' crates -g '*.rs'
+rg -n 'p872-item|LicenseFlags|ScenarioItems|with_items_in_world' crates -g '*.rs'
+cargo check --locked -p openkart-rules -p openkart-race-engine -p openkart-race-host
+cargo test --locked -p openkart-rules --lib
+cargo test --locked -p openkart-race-engine --lib
+cargo test --locked -p openkart-race-host --lib
+cargo test --locked -p openkart-simulation --features test-fixtures --lib -- race_driver::maps::
+```
+
+设置 `OPENKART_TEST_P3563_DATA` 指向国服 Data 目录，再执行实包测试。
+
+```sh
+cargo test --locked -q -p openkart-race-host --lib -- --ignored --test-threads=1 banana_resistance_uses_the_receivers_eat_effect_unless_protected pack_pet_contact_defenses magnet_recipient_gets_one_reward_per_attack full_magnet_recipient_cannot_defer_the_reward_to_impact pack_persistent_protection_keeps_the_original_recipient_clock pack_team_angel_filters_converted_devil_at_launch ufo_headband_shortens_drag_then_plays_once
+```
+
+**A9.3 删除前验证**　规则库 236 项、引擎 `linked_story_item_flags` 和 `sideband_tests` 7 项、地图 10 项、上述实包 7 项通过。未执行删除操作或删除后验收。
 
 ### 找回当时的实现
 
-在仓库根目录运行以下只读命令，前提是本地保留该提交历史。课程测试位于 `tests.rs`，服务规则向量位于 `golden_vectors.rs`，事件向量位于 `tests/authority_vectors.rs`。
+A9.3 记录最后一次核对时的完整实现和断言，A9.1 保留提取前的原函数。在仓库根目录运行以下只读命令，前提是本地保留该提交历史。课程测试位于 `tests.rs`，服务规则向量位于 `golden_vectors.rs`，事件向量位于 `tests/authority_vectors.rs`。
 
 ```sh
 base=3f461a4d861db3c5d078513e48c5b380ec963434
 service=crates/rules/src/story_item_authority
-git ls-tree -r --name-only "$base" -- "$service"
+audit=88970ac9979c768a7eb4c8744078886c3433a6b4
+git ls-tree -r --name-only "$audit" -- "$service"
+git show "$audit:$service/classic-item-classification.json"
+git show "$audit:$service/classification.rs"
+git show "$audit:$service/tests.rs" | grep -n '^fn '
+git show "$audit:$service/golden_vectors.rs"
+git show "$audit:$service/tests/authority_vectors.rs"
+git show "$audit:crates/rules/src/special_slot.rs"
 git show "$base:$service/enchant_rules.rs"
 git show "$base:$service/tests.rs" | grep -n 'p3563_'
 git show "$base:$service/tests/authority_vectors.rs" | grep -n '^fn synthetic_'
