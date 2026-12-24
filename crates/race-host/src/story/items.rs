@@ -12,6 +12,12 @@ mod motion;
 type Point = [f64; 3];
 #[derive(Default, Clone, Debug, Serialize)]
 pub struct Stats {
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(super) input_masks: (u8, u8),
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(super) npc_boost: Option<(usize, u32)>,
     pub cubes: usize,
     pub targets: usize,
     pub destroyed: usize,
@@ -116,6 +122,7 @@ fn story_attack_slot() {
 pub(crate) struct StoryItems {
     pub bank: RaceItems,
     pub game: ItemState,
+    initial_ai: Option<game::StoryAi>,
     pub attack: bool,
     #[cfg(feature = "capture-fixtures")]
     pub fixture_teams: Option<u8>,
@@ -200,6 +207,25 @@ impl StoryItems {
         bank.load_gear(c)?;
 
         let mut story = Self::new(bank);
+        if !attack && c.is_p3563() && story.bank.rules.karts.len() > 1 {
+            let ai = game::StoryAi::new(
+                attr(level, "aiItemLevel")
+                    .unwrap_or("0")
+                    .parse()
+                    .map_err(|_| "invalid aiItemLevel")?,
+                attr(level, "isAiItemFree")
+                    .unwrap_or("true")
+                    .parse()
+                    .map_err(|_| "invalid isAiItemFree")?,
+                attr(level, "item").unwrap_or_default(),
+            );
+            // Stage-only definitions must not change the player's box draw list.
+            story
+                .bank
+                .load_items(c, ai.items().map(|item| item.name().to_owned()).collect())?;
+            story.initial_ai = Some(ai);
+            story.game.story_ai = Some(ai);
+        }
         story.attack = attack;
         story.target_radius = target_radius;
         story.initial_ammo = ammo;
@@ -208,6 +234,7 @@ impl StoryItems {
     }
     pub(crate) fn new(bank: RaceItems) -> Self {
         Self {
+            initial_ai: None,
             game: ItemState::new(bank.rules.karts.len(), bank.rules.cubes.len(), 1),
             bank,
             attack: false,
@@ -249,6 +276,7 @@ impl StoryItems {
         }
 
         self.game = ItemState::new(self.bank.rules.karts.len(), self.bank.rules.cubes.len(), 1);
+        self.game.story_ai = self.initial_ai;
         Ok(())
     }
 }
@@ -259,6 +287,7 @@ impl StoryItems {
         self.pickup_ms.fill(0);
         self.attack_slot = AttackSlot::new(self.initial_ammo, Some(self.attack_slot.pickup_id));
         self.game = ItemState::new(self.bank.rules.karts.len(), self.bank.rules.cubes.len(), 1);
+        self.game.story_ai = self.initial_ai;
     }
 }
 
@@ -618,7 +647,7 @@ impl StoryItems {
                     [x, z, -y],
                     pose,
                     o["route"]["distance"].as_f64().unwrap_or(0.),
-                    o["itemActive"] != false,
+                    self.initial_ai.is_none() && o["itemActive"] != false,
                     o["routeActor"].as_u64().ok_or("missing AI route")? as u32,
                 )
             };
@@ -635,7 +664,11 @@ impl StoryItems {
                 slot: i as u8,
                 active: now > 0 && (i != 0 || eligible),
                 team: None,
-                parameters,
+                parameters: if i != 0 && self.initial_ai.is_some() {
+                    game::ItemParameters::STORY_NPC
+                } else {
+                    parameters
+                },
                 balloon: if i == 0 {
                     self.bank.rules.balloon
                 } else {
@@ -652,6 +685,16 @@ impl StoryItems {
                 car.held = true;
                 car.pressed = true;
             }
+        }
+        #[cfg(test)]
+        {
+            stats.input_masks = field.iter().fold((0, 0), |(press, hold), car| {
+                (
+                    press | (u8::from(car.pressed) << car.slot),
+                    hold | (u8::from(car.held) << car.slot),
+                )
+            });
+            stats.npc_boost = None;
         }
         for key in s.story_directions.drain(..) {
             self.game.talisman_press(0, key, now);
@@ -699,6 +742,10 @@ impl StoryItems {
                         .map_err(|e| e.to_string())?;
                 }
                 Action::Boost(i, life) => {
+                    #[cfg(test)]
+                    {
+                        stats.npc_boost = Some((i, life));
+                    }
                     s.engine
                         .story_fleet_command(
                             id,
@@ -763,3 +810,6 @@ impl StoryItems {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod stage_tests;

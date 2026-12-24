@@ -1,5 +1,5 @@
 //! One item clock for the whole field. The caller supplies poses, team IDs and
-//! button edges. No rendering, network, or AI decisions are made here.
+//! button edges. P3563 story stages can also issue direct NPC casts.
 use crate::item_presentation::{identity_mat4, place_world_matrix, FlightKind, ItemFlightState};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -11,6 +11,8 @@ mod draw;
 mod icons;
 mod mine;
 pub use mine::MineMotion;
+mod story_ai;
+pub use story_ai::StoryAi;
 mod talisman;
 pub use talisman::Talisman;
 pub mod validation;
@@ -53,6 +55,14 @@ pub struct ItemParameters {
     pub animal_ms: u32,
 }
 impl ItemParameters {
+    /// No inventory on the P3563 stage command path. Neither duration
+    /// comes from a kart. AnimalBooster is not a stage candidate.
+    pub const STORY_NPC: Self = Self {
+        capacity: 0,
+        boost_ms: 3000,
+        animal_ms: 0,
+    };
+
     pub fn new(slots: f64, boost: f64, animal: f64) -> Result<Self, &'static str> {
         // A zero animal duration means the kart uses its ordinary item boost.
         let animal = if animal == 0. { boost } else { animal };
@@ -519,6 +529,9 @@ pub struct Inventory {
     held_item: Option<Item>,
     pub slot: Option<Item>,
     reserve: [Option<Item>; 2],
+    // Absolute race times in queue order, independent of a held shot.
+    #[serde(skip_serializing_if = "Inventory::no_pending_pickups")]
+    usable_at: [u32; 3],
     pub shield_until: u64,
     // A siren shield can overlap an ordinary one. Only the ordinary
     // shield protects against an incoming siren.
@@ -546,6 +559,9 @@ impl Inventory {
             .max(self.siren_shield_until.unwrap_or_default())
     }
 
+    fn no_pending_pickups(times: &[u32; 3]) -> bool {
+        *times == [0; 3]
+    }
     fn count(&self) -> usize {
         usize::from(self.slot.is_some()) + self.reserve.iter().flatten().count()
     }
@@ -564,6 +580,7 @@ impl Inventory {
     fn pop(&mut self) {
         self.slot = self.reserve[0];
         self.reserve = [self.reserve[1], None];
+        self.usable_at = [self.usable_at[1], self.usable_at[2], 0];
     }
     pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
         [self.slot, self.reserve[0], self.reserve[1]]
@@ -599,6 +616,8 @@ pub struct ItemState {
     pub cars: Vec<Inventory>,
     pub ready: Vec<u64>,
     pub rng: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub story_ai: Option<StoryAi>,
     pub events: Vec<ItemEvent>,
     pub last_resolved: Option<u64>,
     pub casts: Vec<Cast>,
@@ -924,6 +943,9 @@ impl ItemState {
         });
     }
     fn reward(&mut self, who: usize, car: &Racer, entry: Option<&(String, u32)>) {
+        if car.parameters.capacity == 0 {
+            return;
+        }
         if let Some((name, chance)) = entry {
             if roll(&mut self.rng, 100) < *chance
                 && self.cars[who].add(Item::parse(name).unwrap(), car.parameters.capacity)
@@ -942,7 +964,7 @@ impl ItemState {
         offset: usize,
         sample: impl FnMut(usize, f64) -> Result<Point, &'static str>,
     ) -> Result<Vec<Action>, &'static str> {
-        self.tick_on_course(bank, field, now, step, offset, &mut Routes(sample))
+        self.tick_items(bank, field, now, step, offset, &mut Routes(sample), 0)
     }
 
     pub fn tick_on_course(
@@ -953,6 +975,21 @@ impl ItemState {
         step: u64,
         offset: usize,
         course: &mut dyn ItemCourse,
+    ) -> Result<Vec<Action>, &'static str> {
+        // Ordinary room pickups mature independently, unlike story pickups.
+        self.tick_items(bank, field, now, step, offset, course, 500)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tick_items(
+        &mut self,
+        bank: &ItemRules,
+        field: &[Racer],
+        now: u32,
+        step: u64,
+        offset: usize,
+        course: &mut dyn ItemCourse,
+        pickup_delay_ms: u32,
     ) -> Result<Vec<Action>, &'static str> {
         if step < self.step {
             return Err("Item clock moved backwards");
@@ -970,11 +1007,16 @@ impl ItemState {
         self.history.events.retain(|cue| {
             cue.recent(now) && (cue.phase != "cloudScreen" || field[cue.target].active)
         });
+        let launch = self
+            .story_ai
+            .as_mut()
+            .and_then(|ai| ai.decide(now, field, &mut self.rng));
         let mut actions = Vec::new();
         self.shields.retain(|s| s.until > step);
-        let mut picked = [false; 8];
+        let mut contacted = [false; 8];
+        let mut new_front = [false; 8];
         for (i, c) in self.cars.iter_mut().enumerate() {
-            self.capacity[i] = field[i].parameters.capacity.clamp(1, 3) as u8;
+            self.capacity[i] = field[i].parameters.capacity.min(3) as u8;
             self.allies[i] = field.iter().enumerate().fold(0, |mask, (j, p)| {
                 let allied = i == j || (p.team.is_some() && p.team == field[i].team);
                 mask | (u8::from(allied) << j)
@@ -999,7 +1041,7 @@ impl ItemState {
             let winner = field
                 .iter()
                 .enumerate()
-                .filter(|(i, p)| !picked[*i] && p.active)
+                .filter(|(i, p)| !contacted[*i] && p.active)
                 .map(|(i, p)| (i, diff(p.pos, *b)))
                 .filter(|(_, d)| *d <= bank.radius.powi(2))
                 .min_by(|(i, a), (k, b)| a.total_cmp(b).then(field[*i].slot.cmp(&field[*k].slot)));
@@ -1007,7 +1049,8 @@ impl ItemState {
                 // Contact consumes the box even when the winner cannot store
                 // a prize. Only actual grants draw randomness and emit Pickup.
                 let car = &field[i];
-                let prize = if self.cars[i].count() < car.parameters.capacity {
+                let index = self.cars[i].count();
+                let prize = if index < car.parameters.capacity.min(3) {
                     let (name, chance) = bank.draws.choose(&mut self.rng, field, car);
                     let selected = bank
                         .bonuses
@@ -1015,29 +1058,40 @@ impl ItemState {
                         .map_or_else(|| name.to_owned(), |b| b.convert(name, chance));
                     let item = Item::parse(&selected).ok_or("Unknown drawn item")?;
                     self.cars[i].add(item, car.parameters.capacity);
+                    new_front[i] = index == 0;
+                    if bank.mode == ItemMode::Ordinary && pickup_delay_ms != 0 {
+                        self.cars[i].usable_at[index] = now.saturating_add(pickup_delay_ms);
+                    }
                     self.emit(car, car, item, Outcome::Pickup(j as u32), None);
                     Some(item)
                 } else {
                     None
                 };
-                picked[i] = true;
+                contacted[i] = true;
                 self.ready[j] = step + steps(bank.cube_ms);
                 self.signal_at(prize, "eaten", i, i, now, None);
             }
         }
         for (i, car) in field.iter().enumerate() {
+            let direct = launch.filter(|l| l.actor == i);
             let previous = std::mem::take(&mut self.cars[i].aim);
             let held = self.cars[i].held_item.take();
-            let Some(item) = held.or(self.cars[i].slot) else {
+            let Some(item) = direct.map(|l| l.item).or(held).or(self.cars[i].slot) else {
                 continue;
             };
-            if !car.active || car.cancel || self.cars[i].locked(step) {
+            if direct.is_none() && (!car.active || car.cancel || self.cars[i].locked(step)) {
                 continue;
             }
-            if held.is_none() && (!car.pressed || picked[i]) {
+            // Keep the existing empty-to-first edge boundary. Contact alone
+            // cannot invalidate a press on an already occupied ordinary slot.
+            let blocked = match bank.mode {
+                ItemMode::Ordinary => new_front[i] || self.cars[i].usable_at[0] > now,
+                _ => contacted[i],
+            };
+            if direct.is_none() && held.is_none() && (!car.pressed || blocked) {
                 continue;
             }
-            if item.aimed() && car.held {
+            if direct.is_none() && item.aimed() && car.held {
                 let aim = aim_at(car, field, self);
                 if held.is_none() {
                     self.cars[i].pop();
@@ -1052,7 +1106,10 @@ impl ItemState {
                 self.cars[i].aim = aim;
                 continue;
             }
-            let Some(j) = target(item, i, field, self) else {
+            let Some(j) = direct
+                .map(|l| l.target)
+                .or_else(|| target(item, i, field, self))
+            else {
                 // Automatic rockets and the area UFO spend the slot even when target selection
                 // fails. There is no projectile or firing bonus on this path.
                 if matches!(item, Item::GuideRocket | Item::RandomRocket | Item::AreaUfo) {
@@ -1086,21 +1143,28 @@ impl ItemState {
                 .destination(i, field)?
                 .map(|(owner, ahead)| course.ahead(owner, ahead))
                 .transpose()?;
-            if item.aimed() {
-                self.signal(item, "ontarget", i, i);
-            }
-            if held.is_none() {
-                self.cars[i].pop();
-            }
-            let bonus = bank.bonuses.get(&bank.karts[i]);
-            let chance = roll(&mut self.rng, 100);
-            let double = bonus.is_some_and(|b| match item {
-                Item::Rocket => b.applies("useTwoRocket", chance),
-                Item::GoldRocket => b.applies("useTwoGoldRocket", chance),
-                _ => false,
-            });
-            self.doubles += u32::from(double);
-            self.reward(i, car, bonus.and_then(|b| b.firing.get(item.name())));
+            // The story stage creates the effect directly, bypassing the slot,
+            // aim cues, kart firing bonuses and extra-shot roll.
+            let double = if direct.is_some() {
+                false
+            } else {
+                if item.aimed() {
+                    self.signal(item, "ontarget", i, i);
+                }
+                if held.is_none() {
+                    self.cars[i].pop();
+                }
+                let bonus = bank.bonuses.get(&bank.karts[i]);
+                let chance = roll(&mut self.rng, 100);
+                let double = bonus.is_some_and(|b| match item {
+                    Item::Rocket => b.applies("useTwoRocket", chance),
+                    Item::GoldRocket => b.applies("useTwoGoldRocket", chance),
+                    _ => false,
+                });
+                self.doubles += u32::from(double);
+                self.reward(i, car, bonus.and_then(|b| b.firing.get(item.name())));
+                double
+            };
             if item.booster() {
                 let id = self.emit(car, car, item, Outcome::Cast, None);
                 self.signal_at(item, "use", i, i, now, Some(id));

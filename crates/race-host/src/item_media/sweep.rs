@@ -802,6 +802,171 @@ fn fly_launch_changes_height_without_shortening_the_approach() -> Result<(), Str
     Ok(())
 }
 
+mod slot_timing {
+    use super::*;
+
+    struct Course;
+    impl game::ItemCourse for Course {
+        fn ahead(&mut self, _: usize, _: f64) -> Result<Point, &'static str> {
+            unreachable!()
+        }
+        fn traps(
+            &mut self,
+            _: usize,
+            _: &Racer,
+            _: Item,
+        ) -> Result<Option<Vec<game::TrapSite>>, &'static str> {
+            unreachable!()
+        }
+    }
+
+    fn tick(
+        grid: bool,
+        game: &mut ItemState,
+        rules: &ItemRules,
+        cars: &[Racer],
+        now: u32,
+    ) -> Result<(), String> {
+        let step = u64::from(now / 16);
+        if grid {
+            game.tick_on_course(rules, cars, now, step, 0, &mut Course)?;
+        } else {
+            game.tick(rules, cars, now, step, 0, fixed_destination)?;
+        }
+        Ok(())
+    }
+
+    fn setup() -> (ItemRules, [Racer; 3], ItemState) {
+        let mut cars = field();
+        cars[2].active = false;
+        let mut rules = test_rules(Item::Rocket);
+        rules.draws = Draws::list(&["rocket".into()]);
+        rules.cubes.push(cars[1].pos);
+        rules.cube_ms = 3000;
+        (rules, cars, ItemState::new(3, 1, 90))
+    }
+
+    fn press_at_box(full: bool) -> Result<(), String> {
+        for grid in [false, true] {
+            let (mut rules, mut cars, mut game) = setup();
+            rules.draws = Draws::list(&["booster".into()]);
+            if full {
+                cars[1].parameters.capacity = 1;
+            }
+            game.cars[1].slot = Some(Item::Rocket);
+            cars[1].pressed = true;
+            cars[1].held = true;
+            tick(grid, &mut game, &rules, &cars, 0)?;
+            assert_eq!(game.events.len(), usize::from(!full));
+            assert_eq!(game.presentation().aim(1), Some(Some(0)));
+            let reserve = if full { None } else { Some(Item::Booster) };
+            assert_eq!(game.cars[1].slot, reserve);
+            cars[1].pressed = false;
+            tick(grid, &mut game, &rules, &cars, 16)?;
+            assert_eq!(game.presentation().aim(1), Some(Some(0)));
+            cars[1].held = false;
+            tick(grid, &mut game, &rules, &cars, 32)?;
+            assert_eq!(game.events.len(), 1);
+            assert_eq!(game.events[0].outcome, Outcome::Cast);
+            assert_eq!(game.events[0].item, Item::Rocket);
+            assert_eq!(game.cars[1].slot, reserve);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn full_contact() -> Result<(), String> {
+        press_at_box(true)
+    }
+
+    #[test]
+    fn reserve_pickup() -> Result<(), String> {
+        press_at_box(false)
+    }
+
+    #[test]
+    fn new_front_needs_a_fresh_press_when_ready() -> Result<(), String> {
+        for grid in [false, true] {
+            let (rules, mut cars, mut game) = setup();
+            cars[1].pressed = true;
+            cars[1].held = true;
+            tick(grid, &mut game, &rules, &cars, 100)?;
+            assert_eq!(game.cars[1].slot, Some(Item::Rocket));
+            assert_eq!(game.presentation().aim(1), None);
+            cars[1].pressed = false;
+            cars[1].held = false;
+            tick(grid, &mut game, &rules, &cars, 116)?;
+            cars[1].pressed = true;
+            cars[1].held = true;
+            if grid {
+                tick(grid, &mut game, &rules, &cars, 599)?;
+                assert_eq!(game.presentation().aim(1), None);
+                let mut held = game.clone();
+                cars[1].pressed = false;
+                tick(grid, &mut held, &rules, &cars, 600)?;
+                assert_eq!(held.presentation().aim(1), None);
+                cars[1].pressed = true;
+            }
+            tick(grid, &mut game, &rules, &cars, if grid { 600 } else { 132 })?;
+            assert_eq!(game.presentation().aim(1), Some(Some(0)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn promoted_reserve_keeps_its_pickup_time() -> Result<(), String> {
+        let (rules, mut cars, mut game) = setup();
+        game.cars[1].slot = Some(Item::Booster);
+        tick(true, &mut game, &rules, &cars, 0)?;
+        cars[1].pressed = true;
+        tick(true, &mut game, &rules, &cars, 200)?;
+        assert_eq!(game.cars[1].slot, Some(Item::Rocket));
+        cars[1].pressed = false;
+        tick(true, &mut game, &rules, &cars, 216)?;
+        cars[1].pressed = true;
+        cars[1].held = true;
+        tick(true, &mut game.clone(), &rules, &cars, 499)?;
+        for (now, expected) in [(499, None), (500, Some(Some(0)))] {
+            let mut attempt = game.clone();
+            tick(true, &mut attempt, &rules, &cars, now)?;
+            assert_eq!(attempt.presentation().aim(1), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pickup_during_aim_does_not_replace_or_delay_release() -> Result<(), String> {
+        for grid in [false, true] {
+            let (mut rules, mut cars, mut game) = setup();
+            rules.draws = Draws::list(&["booster".into()]);
+            rules.cubes[0][0] = 10.;
+            game.cars[1].slot = Some(Item::Rocket);
+            cars[1].pressed = true;
+            cars[1].held = true;
+            tick(grid, &mut game, &rules, &cars, 0)?;
+            rules.cubes[0] = cars[1].pos;
+            cars[1].pressed = false;
+            tick(grid, &mut game, &rules, &cars, 16)?;
+            assert_eq!(game.cars[1].slot, Some(Item::Booster));
+            assert_eq!(game.presentation().aim(1), Some(Some(0)));
+            cars[1].held = false;
+            for cancel in [false, true] {
+                let mut end = game.clone();
+                cars[1].cancel = cancel;
+                tick(grid, &mut end, &rules, &cars, 32)?;
+                assert_eq!(end.presentation().aim(1), None);
+                assert_eq!(end.cars[1].slot, Some(Item::Booster));
+                assert_eq!(end.events.len(), usize::from(!cancel));
+                if !cancel {
+                    assert_eq!(end.events[0].item, Item::Rocket);
+                    assert_eq!(end.events[0].outcome, Outcome::Cast);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[test]
 fn aimed_slot_survives_pickups_without_rotating_or_reusing_the_shot() -> Result<(), String> {
     for item in [Item::Rocket, Item::Magnet] {
