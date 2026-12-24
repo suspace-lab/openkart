@@ -31,8 +31,10 @@ pub type Point = [f64; 3];
 use crate::TICK_MS;
 
 // Ordinary room pickups and all inventory gifts use the same race clock.
+pub(crate) const ITEM_DELAY_MS: u32 = 500;
+
 fn item_usable_at(now: u32) -> u32 {
-    now.saturating_add(500)
+    now.saturating_add(ITEM_DELAY_MS)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]

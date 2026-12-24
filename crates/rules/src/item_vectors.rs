@@ -42,6 +42,15 @@ pub(crate) struct AreaStep {
     pub hit: bool,
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct GroundContact {
+    pub id: String,
+    pub item: i32,
+    pub local: [f64; 3],
+    pub enemy: [f64; 3],
+    pub targets: Vec<String>,
+}
+
 #[test]
 fn classic_item_vector_inventory() {
     #[derive(serde::Deserialize)]

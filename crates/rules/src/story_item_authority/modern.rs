@@ -39,16 +39,22 @@ pub(super) fn exact_item(v: &Value) -> Option<i32> {
         })
         .map(|v| v as i32)
 }
-fn valid_map_contacts(rows: &[Value]) -> bool {
-    rows.len() <= 2048
-        && rows.iter().all(|v| {
-            v.get("mapKind").is_none()
-                && exact_item(&v["item"]).is_some_and(|i| [8, 17, 25, 37].contains(&i))
-                && finite3(&v["position"]).is_some_and(|p| p.iter().all(|v| v.abs() <= 1e7))
-                && v["radius"]
-                    .as_f64()
-                    .is_some_and(|r| r.is_finite() && r > 0. && r <= 1000.)
-        })
+fn map_contact(row: &Value) -> Option<MapContact> {
+    let item = exact_item(&row["item"])?;
+    let position = finite3(&row["position"])?;
+    let radius = row["radius"].as_f64()?;
+    if row.get("mapKind").is_some()
+        || !matches!(item, 8 | 17 | 25 | 37)
+        || position.iter().any(|v| v.abs() > 1e7)
+        || !(radius > 0. && radius <= 1000.)
+    {
+        return None;
+    }
+    Some(MapContact {
+        item,
+        position,
+        radius,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,16 +76,18 @@ enum RequestAction {
 
 struct LayoutRequest {
     slots: u32,
-    map: Result<Vec<MapContact>, serde_json::Error>,
+    map: Vec<MapContact>,
     bonus_card: Option<bool>,
     kit_count: Option<u8>,
 }
 
 impl LayoutRequest {
     fn from_wire(wire: &Value) -> Option<Self> {
-        let rows = match &wire["mapItems"] {
-            Value::Null => &[][..],
-            Value::Array(rows) if valid_map_contacts(rows) => rows.as_slice(),
+        let map = match &wire["mapItems"] {
+            Value::Null => vec![],
+            Value::Array(rows) if rows.len() <= 2048 => {
+                rows.iter().map(map_contact).collect::<Option<_>>()?
+            }
             _ => return None,
         };
         let slots = wire
@@ -88,7 +96,7 @@ impl LayoutRequest {
             .map_or(Some(0), Value::as_u64)?;
         Some(Self {
             slots: u32::try_from(slots).ok()?,
-            map: rows.iter().map(MapContact::deserialize).collect(),
+            map,
             bonus_card: wire["bonusCard"].as_bool(),
             kit_count: wire.get("kitCount").map_or(Some(0), |value| {
                 value
@@ -100,11 +108,18 @@ impl LayoutRequest {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Placement {
-    Missing,
-    Point([f64; 3]),
-    Invalid,
+// A null site is a missed road ray. A malformed site invalidates the batch.
+fn trap_sites(wire: &Value) -> Option<Vec<Option<[f64; 3]>>> {
+    let rows = wire.as_array().filter(|rows| rows.len() <= 3)?;
+    let mut sites = Vec::with_capacity(rows.len());
+    for row in rows {
+        sites.push(if row.is_null() {
+            None
+        } else {
+            Some(finite3(row)?)
+        });
+    }
+    Some(sites)
 }
 
 pub(super) struct ItemRequest<'a> {
@@ -119,7 +134,7 @@ pub(super) struct ItemRequest<'a> {
     cube: Option<usize>,
     transaction: Result<Option<&'a str>, &'static str>,
     position: Option<[f64; 3]>,
-    placements: Option<Vec<Placement>>,
+    placements: Option<Vec<Option<[f64; 3]>>>,
     placement_basis: Option<[serde_json::Number; 9]>,
     rolling: Option<RollingSource>,
     rolling_end: Option<[serde_json::Number; 9]>,
@@ -166,21 +181,7 @@ impl<'a> ItemRequest<'a> {
             cube: wire["cube"].as_u64().map(|index| index as usize),
             transaction,
             position: finite3(&wire["position"]),
-            placements: wire["placements"]
-                .as_array()
-                .filter(|points| points.len() <= 3)
-                .map(|points| {
-                    points
-                        .iter()
-                        .map(|point| {
-                            if point.is_null() {
-                                Placement::Missing
-                            } else {
-                                finite3(point).map_or(Placement::Invalid, Placement::Point)
-                            }
-                        })
-                        .collect()
-                }),
+            placements: trap_sites(&wire["placements"]),
             placement_basis: placement_basis(&wire["placementBasis"]),
             rolling: RollingSource::read(&wire["rolling"]),
             rolling_end: placement_basis(&wire["rollingEnd"]),
@@ -254,11 +255,15 @@ impl Owner {
         }
         self.modern.ready.resize(self.slots.len(), 0.);
     }
+    fn fill_slot(&mut self, index: usize, item: i32) {
+        self.slots[index] = item;
+        self.modern.ready.resize(self.slots.len(), 0.);
+        self.modern.ready[index] = self.now + f64::from(crate::race_items::ITEM_DELAY_MS);
+    }
+
     fn gain(&mut self, item: i32) -> bool {
         if let Some(i) = self.slots.iter().position(|v| *v < 0) {
-            self.slots[i] = item;
-            self.modern.ready.resize(self.slots.len(), 0.);
-            self.modern.ready[i] = self.now + 500.;
+            self.fill_slot(i, item);
             true
         } else {
             false
@@ -321,7 +326,7 @@ impl Owner {
                 .then(|| layout.kit_count.ok_or_else(|| err("INVALID_ITEM_LAYOUT")))
                 .transpose()?;
             self.slot_changer_count.get_or_insert(layout.slots);
-            self.modern.map = layout.map.map_err(err)?;
+            self.modern.map = layout.map;
             if let Some(count) = kit_count {
                 self.modern.kit_count.get_or_insert(count);
             }
@@ -534,13 +539,14 @@ impl Owner {
         } else {
             self.slots[0]
         };
-        let count = if item == 37 {
-            2
-        } else if [17, 45].contains(&item) {
-            3
-        } else {
-            self.rocket_count(local, item)
+        // Validate the whole placement batch before consuming the slot.
+        let placement = match item {
+            17 | 45 => Some((3, 162.)),
+            37 => Some((2, 104.)),
+            46 => Some((1, 101.)),
+            _ => None,
         };
+        let count = placement.map_or_else(|| self.rocket_count(local, item), |(count, _)| count);
         if action == RequestAction::AimBegin {
             if !aimed(item) || self.shots.len() + count > 64 {
                 return Err(err("ITEM_NOT_AVAILABLE"));
@@ -603,46 +609,29 @@ impl Owner {
                 return Err(err("ITEM_NO_TARGET"));
             }
             target.map(|p| vec![p.id.clone()]).unwrap_or_default()
-        } else if [17, 37, 45].contains(&item) {
-            let points = request
+        } else if let Some((_, radius)) = placement {
+            let mut sites = request
                 .placements
-                .filter(|points| points.len() == count)
+                .filter(|sites| sites.len() == count)
                 .ok_or_else(|| err("INVALID_ITEM_POSITION"))?;
-            let radius = if item == 37 { 104. } else { 162. };
-            positions = Some(
-                points
-                    .into_iter()
-                    .map(|point| match point {
-                        Placement::Missing => Ok(None),
-                        Placement::Point(point) => {
-                            if distance(position, point) > radius {
-                                Err(err("INVALID_ITEM_POSITION"))
-                            } else {
-                                Ok(Some(point))
-                            }
-                        }
-                        Placement::Invalid => Err(err("INVALID_ITEM_POSITION")),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
-            vec![]
-        } else if item == 46 {
-            let points = request
-                .placements
-                .filter(|points| points.len() == 1)
-                .ok_or_else(|| err("INVALID_ITEM_POSITION"))?;
-            effects.placement_basis = Some(
-                request
-                    .placement_basis
-                    .ok_or_else(|| err("INVALID_ITEM_POSITION"))?,
-            );
-            match points[0] {
-                Placement::Missing => missing_oil_placement = true,
-                Placement::Point(point) if distance(local.position, point) <= 101. => {
-                    position = point
-                }
-                _ => return Err(err("INVALID_ITEM_POSITION")),
+            if sites
+                .iter()
+                .flatten()
+                .any(|&site| distance(local.position, site) > radius)
+            {
+                return Err(err("INVALID_ITEM_POSITION"));
             }
+            if item == 46 {
+                effects.placement_basis = Some(
+                    request
+                        .placement_basis
+                        .ok_or_else(|| err("INVALID_ITEM_POSITION"))?,
+                );
+                // A missed oil ray still emits a misfire at the caster.
+                missing_oil_placement = sites[0].is_none();
+                sites[0].get_or_insert(local.position);
+            }
+            positions = Some(sites);
             vec![]
         } else if [0, 1, 43, 8, 25].contains(&item) {
             position = request
@@ -975,9 +964,7 @@ impl Owner {
                 )) {
                     item = gain;
                 }
-                self.slots[input.empty] = item;
-                self.modern.ready.resize(self.slots.len(), 0.);
-                self.modern.ready[input.empty] = self.now + 500.;
+                self.fill_slot(input.empty, item);
                 self.eat_cube(input.cube);
                 task.phase = CollectPhase::Award(item);
                 Ok(Step::Continue)
@@ -1154,29 +1141,38 @@ impl Owner {
                 if !gift_task.pending {
                     return Ok(Step::Done);
                 }
-                let item = choose!(fired_gift(
-                    &self.config,
-                    &local.equipment,
-                    gift_task.item,
-                    entropy
-                ));
+                let step =
+                    choose!(self.received_gift(local, gift_task.item, gift_task.event_id, entropy));
                 gift_task.pending = false;
-                Ok(if let Some(item) = item.filter(|item| self.gain(*item)) {
-                    Step::Event(event(
-                        StoryAction::Gain,
-                        item,
-                        vec!["local".into()],
-                        local.position,
-                        -1,
-                        gift_task.event_id,
-                        "local",
-                        EventEffects::default(),
-                    ))
-                } else {
-                    Step::Continue
-                })
+                Ok(step)
             }
         }
+    }
+
+    // The contact event has already been delivered. Draws may suspend this
+    // step, so only advance the caller after the gift decision completes.
+    fn received_gift(
+        &mut self,
+        local: &Player,
+        item: i32,
+        event_id: f64,
+        d: &mut Entropy,
+    ) -> Result<Step, u32> {
+        let gift = fired_gift(&self.config, &local.equipment, item, d)?;
+        Ok(if let Some(item) = gift.filter(|item| self.gain(*item)) {
+            Step::Event(event(
+                StoryAction::Gain,
+                item,
+                vec!["local".into()],
+                local.position,
+                -1,
+                event_id,
+                "local",
+                EventEffects::default(),
+            ))
+        } else {
+            Step::Continue
+        })
     }
 
     fn map_hit_step<C: ItemContext>(
@@ -1361,7 +1357,7 @@ mod boundary_tests {
     #[test]
     fn map_identity_and_geometry_are_validated_before_mutation() {
         let valid = json!({"item":17.0,"position":[0.,0.,0.],"radius":1000.});
-        assert!(valid_map_contacts(&[valid.clone()]));
+        assert_eq!(map_contact(&valid).unwrap().item, 17);
         for item in [
             json!(17.9),
             json!("17"),
@@ -1371,12 +1367,12 @@ mod boundary_tests {
         ] {
             let mut invalid = valid.clone();
             invalid["item"] = item;
-            assert!(!valid_map_contacts(&[invalid]));
+            assert!(map_contact(&invalid).is_none());
         }
         for radius in [0., -1., 1000.1] {
             let mut invalid = valid.clone();
             invalid["radius"] = json!(radius);
-            assert!(!valid_map_contacts(&[invalid]));
+            assert!(map_contact(&invalid).is_none());
         }
         assert_eq!(exact_item(&json!(29.0)), Some(29));
         assert_eq!(exact_item(&json!(29.9)), None);

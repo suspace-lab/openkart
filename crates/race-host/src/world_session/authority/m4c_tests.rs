@@ -607,10 +607,13 @@ fn room_ground_trap_release() -> Result<(), String> {
             let mut w = p.world_session(r, POLICY, None)?;
             // The leader draws a banana. Only the registered kart converts it.
             w.enable_items(1, vec![[144.65, 27., -539.]])?;
+            // The pickup can occur just before step 300. Wait 32 ticks
+            // (512 ms) for inventory readiness before testing trap timing.
+            let fire = 300 + 32;
             let drive = |t: u64| {
                 let action = |step| Action {
-                    forward: step >= 210,
-                    swap: step == 300,
+                    forward: (210..300).contains(&step),
+                    swap: step == fire,
                     ..Default::default()
                 };
                 let mut edges = [InputEdge::default(); 8];
@@ -633,13 +636,16 @@ fn room_ground_trap_release() -> Result<(), String> {
                 "{kart} {owner} {:?}",
                 w.grid.frames()[owner].position
             );
+            for t in 300..fire {
+                w.advance(&[drive(t)])?;
+            }
             let saved = w.checkpoint()?;
             if matches!(item, Item::Banana | Item::BigBanana) {
                 // No road within the launch ray: spend the slot without a floating trap.
                 let mut high = w.grid.frames()[owner].position;
                 high[1] += 150.;
                 w.grid.contact_fixture(owner, high, [0.; 3])?;
-                w.advance(&[drive(300)])?;
+                w.advance(&[drive(fire)])?;
                 assert!(w.grid.frames()[owner].position[1] > 150.);
                 let state = w.items().unwrap();
                 assert!(state.cars[owner].slot.is_none());
@@ -648,9 +654,9 @@ fn room_ground_trap_release() -> Result<(), String> {
             }
             // Put the owner back on the first site before arming and on
             // each protected step. Other sites in the spread must survive.
-            let first = if item == Item::BigBanana { 394 } else { 332 };
-            for t in 300..=first {
-                if t >= 331 {
+            let first = fire + if item == Item::BigBanana { 94 } else { 32 };
+            for t in fire..=first {
+                if t >= fire + 31 {
                     let position = w.items().unwrap().casts[0].from;
                     w.grid.contact_fixture(owner, position, [0.; 3])?;
                 }
@@ -692,14 +698,15 @@ fn room_ground_trap_release() -> Result<(), String> {
                 if replay {
                     w.restore(&saved)?;
                 }
-                for t in 300..346 {
-                    if t == 344 && item == Item::Banana {
+                for elapsed in 0..=45 {
+                    let t = fire + elapsed;
+                    if elapsed == 44 && item == Item::Banana {
                         // Within reach of the old rear offset, outside the actual radius.
                         let mut behind = w.items().unwrap().casts[0].from;
                         behind[2] += 3.;
                         w.grid.contact_fixture(1 - owner, behind, [0.; 3])?;
                     }
-                    if t == 345 {
+                    if elapsed == 45 {
                         let site = w.items().unwrap().casts.last().unwrap().from;
                         w.grid.contact_fixture(1 - owner, site, [0.; 3])?;
                     }
@@ -707,11 +714,11 @@ fn room_ground_trap_release() -> Result<(), String> {
                     let s = w.items().unwrap();
                     let v = s.presentation();
                     if replay {
-                        assert_eq!(history[t as usize - 300], v);
+                        assert_eq!(history[elapsed as usize], v);
                     } else {
                         history.push(v.clone());
                     }
-                    if t == 300 {
+                    if elapsed == 0 {
                         assert!(s.cars[owner].slot.is_none());
                         assert_eq!(v.cues.iter().filter(|c| c.phase == "use").count(), 1);
                         assert_eq!(s.events.len(), offsets.len());
@@ -745,7 +752,7 @@ fn room_ground_trap_release() -> Result<(), String> {
                                 }
                             }
                         }
-                    } else if t == 316 && offsets.len() == 3 {
+                    } else if elapsed == 16 && offsets.len() == 3 {
                         // During Use the rendered mines rise from a common
                         // point while their armed positions stay fixed.
                         for (idx, site) in v.active.iter().enumerate() {
@@ -753,7 +760,7 @@ fn room_ground_trap_release() -> Result<(), String> {
                             assert!(pose[14] > site.from[1] + 2.);
                             assert_ne!(&pose[..12], &history[0].active[idx].ground.unwrap()[..12]);
                         }
-                    } else if t >= 344 {
+                    } else if elapsed >= 44 {
                         assert!(v
                             .active
                             .iter()
@@ -764,8 +771,8 @@ fn room_ground_trap_release() -> Result<(), String> {
                             .iter()
                             .filter(|a| a.item == item && a.phase == "set")
                             .count();
-                        assert_eq!(remaining, offsets.len() - usize::from(t == 345));
-                        if t == 345 {
+                        assert_eq!(remaining, offsets.len() - usize::from(elapsed == 45));
+                        if elapsed == 45 {
                             if kart == "spinteacupV1" {
                                 assert_eq!(s.cars[1 - owner].slot, Some(Item::GuideRocket));
                                 assert!(s.cars[owner].slot.is_none());

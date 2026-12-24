@@ -20,7 +20,7 @@ impl Owner {
                 });
             }
             UpdatePhase::SelectShot => {
-                let Some(shot) = task.queue.get(task.cursor).cloned() else {
+                let Some(shot) = task.queue.pop_front() else {
                     self.shots = std::mem::take(&mut task.keep);
                     self.shot_generation += 1;
                     let mut events = self.area_ufo_contacts(&players);
@@ -30,11 +30,9 @@ impl Owner {
                 };
                 if self.now < shot.due {
                     task.keep.push(shot);
-                    task.next_shot();
                     return Ok(Step::Continue);
                 }
                 if spatial(shot.item) && self.now >= shot.until {
-                    task.next_shot();
                     return Ok(Step::Continue);
                 }
                 task.shot = Some(shot);
@@ -45,8 +43,7 @@ impl Owner {
                     if !players.iter().any(|player| {
                         !player.finished && distance(shot.position, player.position) <= radius
                     }) {
-                        task.keep.push(shot.clone());
-                        task.next_shot();
+                        task.finish_shot(true);
                         return Ok(Step::Continue);
                     }
                     shot.extra.explode_water();
@@ -96,7 +93,7 @@ impl Owner {
                     .iter()
                     .find(|player| player.id == carrier && !player.finished)
                 else {
-                    task.next_shot();
+                    task.finish_shot(false);
                     return Ok(Step::Continue);
                 };
                 shot.position = target.position;
@@ -159,8 +156,7 @@ impl Owner {
                         .map(|player| player.id.clone())
                         .collect();
                     if targets.is_empty() && self.now < shot.until {
-                        task.keep.push(shot.clone());
-                        task.next_shot();
+                        task.finish_shot(true);
                         return Ok(Step::Continue);
                     }
                     targets
@@ -439,49 +435,28 @@ impl Owner {
                 })
             }
             UpdatePhase::RetainShot => {
-                if (item == 37 || rolling(item) || timer_bomb(item)) && self.now < shot.until {
-                    task.keep.push(shot.clone());
-                }
-                let players = impact
+                // Only the local inventory receives gifts. A passive resistance
+                // qualifies, an active protection instance does not.
+                let remaining = impact
                     .hit
                     .iter()
                     .chain(&impact.blocked)
-                    .filter(|id| !impact.defenses.contains_key(*id))
-                    .cloned()
-                    .collect();
-                task.cursor += 1;
-                task.phase = UpdatePhase::GiveGifts { players, cursor: 0 };
+                    .filter(|id| id.as_str() == "local" && !impact.defenses.contains_key(*id))
+                    .count();
+                let keep =
+                    (item == 37 || rolling(item) || timer_bomb(item)) && self.now < shot.until;
+                task.phase = UpdatePhase::GiveGifts { remaining, keep };
                 Ok(Step::Continue)
             }
-            UpdatePhase::GiveGifts {
-                players: receivers,
-                cursor,
-            } => {
-                let Some(id) = receivers.get(*cursor) else {
-                    task.phase = UpdatePhase::SelectShot;
+            UpdatePhase::GiveGifts { remaining, keep } => {
+                if *remaining == 0 {
+                    let keep = *keep;
+                    task.finish_shot(keep);
                     return Ok(Step::Continue);
-                };
-                let local = &players[0];
-                let gift = if id == "local" {
-                    choose!(fired_gift(&self.config, &local.equipment, item, d))
-                } else {
-                    None
-                };
-                *cursor += 1;
-                Ok(if let Some(item) = gift.filter(|item| self.gain(*item)) {
-                    Step::Event(event(
-                        StoryAction::Gain,
-                        item,
-                        vec![id.clone()],
-                        local.position,
-                        -1,
-                        event_id,
-                        id,
-                        EventEffects::default(),
-                    ))
-                } else {
-                    Step::Continue
-                })
+                }
+                let step = choose!(self.received_gift(&players[0], item, event_id, d));
+                *remaining -= 1;
+                Ok(step)
             }
             UpdatePhase::SelectShot | UpdatePhase::EmitEvents { .. } => unreachable!(),
         }

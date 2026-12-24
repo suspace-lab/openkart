@@ -33,7 +33,7 @@ mod rules;
 use openkart_simulation::app_runtime as core;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 const MAX_STORY_SLOTS: usize = 3;
 
@@ -446,8 +446,8 @@ enum UpdatePhase {
     ReportBlocked,
     RetainShot,
     GiveGifts {
-        players: Vec<String>,
-        cursor: usize,
+        remaining: usize,
+        keep: bool,
     },
     EmitEvents {
         events: Vec<StoryEvent>,
@@ -471,9 +471,8 @@ struct ImpactResults {
 
 #[derive(Clone)]
 struct ShotUpdate {
-    queue: Vec<Shot>,
+    queue: VecDeque<Shot>,
     keep: Vec<Shot>,
-    cursor: usize,
     generation: u64,
     shot: Option<Shot>,
     phase: UpdatePhase,
@@ -483,9 +482,8 @@ struct ShotUpdate {
 impl ShotUpdate {
     fn new(queue: Vec<Shot>, generation: u64) -> Self {
         Self {
-            queue,
+            queue: queue.into(),
             keep: Vec::new(),
-            cursor: 0,
             generation,
             shot: None,
             phase: UpdatePhase::SelectShot,
@@ -493,8 +491,11 @@ impl ShotUpdate {
         }
     }
 
-    fn next_shot(&mut self) {
-        self.cursor += 1;
+    fn finish_shot(&mut self, keep: bool) {
+        let shot = self.shot.take().expect("active shot");
+        if keep {
+            self.keep.push(shot);
+        }
         self.phase = UpdatePhase::SelectShot;
     }
 
@@ -844,7 +845,7 @@ impl Owner {
             .filter_map(|run| run.program.shot_update())
         {
             if update.generation == self.shot_generation {
-                update.queue.push(shot.clone());
+                update.queue.push_back(shot.clone());
             }
         }
         self.shots.push(shot);

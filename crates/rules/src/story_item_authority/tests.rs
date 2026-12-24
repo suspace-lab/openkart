@@ -469,6 +469,53 @@ fn multiple_mine_placements_skip_only_missed_rays() {
     assert_eq!(o.shots.len(), 2);
 }
 #[test]
+fn trap_placement_rejects_the_whole_batch_before_consumption() {
+    let mut world = TestContext::default();
+    for (item, placements) in [
+        (17, json!([[1, 0, 0], null, [163, 0, 0]])),
+        (45, json!([null, null])),
+        (45, json!([null, [1, 2], null])),
+        (37, json!([null, [105, 0, 0]])),
+        (46, json!([[102, 0, 0]])),
+    ] {
+        let mut o = owner();
+        o.slots[0] = item;
+        let result = o.command(
+            &mut world,
+            &json!({"op":"begin","kind":"request","args":{
+                "roomId":"story","raceId":"story","action":"use","placements":placements,
+                "placementBasis":[1,0,0,0,1,0,0,0,1]
+            }}),
+        );
+        assert_eq!(result.unwrap_err(), "INVALID_ITEM_POSITION", "{item}");
+        assert_eq!(o.slots[0], item);
+        assert!(o.shots.is_empty());
+    }
+}
+
+#[test]
+fn oil_placement_keeps_radius_boundary_and_missed_ray_event() {
+    for (site, action, count) in [(json!([101, 0, 0]), "cast", 1), (Value::Null, "misfire", 0)] {
+        let mut o = owner();
+        o.slots[0] = 46;
+        let events = request(
+            &mut o,
+            json!({"action":"use", "placements":[site],
+            "placementBasis":[1,0,0,0,1,0,0,0,1]}),
+            &[],
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["action"], action);
+        assert_eq!(
+            events[0]["position"][0].as_f64(),
+            Some(if count == 1 { 101. } else { 0. })
+        );
+        assert_eq!(o.shots.len(), count);
+        assert_eq!(o.slots[0], -1);
+    }
+}
+
+#[test]
 fn license_mines_arm_separately_and_keep_player_team_contact_scope() {
     let mut o = owner();
     o.config.license_exam = serde_json::from_value(json!({"id":"42"})).unwrap();
@@ -802,6 +849,30 @@ fn map_contact_emits_instance_and_coin_phase() {
     assert!(o.modern.protection_count() == 0);
 }
 #[test]
+fn map_layout_decodes_integral_ids_and_checks_full_distance_before_defense() {
+    let mut o = owner();
+    request(
+        &mut o,
+        json!({"action":"layout","mapItems":[
+            {"item":25.0,"position":[0,0,0],"radius":8}
+        ]}),
+        &[],
+    );
+    o.modern.protect("local".into(), 10, 9., 0., 1000.);
+    let args = json!({"roomId":"story","raceId":"story","action":"map-contact","mapItem":0});
+    o.diagnostic.as_mut().unwrap()[0].position = [8., 0., 1.];
+    let rejected = o.command(
+        &mut TestContext::default(),
+        &json!({"op":"begin","kind":"request","args":args}),
+    );
+    assert_eq!(rejected.unwrap_err(), "ITEM_MAP_UNAVAILABLE");
+    assert!(o.modern.map_ready.is_empty());
+    o.diagnostic.as_mut().unwrap()[0].position = [8., 0., 0.];
+    let events = request(&mut o, args, &[]);
+    assert_eq!(events[0]["defenseInstances"]["local"], 9.);
+}
+
+#[test]
 fn map_contact_reads_the_resident_scene_position() {
     use openkart_simulation::app_runtime as core;
 
@@ -888,6 +959,38 @@ fn rolling_events_keep_basis_and_hit_each_actor_once() {
     );
     assert!(update(&mut o, 101, &[]).is_empty());
 }
+#[test]
+fn rolling_gift_resumes_before_the_next_shot_and_keeps_contact_history() {
+    let mut o = owner();
+    o.slots[0] = 19;
+    o.diagnostic.as_mut().unwrap()[0].equipment =
+        serde_json::from_value(json!({"kart":3})).unwrap();
+    o.config.rules.fired_gains =
+        serde_json::from_value(json!({"19":{"3":{"probability":100,"item":10}}})).unwrap();
+    request(
+        &mut o,
+        json!({"action":"use","position":[0,0,0],
+        "rolling":[0,0,0,1,0,0,0,1,0,0,0,1,0],"rollingEnd":[1,0,0,0,1,0,0,0,1]}),
+        &[],
+    );
+    run(
+        &mut o,
+        "npc",
+        json!({"actorId":"enemy","targetId":"local","item":7}),
+        &[],
+    );
+    let events = update(&mut o, 100, &[0.]);
+    let actions: Vec<_> = events.iter().map(|e| s(e, "action")).collect();
+    assert_eq!(actions, ["hit", "gain", "hit"]);
+    assert_eq!(events[1]["slotReadyAt"], json!([600., 0.]));
+    assert_eq!(events[2]["item"], 7);
+    assert_eq!(o.shots.len(), 1);
+    assert_eq!(o.shots[0].item, 19);
+    assert!(update(&mut o, 101, &[]).is_empty());
+    assert!(update(&mut o, 1100, &[]).is_empty());
+    assert!(o.shots.is_empty());
+}
+
 #[test]
 fn siren_contact_uses_real_boxes_and_instance() {
     let mut o = owner();

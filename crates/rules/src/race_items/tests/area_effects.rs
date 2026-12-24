@@ -396,29 +396,9 @@ fn race_blast_windows_compare_classic_contacts() -> Result<(), String> {
         shots: usize,
     }
 
-    // The synthetic vectors use the X axis, unchanged by the course transform.
-    impl ItemCourse for Blast {
-        fn ahead(&mut self, _: usize, _: f64) -> Result<Point, &'static str> {
-            Ok(self.position)
-        }
-        fn traps(
-            &mut self,
-            _: usize,
-            _: &Racer,
-            _: Item,
-        ) -> Result<Option<Vec<TrapSite>>, &'static str> {
-            Ok(Some(vec![TrapSite {
-                point: self.position,
-                normal: [0., 0., 1.],
-                launch: None,
-                fixed: None,
-            }]))
-        }
-    }
-
     let rules: serde_json::Value = serde_json::from_str(RULES).unwrap();
     let mut checked = 0;
-    for mut case in group::<Blast>("blastWindows") {
+    for case in group::<Blast>("blastWindows") {
         let item = match case.item {
             9 => Item::WaterBomb,
             13 => Item::TimeBomb,
@@ -456,14 +436,15 @@ fn race_blast_windows_compare_classic_contacts() -> Result<(), String> {
         let mut game = ItemState::new(2, 0, 42);
         game.cars[0].slot = Some(item);
         cars[0].pressed = true;
+        let mut course = FixedSite(case.position);
         let start = case.cast_at;
-        game.tick_on_course(&bank, &cars, start, steps(start), 0, &mut case)?;
+        game.tick_on_course(&bank, &cars, start, steps(start), 0, &mut course)?;
         cars[0].pressed = false;
-        for sample in std::mem::take(&mut case.steps) {
+        for sample in case.steps {
             cars[0].pos = sample.local;
             cars[1].pos = sample.enemy;
             let at = sample.at;
-            game.tick_on_course(&bank, &cars, at, steps(at), 0, &mut case)?;
+            game.tick_on_course(&bank, &cars, at, steps(at), 0, &mut course)?;
             let hits: Vec<_> = game
                 .events
                 .iter()

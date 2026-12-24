@@ -794,17 +794,10 @@ fn synthetic_area_ufo_contacts_refresh_and_expire() {
 
 #[test]
 fn synthetic_ground_mine_uses_first_eligible_racer() {
-    #[derive(Deserialize)]
-    struct Vector {
-        id: String,
-        item: i32,
-        local: [f64; 3],
-        enemy: [f64; 3],
-        targets: Vec<String>,
-    }
+    use crate::item_vectors::GroundContact;
 
     let authored = synthetic_item_rules();
-    for vector in group::<Vector>("groundContact") {
+    for vector in group::<GroundContact>("groundContact") {
         let mut authority = owner();
         authority.config.rules = authored.clone();
         authority.slots = vec![10, -1];

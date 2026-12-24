@@ -900,6 +900,7 @@ mod tests {
             let mut kernel = core::LegacyKernel;
             let mut row = item(0);
             row.kind = MapItemKind::ForceZone;
+            row.radius = 8.;
             row.authority(true);
             kernel
                 .buffer(3, 10, 0, 0, 9, Some(&[1., 0., 1., 0., 0., 0., 0., 0., 4.]))
@@ -913,6 +914,12 @@ mod tests {
                 affect_basis: &mut basis,
                 interaction: &true,
             };
+            // A track force zone checks horizontal distance, including its
+            // exact radius, regardless of the kart's height above the map.
+            put_with(context.kernel, kart_word::POSITION, &[8.01, 1., 0.]).unwrap();
+            row.slot13(&mut context, 99.).unwrap();
+            assert!(row.pending().is_none());
+            put_with(context.kernel, kart_word::POSITION, &[8., 1., 0.]).unwrap();
             row.slot13(&mut context, 100.).unwrap();
             let first = row.pending().unwrap();
             context

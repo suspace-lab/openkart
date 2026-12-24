@@ -97,7 +97,7 @@ pub(super) struct AreaContact {
     pub at: f64,
     pub until: f64,
 }
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone)]
 pub(super) struct MapContact {
     pub item: i32,
     pub position: [f64; 3],

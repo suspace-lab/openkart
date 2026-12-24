@@ -32,6 +32,45 @@ fn scenario_traps_keep_a_single_rear_site() -> Result<(), String> {
 }
 
 #[test]
+fn room_mines_match_classic_ground_contacts() -> Result<(), String> {
+    use crate::item_vectors::{group, GroundContact};
+
+    for case in group::<GroundContact>("groundContact") {
+        let item = match case.item {
+            17 => Item::Mine,
+            45 => Item::DuckMine,
+            id => panic!("unknown mine {id}"),
+        };
+        let mut bank = test_rules(item);
+        bank.defs.get_mut(item.name()).unwrap().use_ms = 1000;
+        let mut cars = [racer(0, 0.), racer(1, 0.)];
+        cars[0].pos = case.local;
+        cars[1].pos = case.enemy;
+        let mut game = ItemState::new(2, 0, 42);
+        let mut course = FixedSite([0.; 3]);
+        game.cars[0].slot = Some(item);
+        cars[0].pressed = true;
+        game.tick_on_course(&bank, &cars, 0, 0, 0, &mut course)?;
+        cars[0].pressed = false;
+        for at in [999, 1000, 1001] {
+            game.tick_on_course(&bank, &cars, at, steps(at), 0, &mut course)?;
+            let hits: Vec<_> = game
+                .events
+                .iter()
+                .filter(|event| event.outcome == Outcome::Hit)
+                .map(|event| ["local", "enemy"][usize::from(event.target)])
+                .collect();
+            if at == 1000 {
+                assert_eq!(hits, case.targets, "{}", case.id);
+            } else {
+                assert!(hits.is_empty(), "{} at {at}", case.id);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn placed_mine_requires_strict_up_alignment_at_the_same_distance() -> Result<(), String> {
     let rules = test_rules(Item::Mine);
     for dot in [-1., 0.4999, 0.5, 0.5001, 1.] {
