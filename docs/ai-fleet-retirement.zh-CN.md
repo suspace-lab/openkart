@@ -78,7 +78,7 @@ git grep -nE 'race_ai_bind|bind_ai\(|AiAccess|race_ai::Fleet' "$rev" -- crates/r
 | 基准提交中的测试 | 后续处理 |
 | --- | --- |
 | `packed_routes_preserve_every_word_and_reject_malformed_packets` | B7.3 删除中间打包协议。[资源测试](../crates/resources/src/ai.rs)覆盖负零、末点方向、圈标及容器长度。[规则测试](../crates/rules/src/scenario_ai/context_tests.rs)覆盖非有限值、点数 18、19、65536、65537 和路线数 32、33。[模式测试](../crates/race-engine/src/race/modes/mod.rs)验证圈标等于点数时注册失败。 |
-| `kernel_preserves_static_moving_and_obstacle_surface_identity` | 保留静态 JM000、移动 DJ000、障碍空标签及命中比例 0.5、0.25、0.125。已迁入[环境测试](../crates/rules/src/ai/environment.rs)。车辆选最近路面，落地道具优先移动路面。新增测试覆盖静态更近及等距情况 |
+| `kernel_preserves_static_moving_and_obstacle_surface_identity` | 保留静态 JM000、移动 DJ000、障碍空标签及命中比例 0.5、0.25、0.125。已迁入[环境测试](../crates/rules/src/ai/environment.rs)。当前剧情车辆和落地道具都优先选移动道路，即使静态道路更近。需要比较障碍物时，只有严格更近的障碍物才能替换已选道路。等距时保留道路 |
 | `scheduled_query_keeps_payload_resident_and_authored_order_on_failure` | 随 `storage` 保留，覆盖调度查询、顺序和错误返回后的状态 |
 | `actual_component_phase_preserves_author_order_restores_and_retires` | 随 `storage` 保留，覆盖借用恢复、异常退出和实体释放 |
 | `only_racing_uses_periodic_boost` | 已与普通追赶规则一起归档，原用例见基准提交的 `booster_tests`。种子 12345，时刻 11000，间隔 1000，当前名次 1、目标 0。道具队伍不开加速且种子不变，切到竞速后开启且种子改变 |
