@@ -1028,7 +1028,7 @@ fn two_shields_survive_mixed_room_rollback() -> Result<(), String> {
                 .unwrap()
                 .casts
                 .iter()
-                .filter(|c| c.name == "shield")
+                .filter(|c| c.item == Item::Shield)
                 .count(),
             2
         );
@@ -1366,7 +1366,7 @@ fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(),
                 .unwrap()
                 .casts
                 .iter()
-                .find(|c| c.owner == 0 && c.name == trap.name())
+                .find(|c| c.owner == 0 && c.item == trap)
                 .ok_or_else(|| format!("missing {trap:?} launch for {sender} teams={teams}"))?
                 .from;
             for t in fire + 1..arm - 1 {

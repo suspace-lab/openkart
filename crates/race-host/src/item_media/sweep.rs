@@ -434,7 +434,7 @@ fn snowman_shrinks_through_protection_without_spending_it() -> Result<(), String
                 assert!(before
                     .casts
                     .iter()
-                    .any(|c| c.name == item.name() && c.target == 0 && c.end > at));
+                    .any(|c| c.item == item && c.target == 0 && c.end > at));
             }
             for (active, stunned) in [(true, false), (false, false), (true, true)] {
                 cars[0].active = active;
@@ -470,7 +470,7 @@ fn snowman_shrinks_through_protection_without_spending_it() -> Result<(), String
                     };
                     let c = &state.casts[*i];
                     assert_eq!((c.phase, c.end - at), ("hit", 2000));
-                    let effect = bank.motion.command(&c.name, c.phase, at, c.end - at);
+                    let effect = bank.motion.command(c.item, c.phase, at, c.end - at);
                     assert!(matches!(effect, ItemReaction::Shrink { until } if until == c.end));
                 } else {
                     assert!(actions.is_empty());
@@ -541,7 +541,7 @@ fn teams_equipment_and_late_baseline() -> Result<(), String> {
         assert!(game
             .casts
             .iter()
-            .any(|c| c.name == "shield" && c.hit && c.end > 1504));
+            .any(|c| c.item == Item::Shield && c.hit && c.end > 1504));
         game.tick(&bank.rules, &cars, 1504, 94, 0, fixed_destination)?;
         assert_eq!(game.events[0].outcome, Outcome::Blocked);
         assert_eq!(game.cars[victim].shield_until, 0);
@@ -892,7 +892,7 @@ fn prison_bomb_checks_water_angel_per_receiver_after_shields() -> Result<(), Str
             if !shield {
                 assert!(matches!(
                     bank.motion
-                        .command(&contact.name, phase, state.now, contact.end - state.now),
+                        .command(contact.item, phase, state.now, contact.end - state.now),
                     openkart_simulation::race_driver::ItemReaction::Hit {
                         escape: None,
                         life_ms: 600,
@@ -1232,7 +1232,7 @@ fn double_lockdown_timers_survive_display_gaps() -> Result<(), String> {
                     impacts.push((step, c.target, c.phase));
                     if c.phase == "sub" {
                         assert!(matches!(
-                            bank.motion.command(&c.name, c.phase, state.now, c.end - state.now),
+                            bank.motion.command(c.item, c.phase, state.now, c.end - state.now),
                             ItemReaction::LockdownDrag(Some(end)) if end == state.now + 3000
                         ));
                     }
@@ -2215,12 +2215,12 @@ fn flies_arm_the_receivers_timer_after_defenses() -> Result<(), String> {
                 contact(&mut both, rules)?;
                 assert_eq!(both.cars[0].shield_until, 0);
                 assert_eq!(both.events[0].outcome, Outcome::Blocked);
-                assert!(!both.casts.iter().any(|c| c.name == timer.name()));
+                assert!(!both.casts.iter().any(|c| c.item == timer));
 
                 let mut pet = before;
                 contact(&mut pet, rules)?;
                 assert_eq!(pet.events[0].outcome, Outcome::Blocked);
-                assert!(!pet.casts.iter().any(|c| c.name == timer.name()));
+                assert!(!pet.casts.iter().any(|c| c.item == timer));
             }
         }
     }
@@ -2337,7 +2337,7 @@ fn magnet_recipient_gets_one_reward_per_attack() -> Result<(), String> {
                 assert!(hit
                     .casts
                     .iter()
-                    .any(|c| c.name == item.name()
+                    .any(|c| c.item == item
                         && c.phase == if special { "special" } else { "hit" }));
                 assert_eq!(hit.awards, 1);
                 assert_eq!(hit.cars[0].names().collect::<Vec<_>>(), ["siren"]);
@@ -3032,7 +3032,7 @@ fn pack_team_angel_filters_converted_devil_at_launch() -> Result<(), String> {
         let recipients: Vec<_> = game
             .casts
             .iter()
-            .filter(|c| c.name == "newDevil" && c.phase == "pre")
+            .filter(|c| c.item == Item::NewDevil && c.phase == "pre")
             .map(|c| c.target)
             .collect();
         let expected: &[usize] = if order[0] == 1 { &[] } else { &[1, 2] };

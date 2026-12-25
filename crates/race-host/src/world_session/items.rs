@@ -111,7 +111,7 @@ pub(super) fn advance(
                     (
                         c.target,
                         field.motion.command(
-                            &c.name,
+                            c.item,
                             c.phase,
                             frames[c.target].time_ms as u32,
                             c.end.saturating_sub(now),

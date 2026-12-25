@@ -16,7 +16,7 @@ impl ItemState {
             id,
             owner,
             target: owner,
-            name: item.name().into(),
+            item,
             from: car.pos,
             start: self.now,
             impact: self.now,
@@ -62,10 +62,10 @@ impl ItemState {
         &mut self,
         bank: &ItemRules,
         field: &[Racer],
-        item: Item,
         c: &mut Cast,
         actions: &mut Vec<Action>,
     ) {
+        let item = c.item;
         self.last_resolved = Some(self.last_resolved.map_or(c.id, |v| v.max(c.id)));
         let (i, j) = (c.owner, c.target);
         let target = &field[j];
@@ -77,7 +77,7 @@ impl ItemState {
         // special shield, even when an ordinary shield or another hit is live.
         let bonus = bank.bonuses.get(&bank.karts[j]);
         let chance = roll(&mut self.rng, 100);
-        let d = &bank.defs[&c.name];
+        let d = &bank.defs[item.name()];
         let resisted = bonus.is_some_and(|b| b.applies("devil", chance))
             || bank.gear[j]
                 .pet_devil
@@ -87,7 +87,7 @@ impl ItemState {
         } else if self.cars[j].special_shield_until > self.step {
             ("special", Outcome::Blocked, d.life("special"))
         } else {
-            self.reward(j, target, bonus.and_then(|b| b.fired.get(&c.name)));
+            self.reward(j, target, bonus.and_then(|b| b.fired.get(item.name())));
             ("hit", Outcome::Hit, d.affect_ms)
         };
         // Carry the authored boundary through a quantized or skipped tick.

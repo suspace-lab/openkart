@@ -1,7 +1,7 @@
 //! One item clock for the whole field. The caller supplies poses, team IDs and
 //! button edges. Story stages can also issue direct NPC casts.
 use crate::item_presentation::{identity_mat4, place_world_matrix, FlightKind, ItemFlightState};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[cfg(test)]
 mod acquisition;
@@ -15,7 +15,7 @@ mod draw;
 #[cfg(test)]
 mod enchant;
 pub mod geometry;
-mod icons;
+mod identity;
 mod mine;
 pub use mine::MineMotion;
 pub mod recovery;
@@ -33,7 +33,7 @@ mod tests;
 pub mod validation;
 mod view;
 pub use draw::Draws;
-pub use icons::slot_icon;
+pub use identity::{slot_icon, Item};
 pub use view::{ItemView, LockArt, SlotLockView, Visible};
 pub type Point = [f64; 3];
 use crate::TICK_MS;
@@ -216,7 +216,8 @@ pub struct Cast {
     pub phase: &'static str,
     pub flight: Option<ItemFlightState>,
     pub owner: usize,
-    pub name: String,
+    #[serde(rename = "name", serialize_with = "Item::serialize_name")]
+    pub item: Item,
     pub start: u32,
     pub from: Point,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -284,14 +285,14 @@ pub fn should_warn(cast: &Cast, now: u32) -> bool {
     // The standard fly and rocket clips are about one second long. Compare
     // an interval so a skipped display frame cannot lose or duplicate the cue.
     // Lightning has a separately timed Warning state after Use.
-    cast.name != "thunderbolt"
+    cast.item != Item::Thunderbolt
         && !cast.warned
         && !cast.hit
         && now >= cast.start
         && now < cast.impact
         && cast.impact - now <= 1_000
-        && cast.name != "lionMaskRocket"
-        && (cast.flight.is_some() || cast.name == "snowman")
+        && cast.item != Item::LionMaskRocket
+        && (cast.flight.is_some() || cast.item == Item::Snowman)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -310,11 +311,8 @@ pub enum Impact {
 
 // Keep this exhaustive. Adding an item to the pool requires choosing its
 // on-contact behaviour even when its only effect is handled by the item clock.
-pub fn impact(name: &str) -> Impact {
+fn impact(item: Item) -> Impact {
     use Item::*;
-    let Some(item) = Item::parse(name) else {
-        return Impact::Other;
-    };
     match item {
         Shield | Magnet | Angel | Booster | GoldShield | ProtectShield | SuperShield
         | AnimalBooster | Oil | Cloud | RainbowCloud | DarkCloud | Cloud2 | DarkCloud2
@@ -336,77 +334,16 @@ pub fn impact(name: &str) -> Impact {
     }
 }
 
-pub fn phase_impact(name: &str, phase: &str) -> Impact {
+pub fn phase_impact(item: Item, phase: &str) -> Impact {
     match phase {
-        "sub" if Item::parse(name).is_some_and(Item::lockdown) => Impact::LockdownDrag,
-        "empSpecial" if Item::parse(name).is_some_and(Item::lockdown) => Impact::ClearLockdown,
-        _ => impact(name),
+        "sub" if item.lockdown() => Impact::LockdownDrag,
+        "empSpecial" if item.lockdown() => Impact::ClearLockdown,
+        _ => impact(item),
     }
 }
 
-pub fn stuns(name: &str) -> bool {
-    matches!(impact(name), Impact::Stun | Impact::Spin)
-}
-
-use serde::Deserialize;
-
-macro_rules! items {
-    ($($kind:ident => $name:literal),+ $(,)?) => {
-        #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash,Serialize,Deserialize)]
-        pub enum Item { $($kind),+ }
-        impl Item {
-            pub fn name(self) -> &'static str {match self { $(Self::$kind => $name),+ }}
-            pub fn parse(name:&str)->Option<Self>{
-                match name { $($name => Some(Self::$kind),)+ _=>None }
-            }
-        }
-    }
-}
-items! {
-    Shield=>"shield", Rocket=>"rocket", WaterFly=>"waterFly", WaterBomb=>"waterBomb",
-    Magnet=>"magnet", Angel=>"angel", Ufo=>"ufo", Booster=>"booster",
-    BlockRocket=>"blockRocket", CandyRocket=>"candyRocket", CokeBomb=>"cokeBomb",
-    CokeRocket=>"cokeRocket", CokeRocketWorldCup=>"cokeRocketWorldCup",
-    DeliveryRocket=>"deliveryRocket", DinoClawRocket=>"dinoClawRocket",
-    DinoEggRocket=>"dinoEggRocket", FoxTailRocket=>"foxTailRocket", GoldRocket=>"goldRocket",
-    GoldShield=>"goldShield", HoneyBee=>"honeyBee", InfectedBomb=>"infectedBomb",
-    InfectedWaterFly=>"infectedWaterFly", LionMaskRocket=>"lionMaskRocket",
-    LockdownRocket=>"lockdownRocket", PantherRocket=>"pantherRocket", PrisonBomb=>"prisonBomb",
-    ProtectShield=>"protectShield", PumpkinBomb=>"pumpkinBomb", Siren=>"siren",
-    SnowBomb=>"snowBomb", SnowWaterFly=>"snowWaterFly", Snowman=>"snowman",
-    SuperMagnet=>"superMagnet", SuperShield=>"superShield", Talisman=>"talisman",
-    Thunderbolt=>"thunderbolt", TigerRocket=>"tigerRocket", WaterbombFly=>"waterbombFly",
-    GuideRocket=>"guideRocket", SirenShield=>"sirenShield", AnimalBooster=>"animalBooster",
-    Oil=>"oil", DarkCloud=>"darkCloud",
-    Banana=>"banana",
-    BigBanana=>"bigBanana",
-    Mine=>"mine",
-    WaterMine=>"waterMine",
-    DuckMine=>"duckMine",
-    GoldEggMine=>"goldEggMine",
-    EggMine=>"eggMine",
-    SpringMine=>"springMine",
-    CogWheelMine=>"cogWheelMine",
-    ForceZone=>"forceZone",
-    Cloud2=>"cloud2",
-    DarkCloud2=>"darkCloud2",
-    RainbowCloud2=>"rainbowCloud2",
-    TigerGhost=>"tigerGhost",
-    Devil=>"devil",
-    NewDevil=>"newDevil",
-    Emp=>"emp",
-    Barricade=>"barricade",
-    AbyssBarricade=>"abyssBarricade",
-    Scanning=>"scanning",
-    SlotLock=>"slotLock",
-    TimeBomb=>"timeBomb",
-    TimeCokeBomb=>"timeCokeBomb",
-    TimeInfectedBomb=>"timeInfectedBomb",
-    TimeSnowBomb=>"timeSnowBomb",
-    RandomRocket=>"randomRocket",
-    Cloud=>"cloud", RainbowCloud=>"rainbowCloud",
-    AreaUfo=>"areaUfo",
-
+pub fn stuns(item: Item) -> bool {
+    matches!(impact(item), Impact::Stun | Impact::Spin)
 }
 
 impl Item {
@@ -644,11 +581,13 @@ impl Inventory {
         self.reserve = [self.reserve[1], None];
         self.usable_at = [self.usable_at[1], self.usable_at[2], 0];
     }
-    pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
+    fn items(&self) -> impl Iterator<Item = Item> {
         [self.slot, self.reserve[0], self.reserve[1]]
             .into_iter()
             .flatten()
-            .map(Item::name)
+    }
+    pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.items().map(Item::name)
     }
     fn blocks_use(&self, step: u64, item: Item) -> bool {
         // Talisman immobilizes the driver, but the slot still accepts Angel.
@@ -658,7 +597,7 @@ impl Inventory {
     }
     fn hud(&self, step: u64, now: u32) -> ([f64; 3], [bool; 3], Option<u8>) {
         let items = [self.slot, self.reserve[0], self.reserve[1]];
-        let mut slots = items.map(|s| s.map_or(-1., |i| slot_icon(i.name())));
+        let mut slots = items.map(|s| s.map_or(-1., |i| f64::from(i.slot_id())));
         let mut notice = None;
         for (icon, deadline) in slots.iter_mut().zip(self.usable_at) {
             // At equality a press is accepted, but the normal icon still waits.
@@ -1401,7 +1340,7 @@ impl ItemState {
                     start,
                     impact,
                     end: impact + d.affect_ms,
-                    name: item.name().into(),
+                    item,
                     phase: "hit",
                     hit: false,
                     flight,
@@ -1453,7 +1392,7 @@ impl ItemState {
         // the launchers in the grid must not change which UFO gets dispelled.
         let mut dispel = [false; 8];
         for cast in &queue {
-            if cast.name == "emp" && !cast.hit && cast.impact <= now {
+            if cast.item == Item::Emp && !cast.hit && cast.impact <= now {
                 dispel[cast.target] = true;
             }
         }
@@ -1474,7 +1413,7 @@ impl ItemState {
         for c in &mut self.casts {
             // Impact indices refer to this frame's append order. Expire the
             // graphic in place even if the shield followed its attacker.
-            if matches!(c.name.as_str(), "shield" | "superShield")
+            if matches!(c.item, Item::Shield | Item::SuperShield)
                 && !self.shields.iter().any(|s| s.cast == c.id)
             {
                 c.impact = now;
@@ -1500,15 +1439,15 @@ impl ItemState {
         dispel: bool,
     ) {
         let now = self.now;
-        let item = Item::parse(&c.name).unwrap();
-        let d = &bank.defs[&c.name];
+        let item = c.item;
+        let d = &bank.defs[item.name()];
         let (i, j) = (c.owner, c.target);
         if now < c.start {
             return;
         }
         if matches!(item, Item::Devil | Item::NewDevil) {
             if c.phase == "pre" && now >= c.end {
-                self.resolve_devil(bank, field, item, c, actions);
+                self.resolve_devil(bank, field, c, actions);
             }
             return;
         }
@@ -1594,12 +1533,12 @@ impl ItemState {
                     c.end = now;
                 }
             } else if item.balloon_rocket() {
-                if !self.blocked(field, c, item, bank) {
-                    self.rocket_impact(bank, field, c, item, actions);
+                if !self.blocked(field, c, bank) {
+                    self.rocket_impact(bank, field, c, actions);
                 }
                 return;
             } else if item.fly() {
-                if self.blocked(field, c, item, bank) {
+                if self.blocked(field, c, bank) {
                     return;
                 }
                 let timer = bank
@@ -1613,7 +1552,7 @@ impl ItemState {
                     let timer = &bank.defs[bomb.name()];
                     c.id = self.emit(&field[j], &field[j], bomb, Outcome::Cast, None);
                     c.owner = j;
-                    c.name = bomb.name().into();
+                    c.item = bomb;
                     c.from = field[j].pos;
                     c.start = now;
                     c.impact = now + timer.use_ms;
@@ -1634,7 +1573,7 @@ impl ItemState {
                 }
                 self.phase(c, "set", d.life("set"));
             } else {
-                self.resolve_hit(bank, field, c, item, actions, "hit");
+                self.resolve_hit(bank, field, c, actions, "hit");
                 return;
             }
         }
@@ -1645,7 +1584,7 @@ impl ItemState {
             self.phase(c, "pre", d.life("pre"));
         }
         if c.phase == "pre" && now >= c.end {
-            self.resolve_hit(bank, field, c, item, actions, "hit");
+            self.resolve_hit(bank, field, c, actions, "hit");
             return;
         }
         // Special protection can interrupt an armed rocket or an active
@@ -1656,7 +1595,7 @@ impl ItemState {
             && (now < c.end || c.phase == "countdown")
         {
             let secondary = c.phase == "sub";
-            self.lockdown_special(field, c, item, d, secondary);
+            self.lockdown_special(field, c, d, secondary);
             if secondary {
                 actions.push(Action::Impact(self.casts.len()));
             }
@@ -1667,7 +1606,7 @@ impl ItemState {
             self.phase(c, "set", d.life("set"));
         }
         if c.phase == "set" && item == Item::SuperMagnet && now >= c.end {
-            self.resolve_hit(bank, field, c, item, actions, "hit");
+            self.resolve_hit(bank, field, c, actions, "hit");
             return;
         }
         if c.phase == "set" && item.barrier() && now >= c.end {
@@ -1748,7 +1687,7 @@ impl ItemState {
         c.end = at + life;
         if life > 0 {
             // Two bombs can reach Set on the same tick at different locations.
-            let item = Item::parse(&c.name).unwrap();
+            let item = c.item;
             let cast = (phase == "set" && item.bomb()).then_some(c.id);
             self.signal_at(item, phase, c.owner, c.target, at, cast);
             if cast.is_some() {
@@ -1764,8 +1703,8 @@ impl ItemState {
         actions: &mut Vec<Action>,
         sources: Option<&[u8; 8]>,
     ) {
-        let item = Item::parse(&c.name).unwrap();
-        let d = &bank.defs[&c.name];
+        let item = c.item;
+        let d = &bank.defs[item.name()];
         let owner = &field[c.owner];
         let pairs = sources.filter(|_| item.siren());
         let center = if item.siren() { owner.pos } else { c.from };
@@ -1825,7 +1764,6 @@ impl ItemState {
                 bank,
                 field,
                 &mut hit,
-                item,
                 actions,
                 if secondary { "sub" } else { "hit" },
             ) {
@@ -1851,11 +1789,10 @@ impl ItemState {
         bank: &ItemRules,
         field: &[Racer],
         c: &mut Cast,
-        item: Item,
         actions: &mut Vec<Action>,
         phase: &'static str,
     ) -> bool {
-        if self.blocked(field, c, item, bank) {
+        if self.blocked(field, c, bank) {
             return false;
         }
         self.hit(bank, field, c, actions, phase);
@@ -1866,7 +1803,6 @@ impl ItemState {
         &mut self,
         field: &[Racer],
         c: &mut Cast,
-        item: Item,
         d: &Definition,
         emp: bool,
     ) {
@@ -1874,7 +1810,7 @@ impl ItemState {
         self.emit(
             &field[c.owner],
             &field[c.target],
-            item,
+            c.item,
             Outcome::Blocked,
             Some(c.id),
         );
@@ -1885,14 +1821,13 @@ impl ItemState {
         &mut self,
         field: &[Racer],
         c: &mut Cast,
-        item: Item,
         bank: &ItemRules,
         guard: Item,
     ) {
         self.emit(
             &field[c.owner],
             &field[c.target],
-            item,
+            c.item,
             Outcome::Blocked,
             Some(c.id),
         );
@@ -1900,11 +1835,12 @@ impl ItemState {
         self.phase(c, "guard", life.max(500));
     }
 
-    fn blocked(&mut self, field: &[Racer], c: &mut Cast, item: Item, bank: &ItemRules) -> bool {
+    fn blocked(&mut self, field: &[Racer], c: &mut Cast, bank: &ItemRules) -> bool {
+        let item = c.item;
         let target = &field[c.target];
         if item.lockdown() && target.active && self.cars[c.target].special_shield_until > self.step
         {
-            self.lockdown_special(field, c, item, &bank.defs[&c.name], c.phase == "set");
+            self.lockdown_special(field, c, &bank.defs[item.name()], c.phase == "set");
             return true;
         }
         let inv = self.cars[c.target];
@@ -1943,7 +1879,7 @@ impl ItemState {
             _ => None,
         };
         let kart_resists =
-            |rng: &mut u32| bonus.is_some_and(|b| b.resists(&c.name, roll(rng, 100)));
+            |rng: &mut u32| bonus.is_some_and(|b| b.resists(item.name(), roll(rng, 100)));
         // Prison bombs bypass ordinary water bomb resistance, but still
         // check water angel on a hit. Protected water attacks skip draws.
         let resist = if matches!(
@@ -1954,7 +1890,7 @@ impl ItemState {
             match rocket::block(bonus, pet, protected, &mut self.rng) {
                 Some(rocket::Block::Kart) => true,
                 Some(rocket::Block::Pet) => {
-                    self.pet_guard(field, c, item, bank, item);
+                    self.pet_guard(field, c, bank, item);
                     return true;
                 }
                 None => false,
@@ -1967,7 +1903,7 @@ impl ItemState {
         } else if let Some((chance, guard)) = defense {
             if target.active && chance.is_some_and(|p| roll(&mut self.rng, 100) < p) {
                 if !protected {
-                    self.pet_guard(field, c, item, bank, guard);
+                    self.pet_guard(field, c, bank, guard);
                     return true;
                 }
                 false
@@ -1991,7 +1927,7 @@ impl ItemState {
             if eats && !protected {
                 self.emit(&field[c.owner], target, item, Outcome::Blocked, Some(c.id));
                 let phase = if award { "eatBonus" } else { "eat" };
-                self.phase(c, phase, bank.defs[&c.name].life(phase));
+                self.phase(c, phase, bank.defs[item.name()].life(phase));
                 return true;
             }
             false
@@ -2009,7 +1945,7 @@ impl ItemState {
                 if protected {
                     c.end = self.now;
                 } else {
-                    self.phase(c, phase, bank.defs[&c.name].life(phase));
+                    self.phase(c, phase, bank.defs[item.name()].life(phase));
                 }
                 return true;
             }
@@ -2032,9 +1968,13 @@ impl ItemState {
             // A banana checks protection before kart resistance. Both can
             // succeed, but only an unprotected eater gets the eating effect.
             if item == Item::Banana && resist {
-                self.reward(c.target, target, bonus.and_then(|b| b.fired.get(&c.name)));
+                self.reward(
+                    c.target,
+                    target,
+                    bonus.and_then(|b| b.fired.get(item.name())),
+                );
                 if !protected {
-                    self.phase(c, "eat", bank.defs[&c.name].life("eat"));
+                    self.phase(c, "eat", bank.defs[item.name()].life("eat"));
                     return true;
                 }
             }
@@ -2046,7 +1986,7 @@ impl ItemState {
             {
                 self.consume_shield(c.target);
             }
-            let d = &bank.defs[&c.name];
+            let d = &bank.defs[item.name()];
             let phase = if item.lockdown() && c.phase == "set" {
                 if shield {
                     "empShield"
@@ -2080,10 +2020,10 @@ impl ItemState {
         bank: &ItemRules,
         field: &[Racer],
         c: &mut Cast,
-        item: Item,
         actions: &mut Vec<Action>,
     ) {
         let j = c.target;
+        let item = c.item;
         let lockdown = item.lockdown();
         let balloon = field[j]
             .balloon
@@ -2104,7 +2044,7 @@ impl ItemState {
             }
         }
         if lockdown {
-            self.phase(c, "countdown", bank.defs[&c.name].life("countdown"));
+            self.phase(c, "countdown", bank.defs[item.name()].life("countdown"));
         } else {
             self.apply_hit(bank, field, c, actions, "hit");
         }
@@ -2117,7 +2057,7 @@ impl ItemState {
         actions: &mut Vec<Action>,
         mut phase: &'static str,
     ) {
-        let item = Item::parse(&c.name).unwrap();
+        let item = c.item;
         // Siren contact has already resolved protection and kart
         // resistance. A spin needs no additional accessory rolls.
         if item.skips_defense_rolls() || item.siren() {
@@ -2157,8 +2097,8 @@ impl ItemState {
         actions: &mut Vec<Action>,
         phase: &'static str,
     ) {
-        let item = Item::parse(&c.name).unwrap();
-        let d = &bank.defs[&c.name];
+        let item = c.item;
+        let d = &bank.defs[item.name()];
         let j = c.target;
         let target = &field[j];
         let b = bank.bonuses.get(&bank.karts[j]);
@@ -2189,7 +2129,7 @@ impl ItemState {
         }
         if target.parameters.contact_drag(item) {
             self.cars[j].contact_until = Some(c.end);
-        } else if matches!(phase_impact(&c.name, phase), Impact::Stun | Impact::Spin) {
+        } else if matches!(phase_impact(item, phase), Impact::Stun | Impact::Spin) {
             self.cars[j].hit_until = self.step + steps(life);
             c.impact_anchor = Some(target.anchor);
         }

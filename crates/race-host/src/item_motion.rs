@@ -5,19 +5,10 @@ use crate::{
     item_tables::{definition::Profile, model_path, number},
 };
 use openkart_race_engine::{resources::ResourceAsset, StaticGrid};
-use openkart_rules::race_items::{phase_impact, slot_icon, Impact};
+use openkart_rules::race_items::{phase_impact, Impact, Item};
 use openkart_simulation::race_driver::{ItemReaction, WaterEscape};
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
-
-// The inventory keeps the carrier icon. Its timed payload supplies the
-// actual blast, motion track and escape window for every kart caught in it.
-pub(crate) fn hit_item(name: &str) -> u32 {
-    match name {
-        "waterbombFly" => 121,
-        _ => slot_icon(name) as u32,
-    }
-}
 
 #[derive(Clone)]
 struct Track {
@@ -100,23 +91,23 @@ impl Reactions {
         }
     }
 
-    pub(crate) fn command(&self, name: &str, phase: &str, at: u32, life_ms: u32) -> ItemReaction {
+    pub(crate) fn command(&self, item: Item, phase: &str, at: u32, life_ms: u32) -> ItemReaction {
         if matches!(phase, "headband" | "eat" | "eatBonus") {
             return ItemReaction::Observe;
         }
         let until = at.saturating_add(life_ms);
-        if name == "areaUfo" && phase == "area" {
+        if item == Item::AreaUfo && phase == "area" {
             return ItemReaction::AreaUfo { until };
         }
-        if name == "talisman" && phase == "escape" {
+        if item == Item::Talisman && phase == "escape" {
             return ItemReaction::EscapeTalisman { until };
         }
-        let spin = match phase_impact(name, phase) {
+        let spin = match phase_impact(item, phase) {
             Impact::Other => return ItemReaction::Observe,
             Impact::Drag => {
                 return ItemReaction::Drag {
                     until,
-                    ufo: name == "ufo",
+                    ufo: item == Item::Ufo,
                 }
             }
             Impact::Shrink => return ItemReaction::Shrink { until },
@@ -138,7 +129,7 @@ impl Reactions {
             .get(phase)
             .or_else(|| self.tracks.get("hit"))
             .and_then(|track| Some((track.scene?, track.node)));
-        let id = hit_item(name);
+        let id = item.hit_id();
         let escape = WaterEscape::for_item(id).filter(|_| phase != "escape");
         let recovery = (phase == "hit")
             .then(|| openkart_rules::race_items::recovery::landing_boost(id, self.after_boost_ms))
@@ -186,8 +177,11 @@ impl MotionBank {
     pub(crate) fn install(&mut self, grid: &mut StaticGrid) -> Result<(), String> {
         let mut scenes = BTreeMap::new();
         for (name, reactions) in &mut self.0 {
+            let Some(item) = Item::parse(name) else {
+                continue;
+            };
             for (phase, track) in &mut reactions.tracks {
-                if !matches!(phase_impact(name, phase), Impact::Spin | Impact::Stun) {
+                if !matches!(phase_impact(item, phase), Impact::Spin | Impact::Stun) {
                     continue;
                 }
                 let scene = match scenes.get(&track.path) {
@@ -206,11 +200,11 @@ impl MotionBank {
         Ok(())
     }
 
-    pub(crate) fn command(&self, name: &str, phase: &str, at: u32, life_ms: u32) -> ItemReaction {
+    pub(crate) fn command(&self, item: Item, phase: &str, at: u32, life_ms: u32) -> ItemReaction {
         self.0
-            .get(name)
+            .get(item.name())
             .unwrap_or(&Reactions::default())
-            .command(name, phase, at, life_ms)
+            .command(item, phase, at, life_ms)
     }
 }
 

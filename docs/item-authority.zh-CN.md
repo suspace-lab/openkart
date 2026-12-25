@@ -22,6 +22,7 @@
 
 | 行为 | 比赛判定或写入点 | 输入、差异与消费者 |
 | --- | --- | --- |
+| 道具名称、图标和命中编号 | [Item](../crates/rules/src/race_items/identity.rs) 统一维护 | 施放、命中、锁槽、扫描和普通 HUD 直接读类型。资源与输出格式见 [A11.5](#a115-道具身份与编号)。 |
 | [道具定义与资源](#道具定义与资源) | [definition](../crates/race-host/src/item_tables/definition.rs) 选择变体、合并阶段并构建 `Definition`，由 [Definition::validate](../crates/rules/src/race_items/validation.rs) 校验 | 房间、剧情和桌面显示使用同一份状态选择逻辑。模型和音效绑定不能修改规则 |
 | [装备](#装备表与比赛参数)、道具池、开局赠送 | [item_tables](../crates/race-host/src/item_tables.rs) 装配规则，`grant_opening_items` 发放 | 房间在倒计时触发。玩法输入摘要由 [item_digest](../crates/race-host/src/item_digest.rs) 生成 |
 | 抢箱、满槽、刷新 | `tick_items` 选择接触者，更新 `ready` | 距离相同按座位裁决。满槽仍消耗箱子，不抽奖 |
@@ -159,6 +160,16 @@ P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用
 [桌面取得提示](../crates/race-host/src/host/hud/item_screens/pickup.rs) 仅显示本地车手的图标，观战、结束和重置时清除。按 800 × 600 画布在水平中心、距顶 200 处绘制 64 × 64 图标，跟随 HUD 缩放。复用[已上传的贴图](../crates/race-host/src/host/hud/ui.rs) `itemd`，动物氮气只用本车的 `animald`，缺图时省略提示。普通槽的动物氮气回退规则不变。
 
 时间边界、闪烁、覆盖顺序、贴图和位置参考 P872 普通库存与屏幕面板的原版指令分析。P3563 客户端资源用于核对素材，尚未用原版客户端逐帧核对显示时序。
+
+## A11.5 道具身份与编号
+
+[身份表](../crates/rules/src/race_items/identity.rs)统一声明 72 种比赛道具的类型、资源名和槽位图标。新增可用道具时在此登记，并在 [impact](../crates/rules/src/race_items/mod.rs) 明确命中效果。登记本身不会把道具加入抽取池。
+
+- **比赛内部**使用 `Item`。施放记录 `Cast.item` 是本次施放的道具类型。苍蝇触发装备转换时，记录改为新定时炸弹的类型。防御、命中和后续动作均读取该记录。房间和剧情共用 `phase_impact`。
+- **显示和命中**分别用 `slot_id()` 和 `hit_id()`。`waterbombFly` 的槽位与载体编号是 120，爆炸命中和挣脱使用 121。两种可乐导弹共用图标 30，无法用图标编号反推出道具。
+- **资源与输出**保留名称。`Item::parse` 识别可用道具，`slot_icon` 还可读取 11 个额外贴图名，如 `drmad` 和 `goldRocketForBoss`，未知名称返回 −1。施放记录仍序列化为原来的 `name` 字段，其他直接序列化的枚举保持原顺序和拼写。
+
+[身份测试](../crates/rules/src/race_items/identity.rs)覆盖名称往返、额外贴图、共用图标和载荷编号。[剧情施放测试](../crates/rules/src/race_items/tests/story_npc.rs)核对输出字段，[资源测试](../crates/race-host/src/item_media/icons.rs)检查拾取、转换和奖励所需的两套槽位图标。
 
 ## 道具定义与资源
 

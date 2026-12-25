@@ -131,26 +131,26 @@ assert list(digest(b'openkart.match/1\0' + encode(rules))) == expected
 #[test]
 fn fly_payload_escape_uses_the_attached_bomb_window() {
     let bank = Reactions::default();
-    for (name, presses, delay) in [
-        ("waterFly", 7, 500),
-        ("snowWaterFly", 7, 500),
-        ("waterbombFly", 11, 750),
-        ("waterBomb", 11, 500),
+    for (item, presses, delay) in [
+        (Item::WaterFly, 7, 500),
+        (Item::SnowWaterFly, 7, 500),
+        (Item::WaterbombFly, 11, 750),
+        (Item::WaterBomb, 11, 500),
     ] {
         let ItemReaction::Hit {
             escape: Some(rule), ..
-        } = bank.command(name, "hit", 0, 1000)
+        } = bank.command(item, "hit", 0, 1000)
         else {
-            panic!("missing escape for {name}");
+            panic!("missing escape for {item:?}");
         };
         assert_eq!(
             (rule.presses(), rule.delay_ms(1000)),
             (presses, delay),
-            "{name}"
+            "{item:?}"
         );
     }
     assert!(matches!(
-        bank.command("waterbombFly", "escape", 0, 1000),
+        bank.command(Item::WaterbombFly, "escape", 0, 1000),
         ItemReaction::Hit { escape: None, .. }
     ));
 }
@@ -172,7 +172,9 @@ fn pack_hit_recovery_rows() -> Result<(), String> {
                 (version != 872 && name != "infectedBomb").then_some(0),
                 "{version} {name}"
             );
-            let ItemReaction::Hit { recovery, .. } = bank.command(name, "hit", 0, 2000) else {
+            let ItemReaction::Hit { recovery, .. } =
+                bank.command(Item::parse(name).unwrap(), "hit", 0, 2000)
+            else {
                 panic!("missing hit for {version} {name}");
             };
             if name == "waterMine" {
@@ -195,36 +197,36 @@ fn water_requires_vehicle_recovery_and_a_full_hit() {
         after_boost_ms: Some(0),
         ..Default::default()
     };
-    for (name, grade) in [
-        ("rocket", 0),
-        ("waterFly", 1),
-        ("waterBomb", 1),
-        ("waterMine", 1),
+    for (item, grade) in [
+        (Item::Rocket, 0),
+        (Item::WaterFly, 1),
+        (Item::WaterBomb, 1),
+        (Item::WaterMine, 1),
     ] {
         assert!(
-            matches!(bank.command(name, "hit", 0, 1000),
+            matches!(bank.command(item, "hit", 0, 1000),
             ItemReaction::Hit { recovery: Some((0, grades)), .. } if grades == RecoveryGrades::uniform(grade)),
-            "{name}"
+            "{item:?}"
         );
     }
     assert!(matches!(
-        Reactions::default().command("waterMine", "hit", 0, 1000),
+        Reactions::default().command(Item::WaterMine, "hit", 0, 1000),
         ItemReaction::Hit { recovery: None, .. }
     ));
     assert!(matches!(
-        bank.command("waterMine", "escape", 0, 1000),
+        bank.command(Item::WaterMine, "escape", 0, 1000),
         ItemReaction::Hit { recovery: None, .. }
     ));
     assert!(matches!(
-        bank.command("rocket", "small", 0, 1000),
+        bank.command(Item::Rocket, "small", 0, 1000),
         ItemReaction::Hit { recovery: None, .. }
     ));
     assert!(matches!(
-        Reactions::default().command("waterBomb", "hit", 0, 1000),
+        Reactions::default().command(Item::WaterBomb, "hit", 0, 1000),
         ItemReaction::Hit { recovery: None, .. }
     ));
     assert!(matches!(
-        bank.command("waterFly", "escape", 0, 1000),
+        bank.command(Item::WaterFly, "escape", 0, 1000),
         ItemReaction::Hit { recovery: None, .. }
     ));
 }
@@ -232,95 +234,95 @@ fn water_requires_vehicle_recovery_and_a_full_hit() {
 #[test]
 fn special_impact_profiles_do_not_inherit_their_base_models_abilities() {
     let bank = Reactions::default();
-    let hit = |name, phase| bank.command(name, phase, 100, 400);
-    for name in ["timeBomb", "infectedBomb", "snowBomb"] {
+    let hit = |item, phase| bank.command(item, phase, 100, 400);
+    for item in [Item::TimeBomb, Item::InfectedBomb, Item::SnowBomb] {
         assert!(matches!(
-            hit(name, "hit"),
+            hit(item, "hit"),
             ItemReaction::Hit {
                 recovery: Some((0, RecoveryGrades { early: Some(1), mid, late: Some(2) })),
                 ..
-            } if mid == (name == "infectedBomb").then_some(1)
+            } if mid == (item == Item::InfectedBomb).then_some(1)
         ));
         assert!(matches!(
-            hit(name, "escape"),
+            hit(item, "escape"),
             ItemReaction::Hit { recovery: None, .. }
         ));
     }
     assert!(matches!(
-        hit("areaUfo", "area"),
+        hit(Item::AreaUfo, "area"),
         ItemReaction::AreaUfo { .. }
     ));
     for phase in ["hit", "bonus"] {
         assert!(matches!(
-            hit("areaUfo", phase),
+            hit(Item::AreaUfo, phase),
             ItemReaction::Drag { ufo: false, .. }
         ));
     }
-    assert!(matches!(hit("ufo", "headband"), ItemReaction::Observe));
+    assert!(matches!(hit(Item::Ufo, "headband"), ItemReaction::Observe));
     assert!(matches!(
-        hit("ufo", "bonus"),
+        hit(Item::Ufo, "bonus"),
         ItemReaction::Drag { ufo: true, .. }
     ));
-    assert!(matches!(hit("mine", "eatBonus"), ItemReaction::Observe));
+    assert!(matches!(hit(Item::Mine, "eatBonus"), ItemReaction::Observe));
     assert!(matches!(
-        hit("rocket", "hit"),
+        hit(Item::Rocket, "hit"),
         ItemReaction::Hit { spin: false, .. }
     ));
-    for name in ["lockdownRocket", "blockRocket"] {
+    for item in [Item::LockdownRocket, Item::BlockRocket] {
         for phase in ["hit", "small"] {
             assert!(matches!(
-                hit(name, phase),
+                hit(item, phase),
                 ItemReaction::Hit { spin: false, .. }
             ));
         }
         assert!(matches!(
-            hit(name, "sub"),
+            hit(item, "sub"),
             ItemReaction::LockdownDrag(Some(500))
         ));
         assert!(matches!(
-            hit(name, "empSpecial"),
+            hit(item, "empSpecial"),
             ItemReaction::LockdownDrag(None)
         ));
     }
     assert!(matches!(
-        hit("ufo", "hit"),
+        hit(Item::Ufo, "hit"),
         ItemReaction::Drag {
             ufo: true,
             until: 500
         }
     ));
-    assert!(matches!(hit("emp", "hit"), ItemReaction::ClearUfo));
+    assert!(matches!(hit(Item::Emp, "hit"), ItemReaction::ClearUfo));
     assert!(matches!(
-        hit("lionMaskRocket", "hit"),
+        hit(Item::LionMaskRocket, "hit"),
         ItemReaction::Hit { spin: true, .. }
     ));
     assert!(matches!(
-        hit("waterBomb", "hit"),
+        hit(Item::WaterBomb, "hit"),
         ItemReaction::Hit {
             escape: Some(WaterEscape::Bomb),
             ..
         }
     ));
     assert!(matches!(
-        hit("waterBomb", "escape"),
+        hit(Item::WaterBomb, "escape"),
         ItemReaction::Hit { escape: None, .. }
     ));
     assert!(matches!(
-        hit("devil", "hit"),
+        hit(Item::Devil, "hit"),
         ItemReaction::Reverse {
             longitudinal: false,
             until: 500
         }
     ));
     assert!(matches!(
-        hit("newDevil", "hit"),
+        hit(Item::NewDevil, "hit"),
         ItemReaction::Reverse {
             longitudinal: true,
             until: 500
         }
     ));
     assert!(matches!(
-        hit("forceZone", "hit"),
+        hit(Item::ForceZone, "hit"),
         ItemReaction::ForceZone {
             at: 100,
             life_ms: 400
@@ -352,7 +354,8 @@ fn phase_install_falls_back_to_hit_and_preserves_the_scene_on_error() -> Result<
         .install_phase("small", |_, _| Err("unavailable".into()))
         .is_err());
     for (phase, expected) in [("escape", (11, 4)), ("small", (12, 5))] {
-        let ItemReaction::Hit { motion, .. } = reactions.command("rocket", phase, 10, 20) else {
+        let ItemReaction::Hit { motion, .. } = reactions.command(Item::Rocket, phase, 10, 20)
+        else {
             panic!("missing {phase} hit")
         };
         assert_eq!(motion, Some(expected));

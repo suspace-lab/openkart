@@ -283,18 +283,18 @@ mod tests {
                 )
                 .unwrap(),
             ),
-            name: "waterFly".into(),
+            item: openkart_rules::race_items::Item::WaterFly,
             from: [0.; 3],
         };
         assert!(!should_warn(&cast, 1349));
         assert!(!should_warn(&cast, 2350));
         assert!(should_warn(&cast, 1412));
-        emit(&sounds, &mut cues, &cast.name, "warn", 1, 0);
+        emit(&sounds, &mut cues, cast.item.name(), "warn", 1, 0);
         cast.warned = true;
         assert!(!should_warn(&cast, 1800));
         assert_eq!(cues, ["waterFly-warn"]);
         cues.clear();
-        emit(&sounds, &mut cues, &cast.name, "hit", 1, 0);
+        emit(&sounds, &mut cues, cast.item.name(), "hit", 1, 0);
         assert_eq!(cues, ["waterFly-hit:target"]);
     }
 

@@ -57,9 +57,7 @@ impl Inventory {
             .iter()
             .filter(|c| c.target == seat && c.hit && c.end > now)
         {
-            let Some(item) = Item::parse(&cast.name) else {
-                continue;
-            };
+            let item = cast.item;
             let at = match (item, cast.phase) {
                 (Item::Talisman, "escape") => cast.impact,
                 _ if !locked || !item.locks_slots() => continue,
@@ -266,7 +264,7 @@ impl ItemState {
             } else {
                 self.cars
                     .iter()
-                    .map(|c| c.names().map(slot_icon).collect())
+                    .map(|c| c.items().map(|item| f64::from(item.slot_id())).collect())
                     .collect()
             },
             active: self
@@ -278,7 +276,7 @@ impl ItemState {
                     }
                     Some(Visible {
                         cast: c.id,
-                        item: Item::parse(&c.name)?,
+                        item: c.item,
                         phase: if c.hit { c.phase } else { "use" }.into(),
                         owner: c.owner,
                         target: c.target,

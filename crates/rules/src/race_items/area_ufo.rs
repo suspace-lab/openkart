@@ -24,7 +24,7 @@ impl ItemState {
         let mut sources = [None; 8];
         let mut children = [None; 8];
         for (index, c) in self.casts.iter().enumerate() {
-            if c.name != "areaUfo" || !c.hit || c.end <= self.now {
+            if c.item != Item::AreaUfo || !c.hit || c.end <= self.now {
                 continue;
             }
             let radius = match c.phase {

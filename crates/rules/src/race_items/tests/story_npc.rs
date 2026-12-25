@@ -171,9 +171,12 @@ fn direct_rocket_skips_kart_pair_and_firing_reward() -> Result<(), String> {
     assert_eq!(game.doubles, 0);
     assert_eq!(game.casts.len(), 1);
     let cast = &game.casts[0];
+    let wire = serde_json::to_value(cast).unwrap();
+    assert_eq!(wire["name"], "rocket");
+    assert!(wire.get("item").is_none());
     assert_eq!(
-        (cast.owner, cast.target, cast.name.as_str()),
-        (1, 0, "rocket")
+        (cast.owner, cast.target, cast.item),
+        (1, 0, Item::Rocket)
     );
     Ok(())
 }

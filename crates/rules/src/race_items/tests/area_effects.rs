@@ -351,7 +351,7 @@ fn area_ufo_tracks_the_leader_and_refreshes_one_child_per_kart() -> Result<(), S
         game.tick(&rules, &cars, 4512, 282, 0, fixed_destination)?;
         assert_eq!(children(&game), [(0, 5080)]);
         game.tick(&rules, &cars, 5088, 318, 0, fixed_destination)?;
-        assert!(!game.casts.iter().any(|c| c.name == item.name()));
+        assert!(!game.casts.iter().any(|c| c.item == item));
     }
     Ok(())
 }

@@ -57,7 +57,7 @@ A9.1 基准为 OpenKart 提交 `3f461a4d861db3c5d078513e48c5b380ec963434`。本�
 | `siren`、`sirenContact` | 3 + 3 | 旧警笛按车维护开关，较早实例到期可关闭重叠实例。旧接触可先消耗普通盾，再同刻命中。正式 [警笛测试](../crates/rules/src/race_items/tests/defense.rs)按车辆接触、打转恢复和防御状态验证，警笛自身不消费普通盾 |
 | `inventoryLock` | 6 | `State::lock` 按事件保存至 `now + life - 2000 ms`，早挣脱会重算。旧编号 27、28、29、44 触发，普通 9 不触发。正式 `apply_hit` 对感染类、南瓜等按受击和后续时长取最晚解锁步，29 缺正式弹种。保留重叠与提前挣脱样例，不照搬减时常数 |
 | `ufoCancel` | 4 | 旧 `cancel_ufo` 按接收者从待命中列表、区域源和子效果中清除 3、26。正式 [ClearUfo](../crates/simulation/src/race_driver/reactions.rs) 解除普通飞碟减速，[区域飞碟](../crates/rules/src/race_items/tests/area_effects.rs)继续生效。保留空目标、多接收者和施放者不同的反例 |
-| `timedCast` 中 `item=23` 或 `protections` 含 40，取并集 | 5 | 23 为 `drmad`，只有[图标编号](../crates/rules/src/race_items/icons.rs)与[配色](../crates/race-host/src/host/item_outline.rs)，正式 `Item::parse` 不接收它。40 的独立盾由旧技能施放。正式恶魔已有特殊盾判定，缺完整来源 |
+| `timedCast` 中 `item=23` 或 `protections` 含 40，取并集 | 5 | 23 为 `drmad`，只有[图标编号](../crates/rules/src/race_items/identity.rs)与[配色](../crates/race-host/src/host/item_outline.rs)，正式 `Item::parse` 不接收它。40 的独立盾由旧技能施放。正式恶魔已有特殊盾判定，缺完整来源 |
 | `mapContact` | 7 | 旧 25 力场 4 条、17 地雷 3 条。保留地图序号、场景当前位置、各阶段冷却和发奖先后。[地图模拟](../crates/simulation/src/race_driver/maps.rs)按自身姿态与接触编号处理，力场只量水平距离。旧服务量三维距离，见[接触对照](item-authority.zh-CN.md#a88-投射物陷阱与地图接触) |
 | `blastWindows` 中 `item` 为 19、22、29 | 4 | 保存起终姿态校验、爆炸窗口、迟入和同车去重。以下说明已有实现能恢复到哪一步 |
 

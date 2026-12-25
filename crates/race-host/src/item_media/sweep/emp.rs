@@ -60,9 +60,9 @@ fn concurrent_pickups_ignore_seat_order() -> Result<(), String> {
                         assert!(run
                             .casts
                             .iter()
-                            .any(|c| c.name == "emp" && c.hit && c.end == 2028));
+                            .any(|c| c.item == Item::Emp && c.hit && c.end == 2028));
                         assert_eq!(
-                            run.casts.iter().any(|c| c.name == shot.name() && !c.hit),
+                            run.casts.iter().any(|c| c.item == shot && !c.hit),
                             shot == Item::AreaUfo
                         );
                         after_emp = run.rng;
@@ -78,7 +78,7 @@ fn concurrent_pickups_ignore_seat_order() -> Result<(), String> {
                     assert!(run
                         .casts
                         .iter()
-                        .any(|c| c.name == shot.name() && c.hit && c.end == 4520));
+                        .any(|c| c.item == shot && c.hit && c.end == 4520));
                     assert_eq!(
                         run.rng,
                         after_emp.wrapping_mul(1664525).wrapping_add(1013904223)
@@ -148,13 +148,13 @@ fn emp_distinguishes_ordinary_and_area_drag() -> Result<(), String> {
                         fixed_destination,
                     )?;
                     if tick == 1 {
-                        assert!(state.casts.iter().any(|c| c.name == "ufo" && !c.hit));
+                        assert!(state.casts.iter().any(|c| c.item == Item::Ufo && !c.hit));
                     }
                     if tick == step + 32 {
                         assert!(state
                             .casts
                             .iter()
-                            .any(|c| c.name == "emp" && c.hit && c.end == tick * 16 + 1500));
+                            .any(|c| c.item == Item::Emp && c.hit && c.end == tick * 16 + 1500));
                     }
                     if tick == 95 {
                         assert_eq!(
@@ -166,15 +166,15 @@ fn emp_distinguishes_ordinary_and_area_drag() -> Result<(), String> {
                         );
                     }
                 }
-                assert!(!state.casts.iter().any(|c| c.name == "ufo"));
+                assert!(!state.casts.iter().any(|c| c.item == Item::Ufo));
                 assert!(state
                     .casts
                     .iter()
-                    .any(|c| c.name == "areaUfo" && c.target == 2 && c.phase == "hit"));
+                    .any(|c| c.item == Item::AreaUfo && c.target == 2 && c.phase == "hit"));
                 assert!(state
                     .casts
                     .iter()
-                    .any(|c| c.name == "areaUfo" && c.target == 0 && c.phase == "area"));
+                    .any(|c| c.item == Item::AreaUfo && c.target == 0 && c.phase == "area"));
             }
         }
     }

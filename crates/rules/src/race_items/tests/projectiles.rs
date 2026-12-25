@@ -307,7 +307,7 @@ fn lockdown_variants_keep_distinct_rewards_and_share_the_pulse() -> Result<(), S
             assert!(game.casts.iter().any(|c| c.id == id
                 && c.target == slot
                 && c.phase == phase
-                && c.name == item.name()));
+                && c.item == item));
             assert!(game.events.iter().any(|e| e.target as usize == slot
                 && e.item == item
                 && e.cast == Some(id)

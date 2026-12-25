@@ -3,7 +3,7 @@ use crate::item_media::{kart_pose, matrix, Purpose, RaceItems};
 use crate::item_tables::{canonical, number, table, ItemTables};
 use openkart_rules::item_presentation::{FlightKind, ItemFlightState};
 use openkart_rules::race_items::{
-    self as game, diff, slot_icon, validation, Action, Cast, Draws, ItemState, Racer,
+    self as game, diff, validation, Action, Cast, Draws, ItemState, Racer,
 };
 use std::collections::BTreeSet;
 
@@ -533,7 +533,7 @@ impl StoryItems {
                     phase: "hit",
                     flight: Some(flight),
                     owner: 0,
-                    name: "rocket".into(),
+                    item: game::Item::Rocket,
                     start: now,
                     from: p,
                     target: i,
@@ -761,7 +761,7 @@ impl StoryItems {
                     self.bank
                         .motion
                         .0
-                        .get_mut(&c.name)
+                        .get_mut(c.item.name())
                         .ok_or("Missing item impact definition")?
                         .hit(s, id, c, now, others)?;
                 }

@@ -1,6 +1,6 @@
 //! Apply shared item reactions to the mission's local driver or scripted fleet.
 use super::*;
-use crate::item_motion::{hit_item, Reactions};
+use crate::item_motion::Reactions;
 use openkart_race_engine::resources::ResourceAsset;
 use openkart_simulation::race_driver::{Driver, ItemReaction, WaterEscape};
 
@@ -46,7 +46,7 @@ impl Reactions {
             let index = c.target - 1;
             let actor = others.get(index).ok_or("Unknown story item recipient")?;
             let params = npc_parameters(actor);
-            if game::Item::parse(&c.name).is_some_and(|item| params.contact_drag(item)) {
+            if params.contact_drag(c.item) {
                 // Ex drivers continue along their path. Keep the item cue but
                 // never install the player's stationary spin on the kart.
                 let op = json!({"op":"contact-drag","index":index,"until":c.end});
@@ -60,7 +60,7 @@ impl Reactions {
         if c.impact_anchor.is_some() {
             self.install_phase(c.phase, |path, bytes| install(s, path, bytes))?;
         }
-        let command = self.command(&c.name, c.phase, s.last.time_ms as u32, life);
+        let command = self.command(c.item, c.phase, s.last.time_ms as u32, life);
         if matches!(command, ItemReaction::Observe) {
             return Ok(());
         }
@@ -84,7 +84,7 @@ impl Reactions {
             // translated to the simulation clock (including the countdown).
             let op = match command {
                 ItemReaction::LockdownDrag(None) => {
-                    json!({"op":"clear-item","index":index,"item":slot_icon(&c.name) as u32})
+                    json!({"op":"clear-item","index":index,"item":u32::from(c.item.slot_id())})
                 }
                 ItemReaction::ClearUfo => json!({"op":"clear-item","index":index,"item":3}),
                 ItemReaction::ForceZone { life_ms, .. } => {
@@ -96,7 +96,7 @@ impl Reactions {
                 | ItemReaction::LockdownDrag(Some(_))
                 | ItemReaction::Drag { .. }
                 | ItemReaction::Shrink { .. } => {
-                    json!({"op":"item","index":index, "item":slot_icon(&c.name) as u32,"at":now,"until":c.end,
+                    json!({"op":"item","index":index, "item":u32::from(c.item.slot_id()),"at":now,"until":c.end,
                     "phase":c.phase,"eventId": c.id })
                 }
                 ItemReaction::Hit {
@@ -118,7 +118,7 @@ impl Reactions {
                     }})
                 }
                 ItemReaction::Hit { motion: None, .. } => {
-                    json!({"op":"stop","index":index,"item":slot_icon(&c.name) as u32,"at":now,"until":c.end})
+                    json!({"op":"stop","index":index,"item":u32::from(c.item.slot_id()),"at":now,"until":c.end})
                 }
                 _ => return Err("Invalid story hit reaction".into()),
             };
@@ -142,7 +142,7 @@ pub(crate) fn update<E: RaceEngine>(
             && c.is_anchored_hit()
             && c.end > now
             && c.phase == "hit"
-            && WaterEscape::for_item(hit_item(&c.name)).is_some()
+            && WaterEscape::for_item(c.item.hit_id()).is_some()
     }) {
         if s.engine
             .story_item_reaction(s.session, s.race, ItemReaction::Observe)
@@ -176,7 +176,7 @@ mod tests {
         bank.load_all_gear(&mut client)?;
         let mut checked = BTreeSet::new();
         for name in bank.rules.defs.keys() {
-            if !stuns(name) {
+            if !Item::parse(name).is_some_and(stuns) {
                 continue;
             }
             let has_motion = bank.motion.0.get(name).is_some_and(|m| m.has_track("hit"));
@@ -338,8 +338,8 @@ mod tests {
         };
         let c = game.casts.swap_remove(*index);
         assert_eq!(
-            (c.name.as_str(), c.target, c.phase),
-            (item.name(), 1, "hit")
+            (c.item, c.target, c.phase),
+            (item, 1, "hit")
         );
         assert!(c.end > now);
         Ok(c)
@@ -359,7 +359,7 @@ mod tests {
                 let now = s.last.elapsed_ms as u32;
                 if let Some(item) = attack {
                     let mut c = devil_hit(&bank.rules, item, now)?;
-                    bank.motion.0.get_mut(&c.name).unwrap().hit(
+                    bank.motion.0.get_mut(c.item.name()).unwrap().hit(
                         &mut s,
                         id,
                         &mut c,
@@ -460,7 +460,7 @@ mod tests {
         let c = &mut game.casts[*index];
         assert_eq!((c.target, c.phase), (1, "hit"));
         c.end = now + (c.end - at);
-        bank.motion.0.get_mut(&c.name).unwrap().hit(
+        bank.motion.0.get_mut(c.item.name()).unwrap().hit(
             s,
             s.story_fleet.unwrap(),
             c,
@@ -575,11 +575,11 @@ mod tests {
                     1504
                 };
                 let mut c = npc_impact(&game, &actions, phase, at, now);
-                assert_eq!(c.name, item.name());
+                assert_eq!(c.item, item);
                 let fleet = s.story_fleet.unwrap();
                 bank.motion
                     .0
-                    .get_mut(&c.name)
+                    .get_mut(c.item.name())
                     .unwrap()
                     .hit(&mut s, fleet, &mut c, now, &[npc])?;
             }
@@ -641,7 +641,7 @@ mod tests {
                 )?;
                 let mut c = npc_impact(&game, &actions, phase, at, now + delta);
                 let fleet = s.story_fleet.unwrap();
-                bank.motion.0.get_mut(&c.name).unwrap().hit(
+                bank.motion.0.get_mut(c.item.name()).unwrap().hit(
                     &mut s,
                     fleet,
                     &mut c,
@@ -717,7 +717,7 @@ mod tests {
         let mut bank = scripted_items(3, true, &[Item::AreaUfo, Item::Emp])?;
         assert!(matches!(
             bank.motion
-                .command("areaUfo", "area", s.last.time_ms as u32, 1000),
+                .command(Item::AreaUfo, "area", s.last.time_ms as u32, 1000),
             openkart_simulation::race_driver::ItemReaction::AreaUfo { until: 15512 }
         ));
         let mut cars = [racer(0, 20.), racer(1, 18.), racer(2, 0.)];
@@ -778,7 +778,7 @@ mod tests {
                 if c.target != 1 {
                     continue;
                 }
-                if c.name == "emp" {
+                if c.item == Item::Emp {
                     received_emp = true;
                 } else {
                     assert_eq!(c.phase, "area");
@@ -787,7 +787,7 @@ mod tests {
                 }
                 bank.motion
                     .0
-                    .get_mut(&c.name)
+                    .get_mut(c.item.name())
                     .unwrap()
                     .hit(&mut s, id, c, time, &[json!({})])?;
             }

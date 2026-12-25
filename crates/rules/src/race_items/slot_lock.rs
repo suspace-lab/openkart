@@ -70,12 +70,13 @@ impl SlotLocks {
     }
 
     pub(super) fn finish_cast(&mut self, cast: &Cast, bank: &ItemRules, now: u32) {
-        let Some(item) = Item::parse(&cast.name).filter(|i| i.locks_slots()) else {
+        let item = cast.item;
+        if !item.locks_slots() {
             return;
-        };
+        }
         // A large clock step can pass both the hit and the entire post phase.
         match cast.phase {
-            "hit" if now - cast.end < cast.lock_post_ms(&bank.defs[&cast.name]) => return,
+            "hit" if now - cast.end < cast.lock_post_ms(&bank.defs[item.name()]) => return,
             "hit" | "post" => self.release(item, now),
             _ => {}
         }

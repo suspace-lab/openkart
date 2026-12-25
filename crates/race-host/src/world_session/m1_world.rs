@@ -650,15 +650,15 @@ fn grid_item_motion_escape_and_rewind() -> Result<(), String> {
                 }
                 assert_eq!(&active[..4], &[true; 4]);
                 [
-                    ("waterFly", 1000),
-                    ("waterBomb", 2000),
-                    ("rocket", 1500),
-                    ("waterFly", 1000),
+                    (items::Item::WaterFly, 1000),
+                    (items::Item::WaterBomb, 2000),
+                    (items::Item::Rocket, 1500),
+                    (items::Item::WaterFly, 1000),
                 ]
                 .into_iter()
                 .enumerate()
-                .map(|(i, (name, life))| {
-                    (i, bank.command(name, "hit", frames[i].time_ms as u32, life))
+                .map(|(i, (item, life))| {
+                    (i, bank.command(item, "hit", frames[i].time_ms as u32, life))
                 })
                 .collect()
             },

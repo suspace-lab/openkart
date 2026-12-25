@@ -4,7 +4,7 @@
 
 **A9.4 已退役旧服务。** 下表 96 条仅归档，旧测试和完整实现可按[基准提交找回](item-retirement-audit.zh-CN.md#找回当时的实现)。
 
-每个 ID 在下表只出现一次。按 ID 在[原始向量](../crates/rules/tests/fixtures/classic-item-authority-vectors.json)查完整输入、抽值、时间和预期，按编号在[合成参数](../crates/rules/tests/fixtures/synthetic-item-rules.json)查表。文中时间均为毫秒，编号对照[道具图标](../crates/rules/src/race_items/icons.rs)。合成预期只能说明旧服务做过什么。涉及原版玩法时仍需另核实资源和正式调用。
+每个 ID 在下表只出现一次。按 ID 在[原始向量](../crates/rules/tests/fixtures/classic-item-authority-vectors.json)查完整输入、抽值、时间和预期，按编号在[合成参数](../crates/rules/tests/fixtures/synthetic-item-rules.json)查表。文中时间均为毫秒，编号对照[道具图标](../crates/rules/src/race_items/identity.rs)。合成预期只能说明旧服务做过什么。涉及原版玩法时仍需另核实资源和正式调用。
 
 ## 复用现有实现的 50 条
 
@@ -86,7 +86,7 @@
 | `silence-is-an-independent-skill` | 技能 5 在 4270 结算，独立于常规物品槽 |
 | `no-charge-for-an-empty-target-list`、`empty-kit`、`press-is-pet-only` | 无目标、零库存、技能 6 只许宠物使用。三种情况均不扣库存、不新增投射物或防护 |
 
-`equipment.defend` 2 条和 `timedCast` 5 条。以[编号表](../crates/rules/src/race_items/icons.rs)和 [Item 定义](../crates/rules/src/race_items/mod.rs)分别核对。图标存在不能证明能在比赛施放。
+`equipment.defend` 2 条和 `timedCast` 5 条。以[编号表](../crates/rules/src/race_items/identity.rs)和 [Item 定义](../crates/rules/src/race_items/mod.rs)分别核对。图标存在不能证明能在比赛施放。
 
 | 用例 ID | 保留的旧结论 |
 | --- | --- |
