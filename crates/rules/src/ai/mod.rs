@@ -119,6 +119,8 @@ pub struct State {
     pub turn: u32,
     pub left: bool,
     pub turn_started_at: u32,
+    pub turning: bool,
+    pub turn_offset: f64,
     pub status: u32,
     pub surface_deadline: u32,
     pub surface_factor: f64,
@@ -237,6 +239,8 @@ impl Driver {
                 turn: 0,
                 left: false,
                 turn_started_at: 0,
+                turning: false,
+                turn_offset: 0.,
                 status: 0,
                 surface_deadline: 0,
                 surface_factor: 1.,
@@ -256,7 +260,13 @@ impl Driver {
     ) -> Result<[f64; 9]> {
         queries.route_state(self.actor)
     }
-    pub(crate) fn distance(&mut self, dt: f64, base_speed: f64, acceleration: f64) -> f64 {
+    pub(crate) fn distance(
+        &mut self,
+        dt: f64,
+        base_speed: f64,
+        acceleration: f64,
+        contact_factor: f64,
+    ) -> f64 {
         let s = &mut self.state;
         let base = f(f(base_speed) * f(s.corner_factor));
         let factors = [
@@ -296,7 +306,8 @@ impl Driver {
             }
         }
         s.slope_accumulator = s.slope_accumulator.clamp(50., 200.);
-        f(f(f(dt * s.speed) * product(1.)) + slope).max(f(f(product(s.speed) * dt) * f(0.2)))
+        let distance = f(f(dt * s.speed) * product(1.));
+        f(f(distance * contact_factor) + slope).max(f(f(product(s.speed) * dt) * f(0.2)))
     }
     pub(crate) fn surface(
         &mut self,
@@ -353,7 +364,7 @@ impl Driver {
         distance: f64,
         dt: f64,
         now: u32,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let distance = f(distance);
         let dt = f(dt);
         let forward = axis(&self.state.matrix, 1).scale(-1.);
@@ -365,8 +376,11 @@ impl Driver {
         let mut position = route.position;
         let mut matrix = state.matrix;
         let mut up = state.up;
+        let facing = route
+            .direction
+            .add(axis(&matrix, 0).scale(state.turn_offset));
         orient(
-            route.direction,
+            facing,
             &mut up,
             &mut matrix,
             distance,
@@ -410,7 +424,7 @@ impl Driver {
         state.speed = collision.speed;
         state.lateral_decay = collision.lateral_decay;
         self.state = state;
-        Ok(())
+        Ok(collision.cancel_contact)
     }
     pub(crate) fn relocate_selected(
         &mut self,

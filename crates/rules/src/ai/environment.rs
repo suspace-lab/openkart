@@ -54,8 +54,9 @@ impl<'a, K: core::Kernel> Environment<'a, K> {
             .route(|r| r.sample_ahead(actor, distance, status))
     }
     pub(super) fn ground(&mut self, position: V) -> Result<V> {
+        let (origin, direction) = Self::vertical_ray(position, 5., -10.);
         Ok(self
-            .driving_ray(position, 1., -1.)?
+            .road_ray(origin, direction)?
             .map_or(V::default(), |hit| hit.normal))
     }
     pub fn validate_bindings(&mut self) -> Result<()> {
@@ -111,10 +112,9 @@ impl<'a, K: core::Kernel> Environment<'a, K> {
         self.course_ray(origin, direction)
     }
 
-    // Vehicles take the nearest surface. Moving roads win ties, obstacles do not.
+    // Obstacles must be strictly closer than the selected road.
     pub(crate) fn course_ray(&mut self, origin: V, direction: V) -> Result<Option<Hit<'a>>> {
-        let road = self.static_ray(origin, direction)?;
-        let mut selected = self.select_moving_road(origin, direction, road)?;
+        let mut selected = self.road_ray(origin, direction)?;
         for id in self.obstacles {
             if let Some(hit) = self.dynamic_ray(*id, origin, direction)? {
                 if selected.as_ref().is_none_or(|s| hit.fraction < s.fraction) {
@@ -128,18 +128,12 @@ impl<'a, K: core::Kernel> Environment<'a, K> {
     // Ground items and mines prefer any moving road, ignoring obstacles.
     pub(crate) fn item_road_ray(&mut self, position: V, depth: f64) -> Result<Option<Hit<'a>>> {
         let (origin, direction) = Self::vertical_ray(position, 0., depth);
-        match self.select_moving_road(origin, direction, None)? {
-            Some(hit) => Ok(Some(hit)),
-            None => self.static_ray(origin, direction),
-        }
+        self.road_ray(origin, direction)
     }
 
-    fn select_moving_road(
-        &mut self,
-        origin: V,
-        direction: V,
-        mut selected: Option<Hit<'a>>,
-    ) -> Result<Option<Hit<'a>>> {
+    // A hit on any moving road excludes the static mesh, even if it is nearer.
+    pub(crate) fn road_ray(&mut self, origin: V, direction: V) -> Result<Option<Hit<'a>>> {
+        let mut selected: Option<Hit<'a>> = None;
         for id in self.moving {
             if let Some(hit) = self.dynamic_ray(*id, origin, direction)? {
                 if selected.as_ref().is_none_or(|s| hit.fraction <= s.fraction) {
@@ -147,7 +141,10 @@ impl<'a, K: core::Kernel> Environment<'a, K> {
                 }
             }
         }
-        Ok(selected)
+        match selected {
+            Some(hit) => Ok(Some(hit)),
+            None => self.static_ray(origin, direction),
+        }
     }
     fn box_values(driver: &Driver, position: V, matrix: &[f64; 9]) -> [f64; 15] {
         let center = position.add(axis(matrix, 2)).course();
@@ -264,6 +261,28 @@ mod road_binding_tests {
             }
         });
         world
+    }
+
+    #[test]
+    fn obstacle_only_competes_against_the_selected_road() {
+        let mut world = road_world(-1., -0.5);
+        core::with_kernel(&mut world, |kernel| {
+            let surfaces = vec![String::new(), "JM000".into(), "DJ000".into()];
+            let mut env = Environment {
+                kernel,
+                moving: &[0],
+                obstacles: &[1],
+                surfaces: &surfaces,
+            };
+            let origin = V::new(0., 1., 0.);
+            let direction = V::new(0., -4., 0.);
+            assert_eq!(env.road_ray(origin, direction)?.unwrap().fraction, 0.5);
+            assert_eq!(env.course_ray(origin, direction)?.unwrap().fraction, 0.375);
+            env.moving = &[];
+            assert_eq!(env.course_ray(origin, direction)?.unwrap().fraction, 0.25);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

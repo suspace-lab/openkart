@@ -19,7 +19,7 @@
 | 驾驶指令、重置 | [DriverKernel::apply_driving_command、request_reset、reset_tick](../crates/simulation/src/race_driver/reset_and_coordinator.rs) | 规则层决定能否复位，车辆层负责取消加速、暂时关闭交互和执行复位。手动复位与自动复位的条件有差异 |
 | 车辆协调 | 同文件的 coordinator_with_handlers 组织输入、上一帧已提交的障碍快照、物理推进和路线事件 | [Kernel::drive_frame](../crates/simulation/src/app_runtime/native_kernel.rs) 连接车辆实例。计时、剧情和多人提供不同回调 |
 | 数值推进 | [outer_frame::advance_in](../crates/simulation/src/kart/substep/outer_frame.rs) 将正常行驶时间切成最多 2 ms 的子步。[Step::begin_in、resume_in](../crates/simulation/src/kart/substep/mod.rs) 按序执行接触查询和积分 | [dynamics](../crates/simulation/src/kart/dynamics.rs) 负责悬挂、阻力、速度、转向和姿态等计算。保持单精度舍入顺序、剩余时间和物理暂停期间的计时 |
-| 车辆间碰撞 | [p3563_pair_response](../crates/rules/src/scenario_ai/collision.rs) 求碰撞响应，[PhysicsPhase::apply_pair_impulse](../crates/simulation/src/kart/substep/native.rs) 写入线速度、角速度和碰撞标记 | [同场多车](../crates/race-engine/src/race/multiplayer/pairs/grid.rs) 先固定所有车辆的姿态再累计冲量。[多人远端对手](../crates/race-engine/src/race/multiplayer/pairs/mod.rs) 按接触顺序逐次处理，只改变本车 |
+| 同场及多人车辆间碰撞 | [p3563_pair_response](../crates/rules/src/scenario_ai/collision.rs) 求碰撞响应，[PhysicsPhase::apply_pair_impulse](../crates/simulation/src/kart/substep/native.rs) 写入线速度、角速度和碰撞标记 | [同场多车](../crates/race-engine/src/race/multiplayer/pairs/grid.rs) 先固定所有车辆的姿态再累计冲量。[多人远端对手](../crates/race-engine/src/race/multiplayer/pairs/mod.rs) 按接触顺序逐次处理，只改变本车 |
 | 测试与底层操作 | 驾驶测试和正式比赛均通过 [KernelParams](../crates/simulation/src/app_runtime/native_kernel.rs) 访问当前世界的车辆。独立参数探针 [driving_probe](../crates/simulation/src/kart/driving_probe.rs) 直接调用车辆算法 | 车辆算法直接接收具名参数。比赛按键、场景和赛道批处理各自保留协议编号，见 B4 |
 
 ### 竞速加速
@@ -44,7 +44,7 @@
 | 普通剧情 NPC | [剧情车队](../crates/rules/src/scenario_ai/mod.rs) 持有 PathDriver，[Actor::drive](../crates/rules/src/scenario_ai/actor.rs) 走 move_route | 加速上限为路线限速或基础速度的 1.5 倍，强制停车按 4 倍基础减速度处理。保留限速变化、路线标记和课程队友触发条件 |
 | Ex 剧情 NPC | 同一 Actor::drive 的 Ex 分支 | 调用[共享驾驶算法](../crates/rules/src/ai/mod.rs)的 surface、distance、move_path。加速上限为 2 倍，强制停车使用基础减速度。保留道具速度修正和剧情观测状态 |
 
-[剧情驾驶](../crates/rules/src/scenario_ai/mod.rs)与道具落点都要查询路面。车辆使用[环境查询](../crates/rules/src/ai/environment.rs)中的 `Environment::course_ray`，先查静态路面，移动道路更近或等距时替换，障碍物只在严格更近时替换。落地道具和地雷经 `item_placements` 调用 `Environment::item_road_ray`，有移动道路命中就优先使用，忽略障碍物。两种选法仍有生产调用，不能随旧车队一起删。
+[剧情驾驶](../crates/rules/src/scenario_ai/mod.rs)与道具通过[环境查询](../crates/rules/src/ai/environment.rs)共用 `road_ray`。优先选移动道路，落空才查静态道路。需要检测障碍物时，`course_ray` 以选出的道路为基准，只接受严格更近的障碍物。
 
 ## B1　旧驾驶入口退役
 
@@ -139,15 +139,22 @@
 
 [路线测试](../crates/rules/src/ai/mod.rs)直接覆盖 `decode_paths`。路面与[两项存储测试](../crates/rules/src/ai/storage.rs)保留，周期追赶测试归档。[新增回归](../crates/rules/src/scenario_ai/context_tests.rs)固定了移动道路低于静态道路时的道具落点和车辆路面选择。
 
-## B5.4　剧情驾驶与环境查询
+## B5.4–B5.5　剧情驾驶与环境查询
 
-[剧情车队](../crates/rules/src/scenario_ai/mod.rs)按车位和路径编号构造 `Driver`。每个阶段直接借用当前模拟内核，车辆与道具共用一个 [Environment](../crates/rules/src/ai/environment.rs)。原有 `AiQueries`、`ScenarioWorld`、`Initial` 和 `Parameters` 已移除。
+[剧情车队](../crates/rules/src/scenario_ai/mod.rs)按车位和路径编号构造 `Driver`。比赛依次推进行驶、路线和接触。车手状态保存在当前模拟世界，车辆与道具共用 [Environment](../crates/rules/src/ai/environment.rs)。
 
-| 行为 | 现在由谁负责 |
-| --- | --- |
-| 路面选择 | `driving_ray` 将车辆坐标转为赛道射线，`course_ray` 按距离选路。`item_road_ray` 只用于落地道具和地雷。二者共用移动道路检测，保留各自的优先级、查询顺序和坐标舍入 |
-| Ex 路径推进 | [Actor::drive](../crates/rules/src/scenario_ai/actor.rs)从车手配置传入基础速度、加速度，保留道具减速及强制停车时的速度恢复。[Driver::distance 和 move_path](../crates/rules/src/ai/mod.rs)处理坡度、位移和朝向。[转向](../crates/rules/src/ai/path.rs)仍采用 0.7 的弯速系数下限 |
-| 碰撞 | `resolve` 处理路面和障碍物。剧情车辆间的推移仍由 `Actor::offset` 计算。Ex 先记录路径状态，再叠加推移，观测里的路径位置和车辆位置可能不同 |
-| 观测 | [ScenarioState](../crates/rules/src/scenario_ai/view.rs)保留原有字段值。旧车队的接触标记和加速标记等恒定值只在输出时写入。剧情加速、接触时间仍看车手的 `boostAt`、`contactAt` |
+### 路面与接触
 
-[回归测试](../crates/rules/src/scenario_ai/context_tests.rs)覆盖静态路面更近时的车辆和道具选择，以及 Ex 加速中受推前后的观测。环境测试覆盖静态、移动道路和障碍物等距时的选择。路径测试覆盖连续转向采样。已删除的分支及原代码位置见[退役记录](ai-fleet-retirement.zh-CN.md)。
+- 普通与 Ex 初始落地、普通行驶贴地、Ex 路面法线、香蕉皮和地雷只选道路。Ex 地面状态和复位候选额外比较障碍物。移动道路内部等距时允许替换，障碍物与道路等距时保留道路。
+- [刚体响应](../crates/rules/src/scenario_ai/collision.rs)共用接触点、惯量和冲量计算。普通剧情在盒体重叠时求解，即使正在分离，角响应倍率为 0.02。Ex 要求相向，角响应倍率为 0.05，只在与玩家检测重叠时放大 Ex 的水平半尺寸至 1.1 倍。接触臂仍按原尺寸计算。多人保留旋转项绝对值和角响应长度上限。
+- [剧情接触](../crates/rules/src/scenario_ai/contact.rs)管理对手、推移方向、强度和时间。碰撞回调先更新玩家冲量，再以写回的速度计算推移强度。重复接触同一对手不重置推移，玩家仍可再次收到冲量。开始时间在后续有效更新登记，超过期限才解除。
+- [普通车](../crates/rules/src/scenario_ai/actor.rs)不互推。接触持续 500 ms，内部车速继续更新，正常行驶距离与输出速度向量减半。减速停车时仅速度向量减半。推移在贴地前按抛物线逐步施加，250 ms 达到峰值，不再乘步长。
+- Ex 车互碰时要求双方速度长度都严格在 0 与 100 之间。换对手可重新开始推移。最长持续 1000 ms，迎面墙体或障碍碰撞可提前清除。方向对齐度调节路线距离，影响在 500 ms 最大，到 1000 ms 归零。直接推移在路径更新后按时间步长计算，独立于道具减速。
+
+### Ex 路径与观测
+
+[转向](../crates/rules/src/ai/path.rs)的 1–4 类弯道锁存起点和左右方向。偏移从零增长至 1000 ms 的 0.6，再于 3000 ms 回零。持续转向中弯道降速量乘 1.2，速度系数下限维持 0.7。3000 至 3700 ms 允许进入状态 2，保留状态 15。结束时只清除状态 2。该状态本身不触发玩家漂移、集气或额外加速。
+
+[路径推进](../crates/rules/src/ai/mod.rs)将横向偏移用于朝向，保留现有坡度计算。[观测](../crates/rules/src/scenario_ai/view.rs)中的 `turnOffset` 取代旧常量 `turnCounter`，`turning` 和 Ex 接触信息读取实时状态。路径位置在直接推移前采样，外层车手位置包含推移。接触时 `contactAt` 为 0 表示尚未开始计时。
+
+[比赛回归](../crates/rules/src/scenario_ai/context_tests.rs)检查冷却内重复冲量、行驶和停车距离、Ex 同类接触、计时、朝向和落地。[几何测试](../crates/rules/src/scenario_ai/collision.rs)区分三种求解策略。[道路](../crates/rules/src/ai/environment.rs)和[路径](../crates/rules/src/ai/path.rs)测试覆盖等距、遮挡、连续分类和时间边界。这里记录项目行为与回归范围，未进行原客户端逐帧对照。

@@ -9,14 +9,14 @@ pub struct PairBody {
     pub mass: f64,
     pub half: [f64; 3],
 }
-pub fn overlap(a: &PairBody, b: &PairBody) -> bool {
+fn overlap_with_bounds(a: &PairBody, b: &PairBody, b_half: [f64; 3]) -> bool {
     shared::boxes_overlap(
         a.position.add(axis(&a.matrix, 2)),
         &[axis(&a.matrix, 0), axis(&a.matrix, 1), axis(&a.matrix, 2)],
         a.half,
         b.position.add(axis(&b.matrix, 2)),
         &[axis(&b.matrix, 0), axis(&b.matrix, 1), axis(&b.matrix, 2)],
-        b.half,
+        b_half,
     )
 }
 fn transform(m: &[f64; 9], v: V) -> V {
@@ -26,23 +26,9 @@ fn transform(m: &[f64; 9], v: V) -> V {
         V::read(&m[6..]).dot(v),
     )
 }
-fn inertia(b: &PairBody, v: V, policy: Policy) -> V {
+fn inertia(b: &PairBody, v: V) -> V {
     let inv = f(12. / f(b.mass));
-    let transpose = [
-        b.matrix[0],
-        b.matrix[3],
-        b.matrix[6],
-        b.matrix[1],
-        b.matrix[4],
-        b.matrix[7],
-        b.matrix[2],
-        b.matrix[5],
-        b.matrix[8],
-    ];
-    let right = match policy {
-        Policy::Scenario => &transpose,
-        Policy::P3563 => &b.matrix,
-    };
+    // Both transforms use the same orientation, including for rotated contacts.
     let diagonal = [inv, 0., 0., 0., inv, 0., 0., 0., inv];
     let mut scaled = [0.; 9];
     for r in 0..3 {
@@ -53,15 +39,16 @@ fn inertia(b: &PairBody, v: V, policy: Policy) -> V {
     let mut matrix = [0.; 9];
     for r in 0..3 {
         for c in 0..3 {
-            matrix[r * 3 + c] = V::read(&scaled[r * 3..]).dot(axis(right, c));
+            matrix[r * 3 + c] = V::read(&scaled[r * 3..]).dot(axis(&b.matrix, c));
         }
     }
     transform(&matrix, v)
 }
 #[derive(Clone, Copy)]
 enum Policy {
-    Scenario,
-    P3563,
+    Route,
+    Ex,
+    Multiplayer,
 }
 
 /// P3563 tests the current OBB once. Contact arms use the
@@ -72,32 +59,22 @@ pub fn p3563_pair_response(
     a_half: [f64; 2],
     b_half: [f64; 2],
 ) -> Option<(V, V, f64)> {
-    if !overlap(a, b) {
-        return None;
-    }
-    solve(a, b, a_half, b_half, None, Policy::P3563)
+    solve(a, b, a_half, b_half, Policy::Multiplayer)
 }
 
-// The P872 scenario owner also responds to separating contacts.
-pub fn pair_response(a: &PairBody, b: &PairBody) -> (V, V, f64) {
-    pair_response_with_radii(a, b, [a.half[0], a.half[1]], [b.half[0], b.half[1]])
+pub(super) fn story_response(player: &PairBody, npc: &PairBody, ex: bool) -> Option<(V, V, f64)> {
+    let radii = |body: &PairBody| [body.half[0], body.half[1]];
+    solve(
+        player,
+        npc,
+        radii(player),
+        radii(npc),
+        if ex { Policy::Ex } else { Policy::Route },
+    )
 }
-pub fn pair_response_with_radii(
-    a: &PairBody,
-    b: &PairBody,
-    a_half: [f64; 2],
-    b_half: [f64; 2],
-) -> (V, V, f64) {
-    pair_response_with_normal(a, b, a_half, b_half, None)
-}
-pub fn pair_response_with_normal(
-    a: &PairBody,
-    b: &PairBody,
-    a_half: [f64; 2],
-    b_half: [f64; 2],
-    normal: Option<V>,
-) -> (V, V, f64) {
-    solve(a, b, a_half, b_half, normal, Policy::Scenario).unwrap()
+
+pub fn overlap(a: &PairBody, b: &PairBody) -> bool {
+    overlap_with_bounds(a, b, b.half)
 }
 
 fn solve(
@@ -105,13 +82,20 @@ fn solve(
     b: &PairBody,
     a_half: [f64; 2],
     b_half: [f64; 2],
-    normal: Option<V>,
     policy: Policy,
 ) -> Option<(V, V, f64)> {
-    let (aa, ba, center_normal, relative) = pair_contact(a, b, a_half, b_half);
-    let normal = normal.unwrap_or(center_normal);
+    let mut bounds = b.half;
+    if matches!(policy, Policy::Ex) {
+        for half in &mut bounds[..2] {
+            *half = f(f(*half) * f(1.1));
+        }
+    }
+    if !overlap_with_bounds(a, b, bounds) {
+        return None;
+    }
+    let (aa, ba, normal, relative) = pair_contact(a, b, a_half, b_half);
     let closing = relative.dot(normal);
-    if matches!(policy, Policy::P3563) && closing <= 0. {
+    if !matches!(policy, Policy::Route) && closing <= 0. {
         return None;
     }
     let direction = if relative.dot(relative) >= 6.25 {
@@ -119,18 +103,20 @@ fn solve(
     } else {
         normal
     };
-    let rotational = f(
-        direction.dot(inertia(a, aa.cross(direction), policy).cross(aa))
-            + direction.dot(inertia(b, ba.cross(direction), policy).cross(ba)),
-    )
-    .abs();
+    let rotational = f(direction.dot(inertia(a, aa.cross(direction)).cross(aa))
+        + direction.dot(inertia(b, ba.cross(direction)).cross(ba)));
+    let rotational = match policy {
+        Policy::Multiplayer => rotational.abs(),
+        Policy::Route | Policy::Ex => rotational,
+    };
     let inverse = f(f(1. / f(a.mass)) + f(1. / f(b.mass)));
     let normal_impulse = -f(f(closing * f(1.4)) / inverse);
     let angular_impulse = -f(f(relative.dot(direction) * f(1.4)) / f(inverse + rotational));
-    let spin = inertia(a, aa.cross(direction.scale(angular_impulse)), policy);
+    let spin = inertia(a, aa.cross(direction.scale(angular_impulse)));
     let angular = match policy {
-        Policy::Scenario => spin.scale(f(0.02)),
-        Policy::P3563 => {
+        Policy::Route => spin.scale(f(0.02)),
+        Policy::Ex => spin.scale(f(0.05)),
+        Policy::Multiplayer => {
             // Limit the vector length before balance and FPS scaling.
             let angular = spin.scale(f(0.05));
             let limit = f(1.570796);
@@ -165,17 +151,6 @@ fn pair_contact(a: &PairBody, b: &PairBody, a_half: [f64; 2], b_half: [f64; 2]) 
         .add(transform(&a.matrix, a.angular).cross(aa))
         .sub(b.velocity.add(transform(&b.matrix, b.angular).cross(ba)));
     (aa, ba, normal, relative)
-}
-pub fn pair_is_closing(
-    a: &PairBody,
-    b: &PairBody,
-    a_half: [f64; 2],
-    b_half: [f64; 2],
-    normal: Option<V>,
-) -> bool {
-    let (_, _, center_normal, relative) = pair_contact(a, b, a_half, b_half);
-    let normal = normal.unwrap_or(center_normal);
-    relative.dot(normal) > 0.
 }
 
 #[cfg(test)]
@@ -230,10 +205,48 @@ mod tests {
         for velocity in [V::default(), V::new(-1., 0., 0.), V::new(0., 8., 0.)] {
             a.velocity = velocity;
             assert!(overlap(&a, &b));
+            assert!(story_response(&a, &b, false).is_some());
+            assert!(story_response(&a, &b, true).is_none());
             assert!(p3563_pair_response(&a, &b, [1.; 2], [1.; 2]).is_none());
         }
         a.velocity.x = -1.;
-        assert_eq!(pair_response(&a, &b).0.x, f(0.7));
+        assert_eq!(story_response(&a, &b, false).unwrap().0.x, f(0.7));
+    }
+
+    #[test]
+    fn ex_inflates_only_the_remote_horizontal_overlap_test() {
+        let mut a = body([0.5; 2]);
+        let mut b = body([1.; 2]);
+        a.velocity = V::new(2., 2., 0.);
+        b.position.x = f(1.58);
+        assert!(!overlap(&a, &b));
+        assert!(story_response(&a, &b, false).is_none());
+        let response = story_response(&a, &b, true).unwrap();
+        b.half[0] = f(1.1);
+        assert_eq!(
+            Some(response),
+            p3563_pair_response(&a, &b, [0.5; 2], [1.; 2])
+        );
+        b.position.z = 2.05;
+        assert!(story_response(&a, &b, true).is_none());
+    }
+
+    #[test]
+    fn story_angular_response_uses_rotated_inertia_without_multiplayer_cap() {
+        let mut a = body([1.; 2]);
+        let mut b = body([1.; 2]);
+        a.matrix = QUARTER_TURN;
+        assert_eq!(inertia(&a, V::new(1., 0., 0.)).x, -f(0.12));
+        a.velocity = V::new(1., 0., 100.);
+        b.position.x = 1.;
+        b.matrix = QUARTER_TURN;
+        let normal = story_response(&a, &b, false).unwrap().1;
+        let ex = story_response(&a, &b, true).unwrap().1;
+        let multi = p3563_pair_response(&a, &b, [1.; 2], [1.; 2]).unwrap().1;
+        assert!(ex.length() > f(1.570796));
+        assert!((ex.y / normal.y - 2.5).abs() < 1e-5);
+        assert!(multi.length() <= f(1.570796));
+        assert!(ex.y * multi.y < 0.);
     }
 
     #[test]

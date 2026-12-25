@@ -51,6 +51,7 @@ impl ScenarioObservation {
             speed: 0.,
             state: ScenarioState {
                 extended: None,
+                contact: None,
                 affect_basis: None,
             },
             boost_at: None,
@@ -178,6 +179,7 @@ mod pose_wire_tests {
 #[derive(Clone, PartialEq)]
 pub(super) struct ScenarioState {
     pub(super) extended: Option<State>,
+    pub(super) contact: Option<super::Contact>,
     pub(super) affect_basis: Option<Option<[f64; 16]>>,
 }
 
@@ -196,21 +198,28 @@ impl Serialize for ScenarioState {
             fields.serialize_entry("grounded", &state.grounded)?;
             fields.serialize_entry("cornerFactor", &state.corner_factor)?;
             fields.serialize_entry("steering", &state.steering)?;
-            // Keep the Ex observation layout. Scenario boosts and vehicle contacts
-            // belong to the actor and never set the old fleet's path flags.
             fields.serialize_entry("lateral", &0.0f64)?;
             fields.serialize_entry("lateralDecay", &state.lateral_decay)?;
-            fields.serialize_entry("contacting", &false)?;
-            fields.serialize_entry("contactDeadline", &0u32)?;
-            fields.serialize_entry("contactDirection", &V::default())?;
-            fields.serialize_entry("contactStrength", &0.0f64)?;
+            fields.serialize_entry("contacting", &self.contact.is_some())?;
+            fields.serialize_entry(
+                "contactDeadline",
+                &self
+                    .contact
+                    .filter(|c| c.started != 0)
+                    .map_or(0, |c| c.started.wrapping_add(super::Contact::EX_MS)),
+            )?;
+            fields.serialize_entry(
+                "contactDirection",
+                &self.contact.map_or_else(V::default, |c| c.direction),
+            )?;
+            fields.serialize_entry("contactStrength", &self.contact.map_or(0., |c| c.strength))?;
             fields.serialize_entry("forceStop", &state.force_stop)?;
             fields.serialize_entry("suppressTurnStatus", &false)?;
             fields.serialize_entry("turn", &state.turn)?;
-            fields.serialize_entry("turning", &false)?;
+            fields.serialize_entry("turning", &state.turning)?;
             fields.serialize_entry("left", &state.left)?;
             fields.serialize_entry("turnStartedAt", &state.turn_started_at)?;
-            fields.serialize_entry("turnCounter", &0u32)?;
+            fields.serialize_entry("turnOffset", &state.turn_offset)?;
             fields.serialize_entry("status", &state.status)?;
             fields.serialize_entry("surfaceDeadline", &state.surface_deadline)?;
             fields.serialize_entry("surfaceFactor", &state.surface_factor)?;

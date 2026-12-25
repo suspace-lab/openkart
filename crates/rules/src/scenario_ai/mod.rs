@@ -3,8 +3,10 @@
 mod actor;
 mod collision;
 mod command;
+mod contact;
 use crate::ai::{self as shared, axis, basis, f, Driver as PathDriver, Environment, Path, V};
 pub use collision::*;
+use contact::Contact;
 use openkart_simulation::app_runtime as core;
 use serde::{Deserialize, Serialize};
 #[cfg(any(test, feature = "test-fixtures"))]
@@ -130,10 +132,7 @@ pub struct Actor {
     stuck_position: V,
     previous: V,
     fall_speed: f64,
-    contact: Option<u32>,
-    contact_direction: V,
-    contact_strength: f64,
-    contact_peer: Option<usize>,
+    contact: Option<Contact>,
     fallback_stop_until: u32,
     shrink_until: u32,
     stun_until: u32,
@@ -608,10 +607,12 @@ fn checked_time(v: &Value, key: &str) -> Result<u32> {
 fn vector(v: &Value) -> Result<V> {
     serde_json::from_value(v.clone()).map_err(|_| "Invalid AI vector")
 }
+const MAX_DRIVERS: usize = 7;
+
 impl ScenarioFleet {
     pub fn new(config: Configuration) -> Result<Self> {
         if config.drivers.is_empty()
-            || config.drivers.len() > 7
+            || config.drivers.len() > MAX_DRIVERS
             || config.total_laps == 0
             || config
                 .paths
@@ -725,7 +726,7 @@ impl ScenarioFleet {
             );
             let origin = V::new(grid.x, f(grid.y + 10.), grid.z);
             let direction = V::new(0., -100., 0.);
-            let position = if let Some(hit) = w.course_ray(origin, direction)? {
+            let position = if let Some(hit) = w.road_ray(origin, direction)? {
                 origin.add(direction.scale(hit.fraction)).ai()
             } else {
                 grid.ai()
@@ -756,9 +757,6 @@ impl ScenarioFleet {
                 previous: position.course(),
                 fall_speed: 0.,
                 contact: None,
-                contact_direction: V::default(),
-                contact_strength: 0.,
-                contact_peer: None,
                 fallback_stop_until: 0,
                 shrink_until: 0,
                 stun_until: 0,
@@ -844,33 +842,26 @@ impl ScenarioFleet {
                         && self.human_at[index] != Some(now)
                     {
                         self.human_at[index] = Some(now);
-                        if actor.contact_human(now, self.config.total_laps, interaction, w)? {
+                        if actor.contact_human(self.config.total_laps, interaction, w)? {
                             self.contacts = self.contacts.wrapping_add(1)
                         }
                     }
                 }
-                if phase == 2
-                    && self.peer_at != Some(now)
-                    && actors
-                        .iter()
-                        .any(|a| now as f64 >= base as f64 - a.source.start_tick as f64)
-                {
+                if phase == 2 && self.peer_at != Some(now) {
                     self.peer_at = Some(now);
-                    for i in 0..actors.len() {
-                        for j in i + 1..actors.len() {
+                    // Query eligibility once per car before pairing. Player interaction
+                    // can be off while the other cars are still racing each other.
+                    let mut eligible = [false; MAX_DRIVERS];
+                    for (i, actor) in actors.iter().enumerate() {
+                        eligible[i] = actor.can_contact_ex(now, base, self.config.total_laps, w)?;
+                    }
+                    for j in 1..actors.len() {
+                        if eligible[j] {
                             let (left, right) = actors.split_at_mut(j);
-                            if now as f64 >= base as f64 - left[i].source.start_tick as f64
-                                && now as f64 >= base as f64 - right[0].source.start_tick as f64
-                            {
-                                peer(
-                                    &mut left[i],
-                                    i,
-                                    &mut right[0],
-                                    j,
-                                    now,
-                                    self.config.total_laps,
-                                    w,
-                                )?;
+                            for (i, a) in left.iter_mut().enumerate() {
+                                if eligible[i] {
+                                    contact::ex_pair(a, &mut right[0]);
+                                }
                             }
                         }
                     }
@@ -1031,11 +1022,12 @@ impl ScenarioFleet {
                 speed: s.speed,
                 state: ScenarioState {
                     extended: a.ex_observed.clone(),
+                    contact: a.contact,
                     affect_basis: a.affect_seen.then_some(a.affect_basis),
                 },
                 boost_at: a.boost,
                 previous_position: a.previous,
-                contact_at: a.contact,
+                contact_at: a.contact.map(|c| c.started),
                 force_stop: s.force_stop,
                 item_right: [item_basis[0][0], item_basis[1][0], item_basis[2][0]],
                 item_up: [item_basis[0][2], item_basis[1][2], item_basis[2][2]],
@@ -1210,41 +1202,6 @@ fn route_tag(
         .get(index)
         .cloned()
         .ok_or("Scenario route surface binding missing")
-}
-fn peer(
-    a: &mut Actor,
-    ai: usize,
-    b: &mut Actor,
-    bi: usize,
-    now: u32,
-    laps: u32,
-    w: &mut Environment<'_, impl core::Kernel>,
-) -> Result<bool> {
-    if a.effect.is_some()
-        || b.effect.is_some()
-        || a.shared.route_with(w)?[1] > laps as f64
-        || b.shared.route_with(w)?[1] > laps as f64
-        || !overlap(&a.pair_body(), &b.pair_body())
-    {
-        return Ok(false);
-    }
-    let impulse = |actor: &mut Actor, other_position: V, other_velocity: V, id: usize| {
-        if actor.contact_peer == Some(id)
-            && actor
-                .contact
-                .is_some_and(|at| now as f64 - at as f64 <= 500.)
-        {
-            return;
-        }
-        actor.contact_peer = Some(id);
-        actor.contact = Some(now);
-        actor.contact_direction = actor.shared.state.position.sub(other_position).unit();
-        actor.contact_strength =
-            f(f(actor.shared.state.velocity.sub(other_velocity).length() / 2.) + 15.);
-    };
-    impulse(a, b.shared.state.position, b.shared.state.velocity, bi);
-    impulse(b, a.shared.state.position, a.shared.state.velocity, ai);
-    Ok(true)
 }
 #[cfg(test)]
 mod context_tests;

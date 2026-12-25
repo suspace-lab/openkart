@@ -362,6 +362,162 @@ fn item_route_samples_use_native_coordinates() {
 }
 
 #[test]
+fn player_impulses_repeat_but_do_not_refresh_the_route_push() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        // A player one metre to the left, driving into an equal-mass stationary NPC.
+        let body = [
+            -1., 0., 0., 10., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 1., 0.,
+        ];
+        core::buffer(1, 0, 0, 0, body.len(), Some(&body)).unwrap();
+        core::buffer(1, 0, 0, 256, 3, Some(&[100., 0.7, 1.4])).unwrap();
+        let config = fleet.config.clone();
+        for (tick, expected_speed) in [(100, 3.), (125, 0.9)] {
+            core::with_ecs_world(|world| {
+                with_scenario_kernel(world, |params, kernel| {
+                    fleet.hook_with(
+                        &mut params.actors,
+                        &mut world_with(&config, kernel),
+                        2,
+                        tick,
+                        100,
+                        2,
+                        None,
+                        true,
+                    )
+                })
+            })
+            .unwrap();
+            let speed = core::buffer(1, 0, 0, 3, 1, None).unwrap()[0];
+            assert!((speed - expected_speed).abs() < 1e-5, "{speed}");
+            let mut actors = fleet.actors.phase().unwrap();
+            let a = &mut actors[0];
+            a.tick_contact(tick);
+            let c = a.contact.unwrap();
+            assert_eq!(c.started, 100);
+            assert_eq!(c.strength, 21.5);
+        }
+    });
+}
+
+#[test]
+fn route_contact_halves_motion_but_not_cruising_speed_or_stop_distance() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
+        {
+            let mut actors = fleet.actors.phase().unwrap();
+            let a = &mut actors[0];
+            a.source.speed = 40.;
+            a.shared.state.speed = 40.;
+            a.begin_contact(0, V::new(-1., 0., 0.), V::new(20., 0., 0.));
+            assert_eq!(a.contact.unwrap().started, 0);
+        }
+        run_hook(&mut fleet, 0, 125, 100, 2).unwrap();
+        {
+            let mut actors = fleet.actors.phase().unwrap();
+            let a = &mut actors[0];
+            let c = a.contact.unwrap();
+            assert_eq!(c.started, 125);
+            assert_eq!(a.shared.state.speed, 40.);
+            assert_eq!(a.shared.state.velocity.length(), 20.);
+            assert_eq!(a.shared.state.position.y, -0.5);
+            assert_eq!(c.route_push(375).x, f(0.2));
+            a.shared.state.force_stop = true;
+        }
+        run_hook(&mut fleet, 1, 125, 100, 2).unwrap();
+        run_hook(&mut fleet, 0, 150, 100, 2).unwrap();
+        {
+            let mut actors = fleet.actors.phase().unwrap();
+            let a = &mut actors[0];
+            assert_eq!(a.shared.state.speed, f(39.8));
+            assert_eq!(a.shared.state.velocity.length(), f(19.9));
+            assert!(
+                (a.shared.state.position.y + 1.495).abs() < 1e-5,
+                "{:?}",
+                a.shared.state.position.values()
+            );
+            assert!((a.shared.state.position.x - 0.038).abs() < 1e-5);
+            a.tick_contact(625);
+            assert!(a.contact.unwrap().route_push(625).zero());
+            a.tick_contact(626);
+            assert!(a.contact.is_none());
+        }
+    });
+}
+
+#[test]
+fn fleet_only_pairs_moving_ex_cars_and_does_not_restart_same_contact() {
+    let mut app = World::new();
+    let mut fleet = license_trap_fixture(&mut app, "event:trap1");
+    core::in_world(&mut app, || {
+        for (tick, ex, other_speed, expected) in [
+            (100, false, 10., false),
+            (101, true, 0., false),
+            (102, true, 100., false),
+            (103, true, 10., true),
+            (104, true, 11., true),
+        ] {
+            {
+                let mut actors = fleet.actors.phase().unwrap();
+                for (i, a) in actors.iter_mut().take(2).enumerate() {
+                    a.source.ex = ex;
+                    a.shared.state.position = V::new(i as f64, 0., 0.);
+                    a.shared.state.velocity =
+                        V::new(0., if i == 0 { 10. } else { other_speed }, 0.);
+                }
+            }
+            run_hook(&mut fleet, 2, tick, 100, 2).unwrap();
+            let mut actors = fleet.actors.phase().unwrap();
+            assert!(actors[2].contact.is_none());
+            for a in actors.iter_mut().take(2) {
+                assert_eq!(a.contact.is_some(), expected);
+                if expected {
+                    a.tick_contact(tick);
+                    let c = a.contact.unwrap();
+                    assert_eq!(c.strength, 15.);
+                    assert_eq!(c.started, 103);
+                }
+            }
+        }
+        let mut actors = fleet.actors.phase().unwrap();
+        let a = &mut actors[0];
+        a.begin_contact(0, V::new(1., 0., 0.), V::default());
+        assert_eq!(a.contact.unwrap().started, 0);
+        assert_eq!(a.contact.unwrap().strength, 25.);
+    });
+}
+
+#[test]
+fn ex_contact_separates_route_multiplier_from_frame_push() {
+    let mut app = World::new();
+    let fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        let mut actors = fleet.actors.phase().unwrap();
+        let a = &mut actors[0];
+        a.source.ex = true;
+        let forward = V::new(1., 0., 0.);
+        a.shared.state.velocity = forward.scale(20.);
+        a.begin_contact(0, forward, V::default());
+        assert_eq!(a.ex_contact_factor(100), 1.);
+        a.tick_contact(100);
+        for (elapsed, factor) in [(0, 1.), (250, 0.75), (500, 0.5), (750, 0.75), (1000, 1.)] {
+            a.tick_contact(100 + elapsed);
+            assert_eq!(a.ex_contact_factor(100 + elapsed), factor);
+            let c = a.contact.unwrap();
+            assert!((c.ex_push(forward, 0.025).x + 0.075).abs() < 1e-6);
+            assert!((c.ex_push(forward.scale(-1.), 0.025).x + 0.00075).abs() < 1e-6);
+        }
+        a.shared.state.velocity = forward.scale(-20.);
+        assert_eq!(a.ex_contact_factor(600), 1.5);
+        a.tick_contact(1101);
+        assert!(a.contact.is_none());
+    });
+}
+
+#[test]
 fn ex_path_observation_precedes_scenario_contact_offset() {
     let mut app = World::new();
     let mut seed = setup(&mut app);
@@ -385,35 +541,50 @@ fn ex_path_observation_precedes_scenario_contact_offset() {
             let mut actors = fleet.actors.phase().unwrap();
             let actor = &mut actors[0];
             actor.start_boost(100, 3000);
-            actor.contact = Some(100);
-            actor.contact_direction = V::new(1., 0., 0.);
-            actor.contact_strength = 150.;
+            actor.begin_contact(0, V::new(-1., 0., 0.), V::new(260., 0., 0.));
+            actor.tick_contact(100);
         }
         run_hook(&mut fleet, 0, 350, 100, 2).unwrap();
         let row = &json!(fleet.observe().unwrap())[0];
         assert_eq!(row["speed"], 0.75);
         assert_eq!(row["boostAt"], 100);
         assert_eq!(row["contactAt"], 100);
-        assert_eq!(row["position"], json!(V::new(0.25, -0.1875, 0.)));
+        assert_eq!(row["position"], json!(V::new(3.75, -0.1875, 0.)));
         let state = &row["state"];
         assert_eq!(state["position"], json!(V::new(0., -0.1875, 0.)));
         assert_eq!(state["pathIndex"], 15);
         assert_eq!(state["cornerFactor"], f(0.7));
-        assert_eq!(state["contacting"], false);
-        assert_eq!(state["contactDirection"], json!(V::default()));
-        assert_eq!(state["contactDeadline"], 0);
-        assert_eq!(state["contactStrength"], 0.);
+        assert_eq!(state["contacting"], true);
+        assert_eq!(state["contactDirection"], json!(V::new(1., 0., 0.)));
+        assert_eq!(state["contactDeadline"], 1100);
+        assert_eq!(state["contactStrength"], 150.);
         assert_eq!(state["boosting"], false);
         assert_eq!(state["suppressTurnStatus"], false);
         assert_eq!(state["lateral"], 0.);
         assert_eq!(state["easedFactor"], 1.);
-        assert_eq!(state["turnCounter"], 0);
+        assert_eq!(state["turnOffset"], 0.);
         assert_eq!(state["turning"], false);
+        // A latched turn changes the facing direction without steering the route sample itself.
+        {
+            let mut actors = fleet.actors.phase().unwrap();
+            let a = &mut actors[0];
+            a.contact = None;
+            a.shared.state.position = V::new(0., -0.1875, 0.);
+            a.shared.state.turning = true;
+            a.shared.state.turn_started_at = 100;
+            a.shared.state.left = true;
+        }
+        run_hook(&mut fleet, 0, 1100, 100, 2).unwrap();
+        let actors = fleet.actors.phase().unwrap();
+        let turned = &actors[0].shared.state;
+        assert_eq!(turned.turn_offset, f(0.6));
+        assert_eq!(turned.position.x, 0.);
+        assert!(axis(&turned.matrix, 1).x.abs() > 0.1);
     });
 }
 
 #[test]
-fn ground_items_prefer_a_moving_road_even_below_the_driving_surface() {
+fn items_and_drivers_prefer_the_lower_moving_road() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
@@ -433,13 +604,25 @@ fn ground_items_prefer_a_moving_road_even_below_the_driving_surface() {
             .unwrap();
         // Ground placements are returned in AI coordinates (Z up).
         assert!((point[2].as_f64().unwrap() + 1.).abs() < 1e-5, "{point}");
+        fleet.reset().unwrap();
+        fleet.initialize().unwrap();
+        run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
+        {
+            let mut actors = fleet.actors.phase().unwrap();
+            assert!((actors[0].shared.state.position.z + 1.).abs() < 1e-5);
+            actors[0].shared.state.position.z = 0.;
+        }
+        run_hook(&mut fleet, 0, 125, 100, 2).unwrap();
+        let actors = fleet.actors.phase().unwrap();
+        // The fall limiter takes one step toward the lower moving surface.
+        assert!((actors[0].shared.state.position.z + 0.025).abs() < 1e-5);
     });
     core::with_kernel(&mut app, |kernel| {
         let mut world = world_with(&fleet.config, kernel);
         let hit = world
             .course_ray(V::new(0., 1., 0.), V::new(0., -4., 0.))?
             .unwrap();
-        assert_eq!(hit.fraction, 0.25);
+        assert_eq!(hit.fraction, 0.5);
         Ok(())
     })
     .unwrap();

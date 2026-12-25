@@ -122,18 +122,6 @@ impl Actor {
         };
         accel
     }
-    fn offset(&self, dt: f64, now: u32) -> V {
-        let Some(at) = self.contact else {
-            return V::default();
-        };
-        let elapsed = now as f64 - at as f64;
-        if elapsed > 500. {
-            return V::default();
-        }
-        let shape = f(f(-f(elapsed * elapsed) / 62500.) + f(elapsed / 125.));
-        self.contact_direction
-            .scale(f(f(f(self.contact_strength / 150.) * shape) * dt))
-    }
     pub(super) fn update_affect(
         &mut self,
         now: u32,
@@ -239,9 +227,6 @@ impl Actor {
         now: u32,
         pull: Option<V>,
     ) -> Result<()> {
-        if self.contact.is_some_and(|at| now as f64 - at as f64 > 500.) {
-            self.contact = None
-        }
         let boosted = self.boosted(now);
         let acceleration = self.update_speed_effects(dt, now);
         let limit = self.route_limit.unwrap_or(self.source.speed);
@@ -296,9 +281,12 @@ impl Actor {
             }
             let before = self.shared.state.speed;
             self.shared.state.acceleration_eased_factor = self.item_factor;
-            let distance = self
-                .shared
-                .distance(dt, self.source.speed, self.source.accel);
+            let distance = self.shared.distance(
+                dt,
+                self.source.speed,
+                self.source.accel,
+                self.ex_contact_factor(now),
+            );
             if let Some(observed) = &mut self.ex_observed {
                 observed.slope_accumulator = self.shared.state.slope_accumulator;
             }
@@ -307,7 +295,7 @@ impl Actor {
             }
             if self.shared.state.speed > 0. && dt > 0. {
                 self.shared.state.previous_position = self.previous.ai();
-                self.shared.move_path(
+                let hit_wall = self.shared.move_path(
                     &config.paths[self.shared.path],
                     w,
                     if self.shared.state.force_stop {
@@ -319,9 +307,18 @@ impl Actor {
                     now,
                 )?;
                 self.ex_observed = Some(self.shared.state.clone());
-                self.shared.state.position = self.shared.state.position.add(self.offset(dt, now));
+                if hit_wall {
+                    self.contact = None;
+                }
+                self.tick_contact(now);
+                if let Some(contact) = self.contact {
+                    let forward = axis(&self.shared.state.matrix, 1).scale(-1.);
+                    self.shared.state.position =
+                        self.shared.state.position.add(contact.ex_push(forward, dt));
+                }
             }
         } else {
+            self.tick_contact(now);
             // GoScenarioAiKart consumes the pending clamp only on overspeed.
             // A booster stays active and can accelerate again on the next tick.
             self.shared.state.speed = if self.shared.state.force_stop {
@@ -336,7 +333,11 @@ impl Actor {
                 self.shared.state.speed = f(self.shared.state.speed + speed_delta).max(0.);
             }
             if self.shared.state.speed > 0. && dt > 0. {
-                self.move_route(w, index, f(self.shared.state.speed * dt), dt, now)?;
+                let mut distance = f(self.shared.state.speed * dt);
+                if self.contact.is_some() && !self.shared.state.force_stop {
+                    distance = f(distance * 0.5);
+                }
+                self.move_route(w, index, distance, dt, now)?;
             }
             if !config.school_team()
                 && route_tag(config, &self.shared, w)? == format!("boostAI{index}")
@@ -371,10 +372,10 @@ impl Actor {
             .state
             .position
             .add(delta)
-            .add(self.offset(dt, now));
+            .add(self.contact.map_or_else(V::default, |c| c.route_push(now)));
         let origin = proposed.add(V::new(0., 0., 4.)).course();
         let ground_direction = V::new(0., -100., 0.);
-        let hit = w.course_ray(origin, ground_direction)?;
+        let hit = w.road_ray(origin, ground_direction)?;
         if let Some(hit) = &hit {
             proposed = origin.add(ground_direction.scale(hit.fraction)).ai();
         }
@@ -463,59 +464,5 @@ impl Actor {
         self.contact = None;
         self.shared.state.velocity = V::default();
         Ok(())
-    }
-    pub(super) fn contact_human(
-        &mut self,
-        now: u32,
-        laps: u32,
-        interaction: bool,
-        w: &mut Environment<'_, impl core::Kernel>,
-    ) -> Result<bool> {
-        if self.effect.is_some() || !interaction || self.shared.route_with(w)?[1] > laps as f64 {
-            return Ok(false);
-        }
-        let body = w.kernel.physics(|phase| Ok(phase.body()))?;
-        let local = PairBody {
-            position: V::read(&body.position).ai(),
-            matrix: basis(
-                V::read(&body.right).ai(),
-                V::read(&body.forward).ai().scale(-1.),
-                V::read(&body.up).ai(),
-            ),
-            velocity: V::read(&body.velocity).ai(),
-            angular: V::read(&body.angular).ai(),
-            mass: body.mass,
-            half: [body.half_width, body.half_length, 1.],
-        };
-        let remote = self.pair_body();
-        if !overlap(&local, &remote) {
-            return Ok(false);
-        }
-        let (linear, angular, strength) = pair_response(&local, &remote);
-        w.kernel.physics(|phase| {
-            phase.apply_pair_impulse(
-                linear.course().values(),
-                angular.course().values(),
-                strength,
-            );
-            Ok(())
-        })?;
-        if self.contact.is_none() {
-            self.contact = Some(now);
-            self.contact_direction = self.shared.state.position.sub(local.position).unit();
-            self.contact_strength =
-                f(f(self.shared.state.velocity.sub(local.velocity).length() / 2.) + 20.);
-        }
-        Ok(true)
-    }
-    pub(super) fn pair_body(&self) -> PairBody {
-        PairBody {
-            position: self.shared.state.position,
-            matrix: self.shared.state.matrix,
-            velocity: self.shared.state.velocity,
-            angular: V::default(),
-            mass: self.source.mass,
-            half: [self.source.half_width, self.source.half_length, 1.],
-        }
     }
 }

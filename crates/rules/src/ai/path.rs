@@ -115,6 +115,38 @@ pub(super) fn advance(
     }
 }
 impl State {
+    fn update_turn(&mut self, turn: u32, now: u32) {
+        self.turn = turn;
+        if !self.turning && (1..=4).contains(&turn) {
+            self.turning = true;
+            self.turn_started_at = now;
+            self.left = matches!(turn, 1 | 3);
+        }
+        if !self.turning {
+            return;
+        }
+        let elapsed = now.wrapping_sub(self.turn_started_at);
+        let amplitude = if self.left { f(0.6) } else { -f(0.6) };
+        let seconds = f(elapsed as f64 / 1000.);
+        self.turn_offset = match elapsed {
+            0..1000 => f(seconds * amplitude),
+            1000..3000 => f(f(f(seconds - 3.) * -0.5) * amplitude),
+            3000..3700 => {
+                if self.status != 15 {
+                    self.status = 2;
+                }
+                0.
+            }
+            _ => {
+                if self.status == 2 {
+                    self.status = 0;
+                }
+                self.turning = false;
+                0.
+            }
+        };
+    }
+
     pub(super) fn steer(&mut self, path: &Path, index: usize, forward: V, dt: f64, now: u32) {
         if !self.grounded {
             self.corner_factor = 1.;
@@ -158,12 +190,7 @@ impl State {
                 turn = 7;
             }
         }
-        // The timestamp tracks the latest qualifying sample, not elapsed turn time.
-        if (1..=4).contains(&turn) {
-            self.turn_started_at = now;
-            self.left = turn == 1 || turn == 3;
-        }
-        self.turn = turn;
+        self.update_turn(turn, now);
         let ahead = advance(path, self, index, forward, 20.);
         let delta = ahead.position.sub(self.position);
         let horizontal = V::new(delta.x, delta.y, 0.).unit();
@@ -178,7 +205,8 @@ impl State {
         };
         let mut factor = f(self.corner_factor);
         if alignment < f(0.985) {
-            factor = f(factor - f(f(f(1. - alignment) * dt) * 6.));
+            let loss = f(f(f(1. - alignment) * dt) * 6.);
+            factor = f(factor - if self.turning { f(loss * f(1.2)) } else { loss });
         } else if factor < 1. {
             factor = f(f(dt * f(0.3)) + factor);
         }
@@ -212,6 +240,7 @@ pub(super) fn orient(
 pub struct Collision {
     pub displacement: V,
     pub hard: bool,
+    pub cancel_contact: bool,
     pub speed: f64,
     pub lateral_decay: f64,
 }
@@ -219,6 +248,7 @@ pub fn resolve(s: &State, velocity: V, forward: V, roads: &[V], obstacles: &[(V,
     let mut out = Collision {
         displacement: V::default(),
         hard: false,
+        cancel_contact: false,
         speed: s.speed,
         lateral_decay: s.lateral_decay,
     };
@@ -230,6 +260,7 @@ pub fn resolve(s: &State, velocity: V, forward: V, roads: &[V], obstacles: &[(V,
         if !(normal.dot(velocity) < 0. && normal.z < f(0.65)) {
             continue;
         }
+        out.cancel_contact = true;
         let mut direction = *normal;
         if out.displacement.y > direction.y || out.displacement.zero() {
             direction.y = 0.;
@@ -254,6 +285,7 @@ pub fn resolve(s: &State, velocity: V, forward: V, roads: &[V], obstacles: &[(V,
             velocity.sub(motion.scale(f(1.618)))
         };
         if normal.dot(relative) < 0. && normal.z < f(0.65) {
+            out.cancel_contact = true;
             normal.z = 0.;
             out.displacement = normal.scale(f(0.1));
             if normal.dot(forward) < -0.7 || s.force_stop {
@@ -336,7 +368,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn repeated_turn_samples_refresh_the_timestamp_without_changing_status() {
+    fn only_an_incoming_wall_or_obstacle_ends_a_vehicle_push() {
+        let state = Driver::new(1, 0, V::default(), [0.; 9], 1., 1.).state;
+        let forward = V::new(0., -1., 0.);
+        let wall = V::new(0., 1., 0.);
+        assert!(resolve(&state, forward, forward, &[wall], &[]).cancel_contact);
+        assert!(resolve(&state, forward, forward, &[], &[(wall, V::default())]).cancel_contact);
+        assert!(!resolve(&state, forward, forward, &[UP, forward], &[]).cancel_contact);
+    }
+
+    #[test]
+    fn repeated_turn_samples_hold_direction_and_time_until_release() {
         let forward = V::new(0., -1., 0.);
         let path = Path {
             points: (0..40)
@@ -353,12 +395,47 @@ mod tests {
         };
         let mut state = Driver::new(1, 0, V::default(), [0.; 9], 1., 1.).state;
         state.direction = forward;
-        for now in [100, 3400] {
-            state.steer(&path, 15, forward, 0.1, now);
+        // Keep the same path positions but remove the turn classification.
+        let mut straight = path.clone();
+        for point in &mut straight.points {
+            point.direction = forward;
+        }
+        let angled = V::new(0.2, -0.96_f64.sqrt(), 0.);
+        let mut regular = state.clone();
+        regular.steer(&straight, 15, angled, 0.1, 100);
+        let mut corner = state.clone();
+        corner.steer(&path, 15, angled, 0.1, 100);
+        assert!(regular.corner_factor < 1.);
+        assert!(((1. - regular.corner_factor) * 1.2 - (1. - corner.corner_factor)).abs() < 1e-6);
+        for (elapsed, offset, status) in [
+            (0, 0., 0),
+            (500, 0.3, 0),
+            (1000, 0.6, 0),
+            (2000, 0.3, 0),
+            (2999, 0.0003, 0),
+            (3000, 0., 2),
+            (3699, 0., 2),
+            (3700, 0., 0),
+        ] {
+            state.steer(&path, 15, forward, 0.1, 100 + elapsed);
             assert_eq!(state.turn, 1);
             assert!(state.left);
-            assert_eq!(state.turn_started_at, now);
-            assert_eq!(state.status, 0);
+            assert_eq!(state.turn_started_at, 100);
+            assert_eq!(state.turning, elapsed < 3700);
+            assert!((state.turn_offset - offset).abs() < 1e-6);
+            assert_eq!(state.status, status);
         }
+        state.update_turn(6, 3900);
+        assert!(!state.turning);
+        state.update_turn(2, 4000);
+        state.update_turn(1, 5000);
+        assert!(!state.left);
+        assert_eq!(state.turn_offset, -f(0.6));
+        state.status = 15;
+        state.update_turn(0, 7000);
+        assert_eq!(state.status, 15);
+        state.update_turn(0, 7700);
+        assert_eq!(state.status, 15);
+        assert!(!state.turning);
     }
 }
