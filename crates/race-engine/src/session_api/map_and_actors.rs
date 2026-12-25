@@ -11,7 +11,7 @@ impl BevyRenderer {
         view: u32,
         id: u32,
         time: u32,
-        winning_riders: Vec<u32>,
+        rider_results: Vec<(u32, openkart_race_hud::finish::FinishOutcome)>,
     ) -> Result<(), RuntimeError> {
         let mut world = self.main_world()?;
         let model = world_scene::get_model_mut(&mut world, view)
@@ -22,10 +22,10 @@ impl BevyRenderer {
             .as_mut()
             .ok_or_else(|| RuntimeError::message("missing story actors"))?;
         if participants.story.map(|s| s.0) != Some(id) {
-            participants.pending_winners.clear();
+            participants.pending_results.clear();
         }
         participants.story = Some((id, time));
-        participants.pending_winners.extend(winning_riders);
+        participants.pending_results.extend(rider_results);
         Ok(())
     }
     pub fn map_story_placements(

@@ -5,6 +5,7 @@ use crate::{
     host::{bootstrap::vec3, ghost::GhostSampler, RaceEngine},
     NativeSession, RacePack, Region,
 };
+use openkart_race_hud::finish::FinishOutcome;
 mod audit;
 pub(crate) mod devil;
 pub(crate) mod errata;
@@ -132,7 +133,7 @@ pub struct Mission {
     rivals: Vec<GhostSampler>,
     pub(crate) actors: Vec<Value>,
     pub(crate) distances: Vec<f64>,
-    pub(crate) winning_riders: Vec<u32>,
+    pub(crate) rider_results: Vec<(u32, FinishOutcome)>,
     pub speed: Option<crate::SpeedGrade>,
     last_tick: Option<(u32, u32)>,
     pub report: Report,
@@ -186,7 +187,7 @@ impl Mission {
     pub(crate) fn restart(&mut self) -> Result<(), String> {
         self.last_tick = None;
         self.distances.fill(0.);
-        self.winning_riders.clear();
+        self.rider_results.clear();
         self.bound = false;
         self.was_behind = false;
         if let Some(z) = &mut self.zone {
@@ -249,7 +250,7 @@ impl Mission {
         // Check the previous deadline before a gate can grant additional time.
         if self.report.expired(time) {
             if self.fleet.is_some() && !self.actors.is_empty() {
-                self.winning_riders.push(1);
+                self.rider_results.push((1, FinishOutcome::BeatTarget));
             }
             self.report.resolve(time, obs.finished, false, None);
             return Ok(!obs.finished);
@@ -312,13 +313,19 @@ impl Mission {
                         *distance = d;
                     }
                 }
-                for (i, o) in opponents.iter().enumerate() {
-                    if o["route"]["lap"]
-                        .as_f64()
-                        .is_some_and(|lap| lap > self.laps as f64)
-                    {
-                        self.winning_riders.push(i as u32 + 1);
-                        end = Some((false, "opponentFinished"));
+                // The stage checks the local crossing after the entire fleet.
+                // A simultaneous finish supersedes the provisional NPC win,
+                // never an earlier verdict or an expired mission deadline.
+                if !obs.finished {
+                    for (i, o) in opponents.iter().enumerate() {
+                        if o["route"]["lap"]
+                            .as_f64()
+                            .is_some_and(|lap| lap > self.laps as f64)
+                        {
+                            self.rider_results
+                                .push((i as u32 + 1, FinishOutcome::BeatTarget));
+                            end = Some((false, "opponentFinished"));
+                        }
                     }
                 }
                 if let Some(items) = &mut self.items {
@@ -447,6 +454,11 @@ impl Mission {
         }
         let missing_gate = self.checkpoint.as_ref().is_some_and(|cp| !cp.all_passed());
         self.report.resolve(time, obs.finished, missing_gate, end);
+        if self.fleet.is_some() && self.report.passed == Some(true) {
+            self.rider_results.extend(
+                (1..=self.actors.len() as u32).map(|slot| (slot, FinishOutcome::MissedTarget)),
+            );
+        }
         Ok(self.report.passed.is_some() && !obs.finished)
     }
 }
@@ -828,7 +840,7 @@ impl RacePack {
             knockout,
             rivals,
             distances: vec![0.; actors.len()],
-            winning_riders: Vec::new(),
+            rider_results: Vec::new(),
             actors,
             last_tick: None,
             speed,

@@ -975,7 +975,7 @@ impl WorldScene {
                     self.view,
                     id,
                     now,
-                    std::mem::take(&mut mission.winning_riders),
+                    std::mem::take(&mut mission.rider_results),
                 )
                 .map_err(msg)?;
             if self.video.stress_mirror && mission.items.is_none() {
