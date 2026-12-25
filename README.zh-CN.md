@@ -71,10 +71,14 @@ openkart run --headless --ticks 300
 
 ## 文档
 
-| 指南 | English | 简体中文 |
-| --- | --- | --- |
-| 入门指南 | [tutorial/getting-started.md](tutorial/getting-started.md) | [tutorial/getting-started.zh-CN.md](tutorial/getting-started.zh-CN.md) |
-| 配置与按键 | [tutorial/configuration.md](tutorial/configuration.md) | [tutorial/configuration.zh-CN.md](tutorial/configuration.zh-CN.md) |
+| 要做什么 | 从这里开始 |
+| --- | --- |
+| 跑第一场比赛 | [入门指南](tutorial/getting-started.zh-CN.md) |
+| 调画面、按键或默认设置 | [配置与按键](tutorial/configuration.zh-CN.md) |
+| 保存车手和改装 | [玩家配置](tutorial/player-profiles.zh-CN.md) |
+| 查某条命令的参数 | [自动生成的命令参考](docs/cli-commands.md)，或运行 `openkart run --help` |
+| 理解比赛结果和存档规则 | [CLI 行为说明](docs/cli-reference.md) |
+| 让 Agent 操作 | [安装 Skill](docs/cli-reference.md#agent-skill)，用 `openkart skills get --topic index` 查主题 |
 
 开发者与技术参考：
 
@@ -83,8 +87,6 @@ openkart run --headless --ticks 300
 - [架构说明](docs/architecture.md)：工作区 crate 分层与原生 wgpu 渲染管线。
 - [本机比赛事件、控制与输入接口](docs/session.zh-CN.md)和[共享纹理预览](docs/preview.zh-CN.md)供启动器和仪表盘订阅。
 - [RL 环境](docs/rl-env.md)：`openkart-rl` API、观测列、批处理语义与本地性能复测。
-- [CLI 参考](docs/cli-reference.md)：子命令、参数、退出码与无头 JSON 输出。
-- [玩家配置](tutorial/player-profiles.zh-CN.md) 统一管理角色、车辆、装备和改装，完赛后按 **C** 复制启动命令。
 - [比赛装备](docs/race-equipment.md)：装备配置、外观、性能改装与资源包扫描。
 - [P872 原厂参数输入](docs/p872-stock.md)：可选的本地原厂参数 JSON 格式。
 - [赛道扫描](docs/track-sweep.md)：资源包赛道覆盖范围与复跑方式。

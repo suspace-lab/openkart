@@ -131,7 +131,12 @@ Use the [clap derive API](https://docs.rs/clap/latest/clap/_derive/) in
    inline command example or an exact `openkart schema --command PATH` lookup.
    Explain when to use it and when to stop. Keep flag inventories out of
    `SKILL.md`. The installer generates `references/index.md` from the binary.
-5. Run `cargo test --locked -p openkart-cli`. The suite checks clap assertions,
+5. Regenerate [the CLI command reference](cli-commands.md) with
+   `cargo run --locked -p openkart-cli --example cli-docs`. Commit the result
+   with the parser changes. The generator uses clap-markdown as a development
+   dependency. CI passes `-- --check` to compare without writing. Put examples,
+   runtime decisions and side effects in the [CLI guide](cli-reference.md).
+6. Run `cargo test --locked -p openkart-cli`. The suite checks clap assertions,
    command and argument help, per-command workflow coverage, example parsing
    and installed pages. Inspect the affected command's `--help` and
    `openkart skills get --topic index`. Exercise the changed workflow with

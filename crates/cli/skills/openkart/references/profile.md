@@ -1,15 +1,20 @@
 ## 保存设置或档案
 
-临时沿用档案时读 [比赛](race.md)，不要打补丁。
-把 --profile 和玩家要覆盖的字段传给预检。档案中已有的车和角色无需再搜索或重复传入。
-要改文件时，先确定文件类型和写入授权。
-YAML 配置用 config，openkart.profile/1 格式的 JSON 玩家档案用 profile。
-不能只看文件名。声明和内容不符先确认。只看差异也先读目标，再预览，不能提交。
+| 玩家要求 | 目标 | 做法 |
+| --- | --- | --- |
+| 这局用某个档案 | 不写文件 | [比赛](race.md) 加 --profile，只传需要覆盖的选项 |
+| 保存车、角色、装备 | openkart.profile/1 的 JSON 档案 | api profile patch |
+| 保存画面、按键或默认选项 | YAML 配置 | api config patch |
+| 默认用另一个档案 | YAML 中的引用 | api config set-profile |
+
+先核对文件实际内容和目标路径。预览不需要写权限。只看差异不能提交。
 
 用 `openkart config show` 查看配置，`openkart config path` 定位配置，`openkart profile show`
 查看已存档案。创建、导出、覆盖或切换前确认目标。`openkart config set` 仅支持
-api.config.patch 列出的键。修改已有 YAML 的 client 或 region 需要先审阅改动。
+api.config.patch 列出的键。不要把 client 或 region 塞进设置补丁。
 `openkart config init --client DATA` 只用于新建配置。
+
+### 修改已有文件
 
 1. 用绝对路径读取 `openkart api profile read --profile FILE` 或
    `openkart api config read --config FILE`，记下 revision。按
@@ -23,14 +28,14 @@ api.config.patch 列出的键。修改已有 YAML 的 client 或 region 需要�
    档案预览用 `openkart api profile patch --profile FILE --input PATCH --dry-run`。
    核对差异和版本。只有明确授权写入才把 --dry-run 换为 --if-revision 和本次预览的原 revision。档案例子为
    `openkart api profile patch --profile FILE --input PATCH --if-revision REV`。
-3. 核对 changed、committed 和实际文件。stale_revision 冲突、丢失输出或报错但 committed 为 true 时，
+3. changed 表示有差异，committed 表示已写入。回读目标确认。stale_revision 冲突、丢失输出或报错但 committed 为 true 时，
    先回读，不能直接换新版号重试。若仍需写入，重新预览并确认没有覆盖他人改动。
    离线校验后用 `openkart run --dry-run --one-shot --client DATA --profile FILE` 检查资源兼容性。
 
 ### 创建和切换
 
 - 新建 JSON 档案用 `openkart api profile create --profile FILE --input DOCUMENT --dry-run`。
-  DOCUMENT 是带 format 的完整档案，可以只指定部分字段。建配置用 `openkart api config create --config YAML --input SETTINGS --dry-run`，输入是含 client 或 content 的 JSON 设置对象。
+  DOCUMENT 是带 format 的完整档案，可以只指定部分字段。建配置用 `openkart api config create --config YAML --input SETTINGS --dry-run`，输入是 YAML 或 JSON 设置对象，必须有 region 和一个资源路径（client 或 content）。
   目标用绝对路径。授权创建且预览无误才去掉 --dry-run，不加 --if-revision。目标已存在就停。
 - 切换默认档案用 `openkart api config set-profile --config YAML --profile FILE --dry-run`。
   清除引用把 --profile FILE 换成 --clear，不会删除档案。提交沿用上方已有文件的版本检查，只把 --dry-run 换成 --if-revision REV。回读配置确认。

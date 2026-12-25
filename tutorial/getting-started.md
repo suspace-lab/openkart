@@ -69,26 +69,35 @@ path.
 
 ## 3. Discover your local pack
 
-Point OpenKart at your local `Data` directory with `openkart config init`. This
-writes the persistent config file `~/.openkart/config.yaml` (creating parent
-directories if needed) and stores an absolute path to your pack:
+### Check the pack before saving anything
+
+Replace the quoted path with the folder that directly contains `aaa.pk`.
+These checks work before you have a configuration file.
 
 ```sh
-openkart config init --client /path/to/Data
+openkart list tracks --client "/path/to/Data" --region auto --json
+openkart run --dry-run --one-shot --client "/path/to/Data"
 ```
 
-You can also set defaults for the track, kart, and character in the same
-command:
+The first command lists tracks. The second loads a race and reports
+`dryRun: true`. Check the track, kart and character in `race`. No window
+opens and no personal record is saved. To play just this once, remove
+`--dry-run` from the second command.
+
+### Reuse this folder
+
+The remaining examples use a saved path so you can omit `--client`.
+If you already have a configuration, inspect it with `openkart config show`.
+For a first setup, run the following commands.
 
 ```sh
-openkart config init --client /path/to/Data \
-  --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
+openkart config init --client "/path/to/Data"
+openkart config show
 ```
 
-`config init` protects existing files.
-Use `--config <PATH>` or the `OPENKART_CONFIG` environment variable to use a
-different config file; see the
-[configuration guide](configuration.md) for every setting.
+Verify that `client` points to the absolute pack path. Creation protects
+existing files. See [configuration and controls](configuration.md) to use
+a separate file.
 
 Next, inspect what your pack actually contains. Nothing is hardcoded: OpenKart
 scans the local pack live each time you run these commands:
@@ -103,7 +112,7 @@ Useful listing options:
 
 ```sh
 # List directly from a pack without reading the config file
-openkart list tracks --client /path/to/Data
+openkart list tracks --client /path/to/Data --region auto
 
 # Filter by asset ID or localized display name (case-insensitive)
 openkart list karts --search YOUR_QUERY
@@ -120,14 +129,15 @@ name for an asset, the row shows the ID only and the JSON `name` field is
 
 ## 4. Launch a race
 
-Start a desktop race with the selectors you discovered:
+Replace the three uppercase placeholders with full IDs from your lists.
+Quote any name that contains spaces.
 
 ```sh
 openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 ```
 
 `openkart --track ... --kart ...` without the `run` subcommand is shorthand for
-`openkart run ...`. If you omit a selector, OpenKart uses the value saved in
+`openkart run ...`. Without an active profile, omitted selectors use the value saved in
 `~/.openkart/config.yaml`; if that is also unset, it uses the first usable asset
 of that kind in your pack.
 
@@ -262,7 +272,6 @@ asset contains the expected files (`track.1s` or localized track resources under
 
 - [Configuration and controls](configuration.md): full YAML reference, key names,
   speed grades, modes, ghosts, and copy-paste templates.
-- [CLI reference](../docs/cli-reference.md): every subcommand, flag, exit code,
-  and JSON field.
+- [Command reference](../docs/cli-commands.md) for flags and [race results](../docs/cli-reference.md#headless-json-output-schema) for JSON fields.
 - [Architecture](../docs/architecture.md): how the crates and native renderer
   fit together.

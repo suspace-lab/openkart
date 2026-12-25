@@ -94,10 +94,14 @@ controls. See [speed defaults, records and advanced comparisons](docs/driving-er
 
 ## Documentation
 
-| Guide | English | 简体中文 |
-| --- | --- | --- |
-| Getting started | [tutorial/getting-started.md](tutorial/getting-started.md) | [tutorial/getting-started.zh-CN.md](tutorial/getting-started.zh-CN.md) |
-| Configuration and controls | [tutorial/configuration.md](tutorial/configuration.md) | [tutorial/configuration.zh-CN.md](tutorial/configuration.zh-CN.md) |
+| Goal | Start here |
+| --- | --- |
+| Drive your first race | [Getting started](tutorial/getting-started.md) |
+| Set up graphics, controls or defaults | [Configuration and controls](tutorial/configuration.md) |
+| Keep a driver and tuning setup | [Player profiles](tutorial/player-profiles.md) |
+| Look up a flag | [Generated command reference](docs/cli-commands.md) or `openkart run --help` |
+| Understand results and persistence | [CLI workflows and behavior](docs/cli-reference.md) |
+| Connect an agent | [Install the skill](docs/cli-reference.md#agent-skill) and find a workflow with `openkart skills get --topic index` |
 
 Developer and technical reference:
 
@@ -108,9 +112,6 @@ Developer and technical reference:
 - [Local race events, control and input](docs/session.md) and [GPU preview](docs/preview.md) for launchers and dashboards.
 - [RL environment](docs/rl-env.md): the `openkart-rl` API, observation layout,
   batch semantics, and local performance procedure.
-- [CLI reference](docs/cli-reference.md): subcommands, flags, exit codes, and
-  headless JSON output.
-- [Player profiles](tutorial/player-profiles.md) combine drivers, karts, equipment and tuning. Press **C** after a race to copy a launch command.
 - [Story missions](docs/story.md) covers chapter selection, driving objectives and item controls.
 - [Race equipment](docs/race-equipment.md): loadouts, cosmetics, physical
   tuning, and pack-backed equipment scans.

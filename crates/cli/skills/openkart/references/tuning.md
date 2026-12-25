@@ -21,20 +21,11 @@ CLI 自动匹配唯一车辆行号，按包内数据计算配件和等级。核�
   看配件用 `openkart tune show --client DATA --region cn --kart KART --kart-item-id 1603 --section parts`。
   查各级点数用 skills。满级只加 --level max，不自动分配技能点或解锁研究。
 
-### 组合示例
+### 装备对象和快捷参数
 
-`openkart run --dry-run --one-shot --client DATA --region cn --track village_R01 --kart cottonXUN_20year --kart-item-id 1603 --character bazzi --color 1 --skid-mark 3 --exhaust 24 --wrap partsCoating12:17 --flying-pet 130 --parts top --level max`
-
-复杂改装才用 --race-equipment。先查 `openkart schema --protocol openkart.race-equipment/1`。
-只传装备对象，不加 schema。配件、成长和每项技能用具名字段。输入可用文件或管道，
-单个 - 表示管道，名为 - 的文件写作 ./-。以下是 POSIX 示例，先设置 DATA 为实际路径。
-启动时要重新传入相同对象。
-
-```sh
-printf '%s\n' '{"kartItemId":1603,"colorId":1,"skidMarkId":3,"flyingPetId":130}' |
-  openkart run --dry-run --one-shot --client "$DATA" --region cn --track village_R01 \
-    --kart cottonXUN_20year --character bazzi --race-equipment -
-```
+普通改装优先用快捷参数。只有需要传完整装备时才查 `openkart schema --protocol openkart.race-equipment/1`。
+把装备对象交给 --race-equipment FILE。只传对象本身，省略 schema 和外层 profile。
+配件、成长和技能用具名字段。用 - 从管道读取时，启动也要传入同一份内容。
 
 行号、飞宠、Xun 配件和成长不要同时在 JSON 和
 快捷参数里设置。外观参数覆盖 JSON，Xun 配件整组替换。--parts top 在四个已解锁槽位

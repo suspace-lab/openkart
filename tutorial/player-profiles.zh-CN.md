@@ -2,18 +2,24 @@
 
 [English](player-profiles.md) | **简体中文**
 
-一份 JSON 就能保存车辆、角色、喷漆、装备和改装。先[配置本地客户端](configuration.zh-CN.md)，再用查询结果替换下面的大写占位符。
+## 新建档案，先试一局
+
+档案保存车、角色、外观和改装。先[设置资源目录](getting-started.zh-CN.md#3-发现本地资源包)。
+查出车和角色的完整 ID，把它们分别填到 KART 和 DRIVER。
 
 ```sh
 openkart list karts
 openkart list characters
-openkart list equipment --category color
-openkart list equipment --category skidMark
 openkart profile init player.json --kart KART --character DRIVER
-openkart profile edit --profile player.json --color PAINT --skid-mark MARK
+openkart profile show player.json
 openkart run --dry-run --profile player.json
-openkart run --profile player.json
 ```
+
+`profile init` 会创建文件，已有档案时跳过这一步。对比 `profile show` 的内容和
+预检返回的 `race.profile`。确认匹配后，运行 `openkart run --profile player.json`。
+这次选择不会切换默认档案。下一步可以[换装](#车辆外观)或[改车](#改装同一个文件)。
+
+## 设为默认档案
 
 在已有配置中切档，先运行 `openkart profile use --profile player.json --dry-run` 预览，去掉 `--dry-run` 后生效。命令会验证档案并写入绝对路径。`openkart profile use --clear` 只解除默认引用。其他键和注释保持原样。无法安全编辑时请手动修改下面的顶层键。YAML 中的相对路径以配置文件所在目录为准。首次创建配置也可以用 `openkart config init --client DATA --profile player.json`。
 
@@ -114,7 +120,7 @@ openkart api config read --config "$CFG"
 openkart api config set-profile --config "$CFG" --profile "$PROFILE" --dry-run
 ```
 
-创建不覆盖已有文件。配置输入可用 YAML 或 JSON，须提供非空 `client` 和 `region`，其余部分按需填写。
+创建不覆盖已有文件。配置输入可用 YAML 或 JSON，须提供 `region` 和一个非空路径（`client` 或 `content`）。
 只保存明确给出的设置。读取返回原始字节的 `revision`，不追踪配置内的引用。
 切档时验证档案，仅修改顶层 `profile` 为绝对路径。把预览中的 `revision` 赋给 `REV`，
 将 `--dry-run` 换成 `--if-revision "$REV"` 即可提交。解除引用时把 `--profile "$PROFILE"`

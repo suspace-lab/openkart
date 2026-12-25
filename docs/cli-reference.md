@@ -1,58 +1,31 @@
-# CLI Reference
+# OpenKart CLI workflows and behavior
 
-The `openkart` executable is a native Rust command-line tool. It manages the
-persistent YAML config, discovers assets in a user-supplied local `Data`
-directory, resolves selectors to asset IDs, and starts either a native desktop
-race or a deterministic headless run.
+Use the [generated command reference](cli-commands.md) for syntax and flags.
+For the installed version, run `openkart --version` and
+`openkart schema --command run`. Replace `run` with any dotted path from
+`openkart skills get --topic index`.
+
+## Find the right entry point
+
+| Goal | Start here | What to check |
+| --- | --- | --- |
+| Drive for the first time | [Getting started](../tutorial/getting-started.md) | The pack opens and the chosen course is available |
+| Check or launch one race | [Run](#openkart-run) | Match the resolved race and execution options to the request |
+| Find a name or ID | [Player lists](#openkart-list) | Keep the full ID, including any prefix |
+| Export a catalog or inspect tuning | [Catalog and garage](#local-catalog-and-garage) | Keep the region and revision fixed across pages |
+| Save a setup | [Configuration](../tutorial/configuration.md) or [player profiles](../tutorial/player-profiles.md) | Choose the file that owns the change |
+| Automate file edits | [Commit protocol](#commit-protocol) | Distinguish a proposed change from a committed write |
+| Reproduce a race or use a token | [Plans and sharing](#exact-races-and-sharing) | Validate the selection against the local pack |
+| Inspect or watch a replay | [Offline KSV](#offline-ksv) and [viewers](viewers.md) | Check the duration and rider count |
+| Interpret results | [Exit codes](#player-command-exit-codes) and [race summary](#headless-json-output-schema) | A successful process can stop at the tick limit |
+| Set up an agent | [Agent skill](#agent-skill) | Check which installed copy the agent loads |
 
 ## Synopsis
 
-```text
-openkart [--config <PATH>] session [--events-v1 <PIPE> [--events-scope lifecycle|drive] [--events-extra <TOPIC>]... [--events-hz <TOPIC=N>]... [--control-v1 <ENDPOINT> [--input-v1 <ENDPOINT>]]] [--preview-v1 <ENDPOINT>] [OPTIONS]
-openkart [--config <PATH>] run [OPTIONS]
-openkart [--config <PATH>] [OPTIONS]                  # shorthand for `run`
-openkart [--config <PATH>] list <tracks|karts|characters|equipment> [OPTIONS]
-openkart [--config <PATH>] profile <init|show> [OPTIONS]
-openkart [--config <PATH>] profile edit (--profile <FILE> | --default-profile) [OPTIONS]
-openkart [--config <PATH>] profile use (--profile <FILE> | --clear) [--dry-run]
-openkart [--config <PATH>] tune show [OPTIONS]
-openkart [--config <PATH>] config init (--client <PATH> | --content <PATH>) [OPTIONS]
-openkart [--config <PATH>] config show
-openkart [--config <PATH>] config path
-openkart skills get [--stub | --topic <TOPIC>]
-openkart skills install [--harness <NAME>] [--project]
-openkart skills install <SKILLS_DIR>
-openkart schema [--command <DOTTED_PATH> | --protocol <NAME/MAJOR>] [--json]
-openkart api catalog pack --client <DIR> --region <REGION>
-openkart api catalog list --client <DIR> --region <REGION> --kind <KIND> [--category <KEY>] [--search <QUERY>] [--limit <N>] [--offset <N>]
-openkart api catalog export --client <DIR> --region <REGION> --kind <KIND>... [--category <KEY>] [--search <QUERY>] [--limit <N>] [--cursor <TOKEN>]
-openkart api catalog tuning --client <DIR> --region <REGION> --kart-id <ID> --kart-item-id <ROW> --section <SECTION>
-openkart api tune compile --client <DIR> --region <REGION> --input <FILE|->
-openkart api config read --config <FILE>
-openkart api config create --config <FILE> --input <FILE|-> [--dry-run]
-openkart api config set-profile --config <FILE> (--profile <FILE> | --clear) [--if-revision <REV>] [--dry-run]
-openkart api profile read --profile <FILE> [--json]
-openkart api profile create --profile <FILE> --input <FILE|-> [--dry-run]
-openkart api profile patch --profile <FILE> --input <FILE|-> [--if-revision <REV>] [--dry-run]
-openkart config set --config <ABS> [--set PATH=JSON]... [--unset PATH]... [--dry-run] [--if-revision REV] [--json]
-openkart api config patch --config <ABS> --input <FILE|-> [--dry-run] [--if-revision REV]
-openkart run --dry-run [OPTIONS]
-openkart run --plan <FILE|-> (--client DIR | --content DIR)
-openkart share make [OPTIONS]
-openkart share decode TOKEN
-openkart api race plan (--client DIR | --content DIR) --region REGION --input <FILE|->
-openkart api race simulate (--client DIR | --content DIR) --input <FILE|-> --ticks N
-openkart api race capture (--client DIR | --content DIR) --input <FILE|-> --screenshot ABS
-openkart api share encode --input <FILE|->
-openkart api share decode --input <FILE|->
-openkart api render preview (--client DIR | --content DIR) --region REGION --kind kart|character|track --id ID [--kart-item-id ROW] --size WxH --output ABS.png
-openkart replay play FILE (--client DIR | --content DIR) [--region REGION] [--at-ms N] [--rate R] [--view chase|overview] [--vsync on|off]
-openkart session --replay FILE (--client DIR | --content DIR) [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]
-openkart api replay inspect --file FILE
-openkart api replay sample --file FILE --at-ms N [--rider INDEX]
-openkart --help
-openkart --version
-```
+Use `openkart run` for interactive selection or an isolated one-off race.
+Use `openkart api` for explicit JSON requests. The [machine protocol](#offline-machine-protocol)
+defines file inputs, error codes and response shapes. For a launcher that
+needs live controls or event streams, use [session](cli-commands.md#openkart-session).
 
 A race session needs an [event pipe](session.md), a [GPU preview endpoint](preview.md)
 or both. Each output uses its own transport. See [viewers](viewers.md) for
@@ -75,28 +48,22 @@ For player commands, `--config <PATH>` is a global option and may appear before 
 subcommand. `openkart` with no arguments prints help and exits with the clap
 usage code.
 
-Use `profile use` to switch the default without rebuilding the YAML. The
-config must already exist. The command validates the specified profile,
-stores an absolute path and preserves unrelated bytes. Use `--clear` to
-remove the reference. Preview with `--dry-run`. Edit the top-level
-`profile` key manually for unsupported layouts such as anchors, flow
-mappings or multi-document YAML.
-
 ## Static content v1
 
 On Unix, select a [loose package or an OKRM/OKPK release](content-v1/README.md)
 with `--content DIR` or the YAML key `content`. The player uses the same
 configuration, profiles and record policy for both resource providers. Combining `--client` with `--content` is an argument error.
 
-```text
+Check an unpacked collection before launching. Replace DIR with its path.
+
+```sh
 openkart content validate DIR
-openkart list tracks|karts|characters --content DIR [--region REGION] [--search QUERY] [--json]
-openkart run --dry-run --content DIR [SELECTION]
-openkart run --content DIR [SELECTION] [--local-player] [--width W --height H] [--windowed|--fullscreen] [--vsync on|off] [--screenshot FILE]
-openkart run --content DIR --headless [--ticks N] [SELECTION]
-openkart run --content DIR --track ID --kart ID --character ID --connect IP:PORT --invite FILE --pin HEX
-SELECTION = [--track ID] [--kart ID] [--character ID] [--laps 1..99]
+openkart list tracks --content DIR --region auto --json
+openkart run --dry-run --one-shot --content DIR --headless --ticks 300
 ```
+
+For a packed collection, start with the list command. To execute the simulated
+race, remove only `--dry-run` and inspect [the result](#headless-json-output-schema).
 
 `content validate` checks the complete loose tree and emits a JSON report or
 a [machine error](content-v1/interfaces.md#diagnostics). Use
@@ -244,9 +211,9 @@ and reference pages, preserving any unrelated files.
 
 ## Local catalog and garage
 
-Machine catalog and tuning commands require an explicit Data directory and
-one of `cn`, `kr`, `tw`, `en`, `zz`. They never load YAML, personal records or
-saved searches. Success writes a single JSON value and newline to stdout.
+Machine catalog commands take one source, `--client` for Data or `--content`
+for a static collection, and one explicit locale from `cn`, `kr`, `tw`, `en`, `zz`. Equipment tables and tuning require Data. Catalog queries skip YAML,
+personal records and saved searches. Success writes a single JSON value and newline to stdout.
 Read the [stream and error rules](#offline-machine-protocol) below.
 
 - `pack` opens the pack once. The resulting `openkart.catalog-pack/1` has
@@ -450,12 +417,21 @@ the selected rider's duration. The response distinguishes recorded status,
 derived pose and unavailable input or telemetry. No personal text is returned.
 Limits are 8 MiB on disk, 4 MiB decoded, eight riders and 65,536 total samples.
 
-## Player command migration
+## Choosing what persists
 
-Use `run --dry-run --profile FILE` for preflight and `share decode TOKEN`
-for a portable spec. Use `profile edit --profile FILE` with explicit
-`--set PATH=JSON` and `--unset PATH`. Use `--reset-performance` alone for a reset.
-Both init commands protect existing files. Use `profile use` to switch profiles, or specify a new config path for a fresh configuration.
+| Lifetime | Store | Effect |
+| --- | --- | --- |
+| One run | Explicit options with `--one-shot` | Uses built-in defaults and the supplied pack. Reads an explicit profile only when requested. |
+| Default on this computer | [YAML configuration](#openkart-config) | Holds pack paths, video, audio, controls and the active profile reference |
+| Reusable driver | [Profile JSON](../tutorial/player-profiles.md) | Holds kart, character and equipment. Switching the default changes the YAML reference. |
+| Portable race | [Share token](#exact-races-and-sharing) | Carries the selection. Each player supplies local assets. |
+
+Use `profile use` to switch the default without rebuilding the YAML. The
+config must already exist. The command validates the specified profile,
+stores an absolute path and preserves unrelated bytes. Use `--clear` to
+remove the reference. Preview with `--dry-run`. Edit the top-level
+`profile` key manually for unsupported layouts such as anchors, flow
+mappings or multi-document YAML.
 
 ## Global options and config lookup
 
@@ -504,61 +480,33 @@ openkart --speed standard --mode infinite-boost --controls wasd
 openkart run --headless --ticks 300 --track YOUR_TRACK
 ```
 
-| Option | Value | Default / fallback | Meaning |
-| --- | --- | --- | --- |
-| `--region <REGION>` | Pack resource locale | Config `region`, then `auto` | Selects localized HUD assets, countdown, and display names. Classic speed grades use `kr-retro` for Korean locale and `cn-retro` otherwise. Modern grades use `cn`. |
-| `--client <PATH>` | Local `Data` directory | Config `client` | Directory containing `aaa.pk` and its archives. Reads in place, read-only. |
-| `--one-shot` | flag | off | Requires `--client` or `--content`. Skips YAML, the default profile, saved choices, ghosts and PBs. Explicit `--profile` and live `--record` are allowed. Screenshots are excluded. |
-| `--track <ID_OR_NAME>` | Asset ID (case-insensitive), localized display name or keyword | Config `defaults.track`, else first local track | Track selector. |
-| `--kart <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.kart`, else first local kart | Kart selector. |
-| `--character <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.character`, else first local character | Character selector. |
-| `--speed <GRADE>` | `auto`, `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (case-insensitive) | Config `defaults.speed`, else `standard` for modern packs or `l1` for classic packs | Speed grade. Modern packs expose `standard`, `s0`–`s5`, `infinite`, `s8` (`cn` channel); classic packs expose `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (region-aware: `kr-retro` for Korean packs, `cn-retro` otherwise; P872 selectors `beginner`, `l3`, `l2`, `l1` can use a local stock table). |
-| `--mode <MODE>` | `time-attack`, `infinite-boost` (case-insensitive; `speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented) | Config `defaults.mode`, else `time-attack` | Race mode. |
-| `--dry-run` | flag | off | Preview a race without starting it. Explicit `run` only. Excludes story, direct rooms, screenshots and strict plans. |
-| `--local-player` | flag | off | Add a second local keyboard driver in a desktop time trial with a free grid slot. Use the [numeric keypad controls](../README.md). Each half of the screen follows its driver. Local karts collide. Solo records and best ghosts are read-only. |
-| `--connect HOST:PORT` | numeric IP and port | off | Drive or spectate in the native window. Requires an exact `--track`, a writable invitation and a server fingerprint. |
-| `--invite FILE` | private invitation | none | Use the seat in this file. Successful connections update the file for reconnects. |
-| `--pin HEX` | certificate fingerprint | none | Verify this value with the host over a trusted channel. |
-| `--rules FILE` | room rules | default room | Supply the same rules as the host, including optional teams, contact and items. |
-| `--ghost <VALUE>` | `off`, `best`, or a KSV path | Config `defaults.ghost`, else `off` | Selects playback. `off` still permits eligible local PB reads and writes. `best` requires local access. An explicit KSV challenge reads only the supplied replay and never saves a PB. |
-| `--record FILE` | New KSV | off | Preview and launch reject an existing target. Save the first completed live episode independently of PB eligibility. See [recording](viewers.md#recording). |
-| `--records` | `local` or `off` | Offline desktop runs and observer sessions use `local`. Control, headless and screenshot use `off`. Direct rooms always disable local records. | `off` skips all local PB access and rejects `--ghost best`. Scripts and captures can explicitly opt into read-only `local` access. |
-| `--records-dir <DIR>` | Directory | `OPENKART_GHOST_DIR`, then the user ghost directory | Explicit storage root. Does not enable records by itself. |
-| `--controls <PROFILE>` | Named profile from `controls.profiles` | Config `controls.active`, else `default` | Select a control profile for this run. |
-| `--rider-color <ID>` | Non-negative integer color ID | profile `riderColor` | Override the rider's palette color for this run. Unlike `colorId`, this does not recolor the kart. |
-| `--laps <N>` | Integer `>= 1` | Read from the track asset (fallback `3`) | One-off lap-count override. Never stored in YAML. |
-| `--width <N>` | Integer `1`–`4096` | Config `video.width`, else `1280` | Desktop window width in logical pixels. |
-| `--height <N>` | Integer `1`–`4096` | Config `video.height`, else `720` | Desktop window height in logical pixels. |
-| `--fullscreen` / `--windowed` | flag | Config `video.fullscreen`, else windowed | Select fullscreen or windowed desktop mode for this run; the flags conflict with each other. |
-| `--vsync <MODE>` | `on`, `off` | `on` | Set vertical sync for this desktop window only. Available with regular `run`, its shorthand, desktop `session` and `replay play`. |
-| `--legacy-stock <PATH>` | Authorized local stock JSON | none | Supplies exact stock overrides for compatible legacy packs at `beginner`, `l3`, `l2`, and `l1`. See the [input format](p872-stock.md). |
-| `--profile <PATH>` | [Player profile](../tutorial/player-profiles.md) JSON | YAML `profile` | Select a file for this run. With a profile active, kart and character must resolve after merging. |
-| `--no-profile` | flag | off | Skip the configured profile. |
-| `--no-loadout-defaults` | flag | off | Skip both YAML loadout layers. |
-| `--share <TOKEN>` | URL-safe Base64 JSON | none | Replay shared settings using your own client. Replaces the profile and ignores YAML loadouts. |
-| `--race-equipment` | File or `-` for piped JSON (1 MiB) | none | Supply a bare [equipment object](race-equipment.md). Use named fields for stdin and one-shot files. Avoid repeating fields supplied by shortcuts. |
-| `--kart-item-id <ID>` | Catalog row number | Equipment `kartItemId` | Selects the vehicle row for this race. Requires a kart equipment catalog. Parts, level and flying pet shortcuts infer a missing row only when the model has one match. Choose an explicit row if multiple IDs are listed. |
-| `--parts <VALUE>` | `top` or a list such as `engine=30,wheel=30` | none | Replace the entire Xun parts set using local catalog values. |
-| `--level <VALUE>` | Integer or `max` | none | Set Xun level while preserving research and skill allocations. |
-| `--flying-pet <ID>` | Flying pet item ID | none | Look up the ID with `api catalog list --kind equipment --category flyingPet` and the same client and region. |
-| `--skid-mark <ID_OR_NAME>` | Item ID, localized name or keyword | none | Select a drift mark cosmetic. |
-| `--exhaust <ID_OR_NAME>` | Item ID, localized name or keyword | none | Select a boost exhaust cosmetic. |
-| `--tail-light <ID_OR_NAME>` | Item ID, localized name or keyword | none | Select a tail-light cosmetic. |
-| `--wrap <ID_OR_NAME>` | Item ID, localized name or keyword | none | Select a vehicle wrap cosmetic. |
-| `--bypass-param-confirm` | flag | off | Skip the final confirmation for matched parameters. Ambiguous keywords still require a choice or a saved match. |
-| `--headless` | flag | off | Run the fixed-tick simulation with scripted full throttle and no window or GPU. |
-| `--ticks <N>` | Integer `>= 1` | `300` | Maximum headless ticks, including countdown. Requires `--headless`; passing it without `--headless` is an error. |
-| `--screenshot <PATH>` | PNG output path | none | Save one race frame to a new file in an existing directory. No capture scripts, sibling images or overwrites. Only for desktop `run` and its shorthand. |
-| `--era <ERA>` | `auto`, `peak`, `origin`, `classic`, `wide-pack`, `wide`, `dual`, `modern` | Shared selection, else `auto` | Advanced override for [cross-era comparisons](driving-eras.md#advanced-comparisons). Available after `run` or `session`, or without a subcommand. |
+### Choose the race inputs
+
+See [run options](cli-commands.md#openkart-run) for the full syntax. Select one
+source, either a Data folder containing `aaa.pk` or a [static collection](#static-content-v1).
+The pack determines the available speed grades. Modern packs normally use
+`standard` and classic packs use `l1`. Laps come from the track unless overridden.
+
+With an active profile, supply any missing kart or character. A single-race
+override leaves the profile unchanged. `--no-profile` skips the configured
+profile and `--no-loadout-defaults` skips the two YAML equipment layers.
+For [equipment JSON](race-equipment.md), pass the bare object as a file or
+on stdin with `-` (1 MiB). A shortcut for parts, level or a flying pet can
+infer a unique catalog row. For multiple matches choose a listed row explicitly.
+See [legacy stock input](p872-stock.md) for vehicle overrides.
 
 See [defaults by speed](driving-eras.md#defaults-by-speed) and
 [record and share compatibility](driving-eras.md#records-and-sharing).
+
+### Local and direct multiplayer
 
 `--local-player` requires `time-attack`. Replays reserve their starting slots and remain non-colliding. Explicit `--record` exports are separate from solo bests.
 It cannot be combined with `--headless`, `--story`, `--plan`, `--share` or `--connect`.
 
 Use [direct race setup](../crates/direct/README.md) for the server and invitation commands.
 `--invite`, `--pin` and `--rules` require `--connect`. Use a matching server build.
+Use an exact track ID. Verify the server fingerprint independently and keep
+the invitation private. A successful connection updates the file for reconnects.
 For client data, the room fixes the region, speed, laps and rules. Set `rider` for a shared
 loadout or `riders` for one kart, character and equipment selection per driving
 seat in invitation order. Every participant needs the same rules file.
@@ -566,6 +514,8 @@ Omit local overrides, including `--era`, `--mode`, `--profile`, `--ghost`,
 `--record`, `--records` and `--records-dir`. Direct play also rejects
 `--local-player`, `--story`, `--plan`, `--share`, `--headless` and `--screenshot`.
 The race continues while a window is unfocused. Spectators follow the first car.
+
+### Display settings
 
 `--vsync on` keeps FIFO presentation. With `--vsync off`, OpenKart requests
 Immediate, which may tear. If unavailable, it uses Mailbox (newest frame at
@@ -585,9 +535,9 @@ final vignette mask with four-pixel scanlines and three-pixel RGB stripes;
 `crt-heavy` uses a stronger mask. A color remap, channel offset, glow, and the
 internal `pixel` presentation mode are not exposed by the native config.
 
-Behaviour notes:
+### Selection and execution
 
-- If a selector is omitted and absent from the config file, OpenKart uses the
+- Without a profile, if a selector is absent from both the command and configuration, OpenKart uses the
   first available asset of that kind in the local pack. If the pack has no
   assets of that kind, it exits with an error.
 - Selectors are matched against asset IDs case-insensitively, then against
@@ -604,6 +554,9 @@ Behaviour notes:
   deterministic simulation clock by 16 ms per driving tick. It exits with
   `finished` when the route finishes or `tick_limit` when the tick budget is
   exhausted.
+
+### Desktop controls and sound
+
 - A desktop run opens a native window (`video.width` × `video.height` from the
   config, default `1280` × `720`) and drives the simulation with a wall-clock
   accumulator in 2 ms fixed physics substeps (capped at 100 ms per frame while
@@ -630,6 +583,17 @@ Behaviour notes:
   modes. `video.antialiasing` supports `off`, `fxaa`, and `smaa`; `--ghost best`
   enables local best ghost playback. An explicit `.ksv` path starts a
   playback challenge and reports missing or corrupt files with their path.
+
+### Personal bests, ghosts and recordings
+
+An ordinary desktop race can read and update personal bests. Headless runs,
+captures and controlled sessions default to records off. To disable all PB
+access, use `--records off`. Turning off ghost playback alone leaves PB saves
+enabled. A best-ghost challenge needs local access. A KSV path reads the
+supplied replay and disables PB saving. An explicit [recording](viewers.md#recording)
+can still export a new KSV on the first completed live race. Preview and
+launch both reject an existing target.
+
 - The local best uses the readable PB when one of its JSON or KSV files is
   damaged. The desktop window title and stderr report the issue. Finishing an
   eligible race recovers the damaged active record; the damaged bytes are
@@ -645,24 +609,12 @@ Behaviour notes:
 
 ## `openkart list`
 
-```sh
-openkart list tracks     [--client <PATH> | --content <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
-openkart list karts      [--client <PATH> | --content <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
-openkart list characters [--client <PATH> | --content <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
-openkart list equipment --category <CATEGORY> [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
-```
-
-Lists assets discovered in the selected catalog. With an explicit directory
-and region, the command skips ambient YAML. An explicit `--config` is still
-read and validated. Static v1 collections have no equipment catalog.
-
-| Option | Meaning |
-| --- | --- |
-| `--client <PATH>` | Local `Data` directory. Falls back to config `client`. |
-| `--content <PATH>` | Static content directory. Falls back to config `content`. |
-| `--region <REGION>` | Locale for display names. Falls back to config `region`, then `auto`. |
-| `--search <QUERY>` | Search IDs and localized names in character order. Exact IDs rank first, then full names, compact matches, substrings and skipped characters. |
-| `--json` | Print a machine-readable JSON array instead of aligned text rows. |
+Choose [tracks](cli-commands.md#openkart-list-tracks), [karts](cli-commands.md#openkart-list-karts),
+[characters](cli-commands.md#openkart-list-characters) or [equipment](cli-commands.md#openkart-list-equipment).
+An explicit source and region together skip ambient YAML. An explicit
+`--config` is still read. Static collections have no equipment catalog.
+Use `--search` for ranked matches. Exact IDs take priority over display names,
+compact forms, substrings and skipped characters.
 
 Human output prints one asset per line. When a localized display name exists it
 is printed after the ID, aligned to the widest ID in the result; otherwise the
@@ -696,42 +648,17 @@ first, followed by shared (`@zz`) and unlocalized files.
 
 ## `openkart config`
 
-| Command | Behavior |
-| --- | --- |
-| `openkart config init --client <PATH> [--track <ID>] [--kart <ID>] [--character <ID>]` | Writes the active config file, creating parent directories. Stores the client path as an absolute path. Refuses to overwrite existing files. |
-| `openkart config show` | Prints the active config path and all resolved values (config values merged with built-in defaults) as YAML. Also works when the file does not exist yet. |
-| `openkart config path` | Prints the active config file path and nothing else. |
+1. Use `openkart config path` to locate the active file. `openkart config show`
+   includes built-in defaults even when the file does not yet exist.
+2. For a new file use [config init](cli-commands.md#openkart-config-init) with
+   either `--client` or `--content`. It creates parent directories and refuses
+   to replace an existing file.
+3. For an existing file use [config set](cli-commands.md#openkart-config-set)
+   or [configuration transactions](#configuration-transactions). Preview the
+   change, apply it to the intended revision and read the result back.
 
-`config init` options:
-
-| Option | Required | Meaning |
-| --- | --- | --- |
-| `--client <PATH>` | yes | Local `Data` directory. Must not be empty. Relative paths are stored as absolute paths. |
-| `--region <REGION>` | no | Write the top-level `region` setting. Defaults to `auto`. |
-| `--track <ID>` | no | Default track selector; when omitted, runs fall back to the first local track. |
-| `--kart <ID>` | no | Default kart selector; when omitted, runs fall back to the first local kart. |
-| `--character <ID>` | no | Default character selector; when omitted, runs fall back to the first local character. |
-| `--speed <GRADE>` | no | Default speed grade. Accepts the run grades or `auto`; when omitted, runs select `standard` for modern packs and `l1` for classic packs. |
-| `--mode <MODE>` | no | Default supported mode: `time-attack` or `infinite-boost`. |
-| `--ghost <VALUE>` | no | Default ghost policy: `off`, `best`, or a `.ksv` file path. Relative YAML paths use the config file's directory. |
-| `--profile <PATH>` | no | Default player profile path. |
-| `--controls <PROFILE>` | no | Default active control profile. |
-| `--width <N>` / `--height <N>` | no | Window dimensions, each from `1` to `4096`; defaults are `1280` × `720`. |
-| `--fullscreen` | no | Start in fullscreen mode; omitted means windowed. |
-| `--antialiasing <MODE>` | no | `off`, `fxaa`, or `smaa`; default `off`. |
-| `--config <PATH>` | no (global) | Write to a specific config path instead of the default. |
-
-All other persistent settings (`speed`, `mode`, `ghost`, `video`, `audio`,
-`controls`) are edited directly in the YAML file; see the
-[configuration guide](../tutorial/configuration.md). In the current native
-runtime, BGM and effects default to enabled, road-surface audio defaults to
-off, and both volume values default to `1.0` (`bgm_enabled: true`,
-`fx_enabled: true`, `road_sound: false`, `bgm_volume: 1.0`, `fx_volume: 1.0`);
-volumes must be finite numbers in `0.0`–`1.0` or the config is rejected,
-`video.antialiasing` supports `off`, `fxaa`, and `smaa`, `defaults.mode`
-supports `time-attack` and `infinite-boost`, and `defaults.ghost` supports
-`off`, `best`, and `.ksv` paths. Laps are not a YAML setting and can only be
-overridden per run with `--laps`.
+The [configuration guide](../tutorial/configuration.md) covers YAML keys,
+audio and video defaults, key bindings and validation. Set laps per race.
 
 ## Player command exit codes
 
@@ -778,31 +705,3 @@ Example: a 300-tick headless run on a track whose countdown is 187 ticks
 processes `113` driving ticks, so `elapsed_ms` is `1808` (`113 × 16`), while
 `ticks` remains `300`. Consumers should parse stdout as JSON and ignore unknown
 additional keys for forward compatibility.
-
-## Examples
-
-```sh
-# Configure once
-openkart config init --client /path/to/Data
-
-# Inspect the pack live
-openkart list tracks --json
-openkart list karts --search YOUR_QUERY
-
-# Run with defaults from the config file
-openkart run
-
-# Override selectors and options for one run
-openkart run \
-  --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER \
-  --speed standard --mode time-attack --ghost off --controls wasd --laps 3
-
-# Deterministic headless run for scripts
-openkart --config /path/to/config.yaml run \
-  --client /path/to/Data --track YOUR_TRACK --kart YOUR_KART \
-  --character YOUR_CHARACTER --headless --ticks 300
-
-# Capture the first native GPU frame and exit
-openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER \
-  --screenshot frame.png
-```

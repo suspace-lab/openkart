@@ -2,20 +2,27 @@
 
 **English** | [简体中文](player-profiles.zh-CN.md)
 
-A single JSON file holds your kart, driver, paint, accessories and tuning. Set up a
-[local client](configuration.md) first. Replace uppercase selectors with values
-from your pack.
+## Create a driver and try one race
+
+A profile stores a kart, driver, appearance and tuning. Start with a
+[configured pack](getting-started.md#3-discover-your-local-pack). Use the
+full IDs from the first two commands for KART and DRIVER.
 
 ```sh
 openkart list karts
 openkart list characters
-openkart list equipment --category color
-openkart list equipment --category skidMark
 openkart profile init player.json --kart KART --character DRIVER
-openkart profile edit --profile player.json --color PAINT --skid-mark MARK
+openkart profile show player.json
 openkart run --dry-run --profile player.json
-openkart run --profile player.json
 ```
+
+`profile init` creates a file. Skip it if you already have a profile.
+Compare the saved selection from `profile show` with the preview's
+`race.profile`. If they match, run `openkart run --profile player.json`.
+This leaves the default profile unchanged. Next, try [appearance](#vehicle-appearance)
+or [tuning](#tune-the-same-file).
+
+## Make this driver the default
 
 To switch the default in an existing config, run
 `openkart profile use --profile player.json --dry-run` first. Remove
@@ -174,7 +181,8 @@ openkart api config read --config "$CFG"
 openkart api config set-profile --config "$CFG" --profile "$PROFILE" --dry-run
 ```
 
-Replace `PACK` with your client path. Creation never overwrites an existing file.
+Replace `PACK` with your client path. The YAML or JSON input requires
+`region` and one nonempty path (`client` or `content`). Creation protects existing files.
 Only supplied settings are written. Read returns a revision of the original
 bytes without following references. To bind the profile, replace `--dry-run`
 with `--if-revision "$REV"` using the config preview's `revision`. To detach

@@ -2,7 +2,22 @@
 
 [English](configuration.md) | **简体中文**
 
-OpenKart 将比赛和按键设置保存在一个小巧的 YAML 文件 `~/.openkart/config.yaml` 中；只影响单次运行的参数始终留在命令行上。本文档覆盖每个配置段、所有可用的速度等级和模式、完整的按键名称参考，以及可直接复制的配置模板。
+## 这次用，还是以后都用？
+
+用 WASD 试跑一局，先预览 `openkart run --dry-run --controls wasd`。
+核对输出里的 `execution.desktop.controls`，确认后去掉 `--dry-run` 开局。
+这次选择不会改默认按键。
+
+要把 WASD 存为默认值，先确认已有 YAML 配置，再预览改动。
+
+```sh
+openkart config path
+openkart config set --set 'controls.active="wasd"' --dry-run --json
+```
+
+检查目标路径和 `changes`。保存时把 `--dry-run` 换成 `--if-revision REV`，
+REV 替换成预览中的 `revision`。再用 `openkart config show` 核对。
+想改具体按键见 [controls](#controls)，想换车或角色见[玩家档案](player-profiles.zh-CN.md)。
 
 ## 配置文件位置
 
@@ -35,7 +50,7 @@ OPENKART_CONFIG=/path/to/my-config.yaml openkart list tracks
 
 | 设置 | 命令行参数 | YAML 键 | 内置默认值 |
 | --- | --- | --- | --- |
-| 资源包 | `--client <PATH>` | `client` | 无 |
+| 资源包 | `--client` 或 `--content` | `client` 或 `content` | 无 |
 | 地区 | `--region <REGION>` | `region` | `auto` | 支持 `auto`、`cn`、`kr`、`tw`、`en`、`zz`，不区分大小写。选择 HUD、倒计时和显示名称的资源语言；显式地区缺少对应文件时，回退到共享（`@zz`）和无地区后缀的文件。经典速度档在韩区使用 `kr-retro`，其他地区使用 `cn-retro`；现代速度档使用 `cn`。 |
 | 赛道 | `--track <ID_OR_NAME>` | `defaults.track` | 本地第一条赛道 |
 | 卡丁车 | `--kart <ID_OR_NAME>` | `defaults.kart` | 本地第一辆卡丁车 |
@@ -52,7 +67,9 @@ OPENKART_CONFIG=/path/to/my-config.yaml openkart list tracks
 
 ## 完整配置结构
 
-除运行比赛时必须通过 `client` 或 `--client` 提供资源包外，所有配置段和键都是可选的。缺失的键保持内置默认值。下面是完整的带注释配置结构：
+比赛需要一个资源目录。下例使用 Data。Unix 静态包把顶层 `client` 换成 `content`，不要同时设置两者。
+普通启动可以用命令行指定目录。使用 `--one-shot` 时跳过 YAML，必须显式传入目录。
+其余缺省项沿用内置值。用 `api config create` 创建文件时还需传 `region`，不确定时填 `auto`。
 
 ```yaml
 client: /path/to/Data
@@ -109,6 +126,7 @@ controls:
 | 键 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `client` | 路径字符串 | 无 | 包含 `aaa.pk` 及其归档文件的本地 `Data` 目录。相对路径相对于配置文件所在目录解析，可被 `--client <PATH>` 覆盖。 |
+| `content` | 路径字符串 | 无 | Unix 静态包目录，使用 `--content <PATH>` 临时指定。 |
 
 ### `profile`
 

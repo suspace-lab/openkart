@@ -57,20 +57,31 @@ cargo build --release -p openkart-cli
 
 ## 3. 发现本地资源包
 
-使用 `openkart config init` 把 OpenKart 指向你的本地 `Data` 目录。该命令会写入持久化配置文件 `~/.openkart/config.yaml`（必要时自动创建父目录），并保存资源包的绝对路径：
+### 先验证资源，再决定是否保存
+
+把下面的路径换成直接包含 `aaa.pk` 的目录。先试一次，不需要写配置。
 
 ```sh
-openkart config init --client /path/to/Data
+openkart list tracks --client "/path/to/Data" --region auto --json
+openkart run --dry-run --one-shot --client "/path/to/Data"
 ```
 
-也可以在同一条命令中设置默认的赛道、卡丁车和角色：
+第一条命令会列出赛道。第二条会选出一组能加载的资源，返回 `dryRun: true`。
+在 `race` 中核对赛道、车辆和角色。此时还没打开窗口，也没有保存成绩。
+如果只想玩这一局，去掉第二条的 `--dry-run` 即可启动。
+
+### 以后都用这个目录
+
+下面的步骤会保存路径，方便后续示例省略 `--client`。已有配置时先用
+`openkart config show` 核对。第一次配置才运行下面的命令。
 
 ```sh
-openkart config init --client /path/to/Data \
-  --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
+openkart config init --client "/path/to/Data"
+openkart config show
 ```
 
-如果配置文件已经存在，`config init` 会拒绝覆盖。可以用 `--config <PATH>` 或环境变量 `OPENKART_CONFIG` 指定其他配置文件；所有设置项见[配置指南](configuration.zh-CN.md)。
+确认 `client` 是资源目录的绝对路径。`config init` 会保护已有文件。
+需要另一套配置时，见[配置与按键](configuration.zh-CN.md)。
 
 接下来查看资源包里实际包含哪些内容。OpenKart 不会内置任何资源 ID，每次运行以下命令都会实时扫描本地资源包：
 
@@ -84,7 +95,7 @@ openkart list characters
 
 ```sh
 # 不读取配置文件，直接从指定资源包列出赛道
-openkart list tracks --client /path/to/Data
+openkart list tracks --client /path/to/Data --region auto
 
 # 按资源 ID 或本地化显示名称过滤（不区分大小写）
 openkart list karts --search YOUR_QUERY
@@ -97,13 +108,13 @@ openkart list characters --json
 
 ## 4. 启动比赛
 
-用刚才发现的选择器启动桌面比赛：
+从列表中选择赛道、车和角色，把下面三个大写占位符换成各自的完整 ID。名字含空格时用引号包住。
 
 ```sh
 openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 ```
 
-不写 `run` 子命令、直接运行 `openkart --track ... --kart ...` 等价于 `openkart run ...`。如果省略某个选择器，OpenKart 会使用 `~/.openkart/config.yaml` 中保存的值；如果配置里也没有，则使用资源包中该类型的第一个可用资源。
+不写 `run` 子命令、直接运行 `openkart --track ... --kart ...` 等价于 `openkart run ...`。未启用玩家档案时，如果省略某个选择器，OpenKart 会使用 `~/.openkart/config.yaml` 中保存的值；如果配置里也没有，则使用资源包中该类型的第一个可用资源。
 
 ### 用关键词选择资源
 
@@ -202,5 +213,5 @@ OpenKart 会在 stderr 输出可操作的错误信息，并以非零状态码退
 ## 下一步
 
 - [配置与按键](configuration.zh-CN.md)：完整 YAML 参考、按键名称、速度等级、模式、幽灵以及可直接复制的模板。
-- [CLI 参考](../docs/cli-reference.md)：所有子命令、参数、退出码和 JSON 字段。
+- 查参数见[命令参考](../docs/cli-commands.md)，读结果见[比赛摘要](../docs/cli-reference.md#headless-json-output-schema)。
 - [架构说明](../docs/architecture.md)：各个 crate 与原生渲染器如何协作。
