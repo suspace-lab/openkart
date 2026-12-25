@@ -122,7 +122,7 @@ fn p3563_shared_instant_gauge_matches_fixture_consumers() {
         kart.flags[Flag::ChargerActive as usize] = u8::from(flag(row, "charger"));
         kart.set(RuntimeField::InstantGauge, f(num(row, "initialGauge")));
         kart.flags[Flag::InstantAccelerationActive as usize] = u8::from(flag(row, "initialActive"));
-        kart.command(17, f(num(row, "delta")), 0);
+        kart.instant_gauge(f(num(row, "delta")));
         close(
             kart.n(RuntimeField::InstantGauge),
             num(row, "gauge"),
@@ -145,7 +145,7 @@ fn p3563_shared_instant_acceptance_matches_press_edges() {
         kart.set(RuntimeField::InstantGauge, num(row, "gauge"));
         kart.flags[Flag::ChargerEnabled as usize] = 1;
         if flag(row, "pressed") {
-            kart.command(30, 0.0, 4);
+            kart.try_instant_acceleration();
         }
         assert_eq!(
             kart.flag(Flag::InstantAccelerationActive),
@@ -167,7 +167,7 @@ fn p3563_charger_activation_and_expiry_match_fixture() {
         kart.flags[Flag::ChargerEnabled as usize] = u8::from(flag(row, "enabled"));
         kart.set(RuntimeField::ChargerExpiryMs, num(row, "expiry"));
         kart.set(RuntimeField::CurrentUpdateMs, num(row, "now"));
-        kart.command(50, 0.0, 0);
+        kart.activate_charger();
         let result = &row["result"];
         assert_eq!(
             kart.flag(Flag::ChargerActive),
@@ -197,7 +197,7 @@ fn p3563_charger_activation_and_expiry_match_fixture() {
         kart.set(RuntimeField::ChargerExpiryMs, num(row, "expiry"));
         kart.set(RuntimeField::ChargerPendingUses, num(row, "pending"));
         kart.set(RuntimeField::CurrentUpdateMs, num(row, "now"));
-        kart.command(44, num(row, "now"), 0);
+        kart.charger_expiry(num(row, "now"));
         let result = &row["result"];
         assert_eq!(
             kart.flag(Flag::ChargerActive),
@@ -231,7 +231,7 @@ fn p3563_instant_wall_begin_and_update_match_fixture() {
             RuntimeField::InstantWallCooldownAnchorMs,
             num(row, "cooldownAnchor"),
         );
-        kart.command(33, num(row, "now"), 0);
+        kart.begin_instant_wall(uint(num(row, "now")));
         let result = &row["result"];
         close(
             kart.n(RuntimeField::InstantWallCollisionAnchorMs),
@@ -262,7 +262,7 @@ fn p3563_instant_wall_begin_and_update_match_fixture() {
         kart.set(RuntimeField::InstantGauge, num(row, "initialGauge"));
         kart.flags[Flag::ChargerEnabled as usize] = u8::from(flag(row, "chargerEnabled"));
         kart.flags[Flag::ChargerActive as usize] = u8::from(flag(row, "chargerActive"));
-        kart.command(32, num(row, "now"), 0);
+        kart.instant_wall(uint(num(row, "now")));
         let result = &row["result"];
         close(
             kart.n(RuntimeField::InstantGauge),
@@ -332,13 +332,13 @@ fn p3563_natural_instant_and_recovery_sequence_match_fixture() {
         );
         match row["kind"].as_str().unwrap() {
             "substep" => {
-                kart.command(17, f(num(row, "delta")), 0);
+                kart.instant_gauge(f(num(row, "delta")));
             }
             "beginInstantWallCharge" => {
-                kart.command(33, num(row, "time"), 0);
+                kart.begin_instant_wall(uint(num(row, "time")));
             }
             "updateInstantWallCharge" => {
-                kart.command(32, num(row, "time"), 0);
+                kart.instant_wall(uint(num(row, "time")));
             }
             other => panic!("unexpected natural kind {other}"),
         }
@@ -401,10 +401,10 @@ fn p3563_natural_instant_and_recovery_sequence_match_fixture() {
         kart.set(RuntimeField::InstantGauge, num(row, "initialGauge"));
         kart.flags[Flag::InstantAccelerationActive as usize] = u8::from(flag(row, "initialActive"));
         kart.set(RuntimeField::CachedDisplaySpeedKmh, 250.0);
-        kart.command(32, 4000.0, 0);
-        kart.command(33, 4001.0, 0);
+        kart.instant_wall(4000);
+        kart.begin_instant_wall(4001);
         kart.set(RuntimeField::CachedDisplaySpeedKmh, num(row, "speedKmh"));
-        kart.command(32, 4501.0, 0);
+        kart.instant_wall(4501);
         let scheduled = &row["scheduled"];
         close(
             kart.n(RuntimeField::InstantGauge),
@@ -424,7 +424,7 @@ fn p3563_natural_instant_and_recovery_sequence_match_fixture() {
         for frame in row["frames"].as_array().unwrap() {
             let steps = frame["advanceSteps"].as_u64().unwrap_or(1);
             for _ in 0..steps {
-                kart.command(17, f(num(frame, "delta")), 0);
+                kart.instant_gauge(f(num(frame, "delta")));
             }
             close(
                 kart.n(RuntimeField::InstantGauge),
@@ -460,13 +460,13 @@ fn v1_capability_flag_isolates_charger_activation_from_xun() {
     v1.set(RuntimeField::CurrentUpdateMs, 1000.0);
     v1.set(RuntimeField::ChargerBoosterUses, 4.0);
     v1.set(RuntimeField::ChargerPendingUses, 4.0);
-    v1.command(50, 0.0, 0);
+    v1.activate_charger();
     assert!(!v1.flag(Flag::ChargerActive));
     let mut xun = modern_kart(9.0);
     xun.set(RuntimeField::CurrentUpdateMs, 1000.0);
     xun.set(RuntimeField::ChargerBoosterUses, 4.0);
     xun.set(RuntimeField::ChargerPendingUses, 4.0);
-    xun.command(50, 0.0, 0);
+    xun.activate_charger();
     assert!(xun.flag(Flag::ChargerActive));
 }
 
@@ -492,8 +492,8 @@ fn p2626_draft_tick_gate_matches_fixture_and_is_isolated_from_p3563_rate_gate() 
             kart.flags[Flag::DriftGaugeWindow as usize] = u8::from(flag(input, "window"));
             kart.flags[Flag::TachometerIncGauge as usize] = 1;
             let doubled = flag(input, "doubled");
-            kart.command(41, 0.0, u32::from(doubled));
-            kart.command(16, f(num(input, "delta")), u32::from(doubled));
+            kart.tachometer_inc(doubled);
+            kart.speed_gauge(f(num(input, "delta")), doubled);
             close(
                 kart.n(RuntimeField::CommittedGauge),
                 num(after, "gauge"),
@@ -520,13 +520,13 @@ fn p2626_draft_tick_gate_matches_fixture_and_is_isolated_from_p3563_rate_gate() 
         kart.values[kart_word::DRIFT_MAX_GAUGE] = 3000.0;
         kart.flags[Flag::ContactWorking as usize] = 1;
         kart.set(RuntimeField::CachedDisplaySpeedKmh, 200.0);
-        kart.command(41, 0.0, 0);
+        kart.tachometer_inc(false);
         assert!(
             kart.flag(Flag::TachometerIncGauge),
             "grade {grade} rate gate"
         );
         kart.values[kart_word::CHARGE_BOOST_BY_SPEED] = 0.0;
-        kart.command(41, 0.0, 0);
+        kart.tachometer_inc(false);
         assert!(
             !kart.flag(Flag::TachometerIncGauge),
             "grade {grade} zero rate"
@@ -540,7 +540,7 @@ fn p2626_draft_tick_gate_matches_fixture_and_is_isolated_from_p3563_rate_gate() 
     standard.values[kart_word::DRIFT_MAX_GAUGE] = 3000.0;
     standard.flags[Flag::ContactWorking as usize] = 1;
     standard.set(RuntimeField::CachedDisplaySpeedKmh, 200.0);
-    standard.command(41, 0.0, 0);
+    standard.tachometer_inc(false);
     assert!(
         !standard.flag(Flag::TachometerIncGauge),
         "Standard draftTick=0 must close the auto-gauge gate even with a non-zero rate"
@@ -610,13 +610,13 @@ fn p3563_v1_production_gauge_fixture_matches_shared_consumer_without_charger() {
         kart.set(RuntimeField::CachedDisplaySpeedKmh, num(row, "speed"));
         kart.set(RuntimeField::InstantGauge, num(row, "gauge"));
         kart.flags[Flag::InstantAccelerationActive as usize] = u8::from(flag(row, "initialActive"));
-        kart.command(30, 0.0, 4);
+        kart.try_instant_acceleration();
         assert_eq!(
             kart.flag(Flag::InstantAccelerationActive),
             flag(row, "accepted"),
             "{row}"
         );
-        kart.command(17, f(num(row, "delta")), 0);
+        kart.instant_gauge(f(num(row, "delta")));
         let after = &row["after"];
         close(
             kart.n(RuntimeField::InstantGauge),
@@ -667,13 +667,13 @@ fn p2626_dual_classifier_and_speed_recovery_match_fixture() {
         );
         kart.set(RuntimeField::CachedDisplaySpeedKmh, num(row, "speedKmh"));
         kart.set(RuntimeField::DualBoosterState, num(row, "initialDualState"));
-        kart.command(45, 0.0, 0);
+        kart.refresh_dual();
         assert_eq!(
             kart.n(RuntimeField::DualBoosterState),
             num(row, "classification"),
             "{row}"
         );
-        kart.command(47, 0.0, 0);
+        kart.update_dual();
         let stage_ready = kart.n(RuntimeField::DualBoosterState) == 6.0
             || kart.n(RuntimeField::PhysicsState) == 10.0;
         assert_eq!(stage_ready, flag(row, "stageReady"), "{row}");
@@ -710,7 +710,7 @@ fn p2626_dual_classifier_and_speed_recovery_match_fixture() {
                 RuntimeField::CachedDisplaySpeedKmh,
                 num(sequence, "cancelSpeedKmh"),
             );
-            kart.command(47, 0.0, 0);
+            kart.update_dual();
             let cancelled = &sequence["cancelled"];
             close(
                 kart.n(RuntimeField::PhysicsState),
@@ -730,13 +730,13 @@ fn p2626_dual_classifier_and_speed_recovery_match_fixture() {
                 RuntimeField::StateRemainingMs,
                 f(duration - num(recovery, "elapsed")),
             );
-            kart.command(45, 0.0, 0);
+            kart.refresh_dual();
             assert_eq!(
                 kart.n(RuntimeField::DualBoosterState),
                 num(recovery, "classification"),
                 "{sequence} {recovery}"
             );
-            kart.command(47, 0.0, 0);
+            kart.update_dual();
             assert_eq!(
                 kart.n(RuntimeField::PhysicsState) == 10.0,
                 flag(recovery, "stageReady"),
@@ -770,13 +770,13 @@ fn p3563_automatic_dual_boost_matches_original_stage_states() {
         );
         kart.set(RuntimeField::CachedDisplaySpeedKmh, num(row, "speedKmh"));
         kart.set(RuntimeField::DualBoosterState, num(row, "initialDualState"));
-        kart.command(45, 0., 0);
+        kart.refresh_dual();
         assert_eq!(
             kart.n(RuntimeField::DualBoosterState),
             num(row, "classification"),
             "{row}"
         );
-        kart.command(47, 0., 0);
+        kart.update_dual();
         let started = kart.n(RuntimeField::PhysicsState) == 10.;
         assert_eq!(started, flag(row, "startReady"), "{row}");
         assert_eq!(

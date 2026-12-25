@@ -209,18 +209,18 @@ fn magnet_adds_force_across_substeps_and_clears_after_the_frame() {
                     assert_eq!(p.velocity(), initial);
                     for _ in 0..8 {
                         p.values_mut()[kart_word::FORCE..kart_word::FORCE + 3].fill(0.);
-                        p.command(4, 0.002, 0);
+                        p.kart_mut().velocity(0.002);
                     }
                     let v = p.velocity();
                     assert_eq!(v[0], initial[0]);
                     assert!((v[2] - initial[2] - 0.64).abs() < 0.0001);
-                    p.command(90, 16., 0);
+                    p.kart_mut().finish_frame(16.);
                     assert_eq!(
                         &p.values()[kart_word::EXTRA..kart_word::EXTRA + 3],
                         &[0.; 3]
                     );
                     p.values_mut()[kart_word::FORCE..kart_word::FORCE + 3].fill(0.);
-                    p.command(4, 0.002, 0);
+                    p.kart_mut().velocity(0.002);
                     assert_eq!(p.velocity(), v);
                     Ok(())
                 })
@@ -242,8 +242,9 @@ fn snowman_quadruples_coasting_drag_and_releases_before_ufo() {
                     a[RuntimeField::CatchupDragScale.word()] = 1.;
                     a[kart_word::FORCE..kart_word::FORCE + 3].fill(0.);
                     p.set_velocity([0., 0., 20.]);
-                    p.command(3, 0., 1);
-                    p.command(4, 0.002, 0);
+                    let kart = p.kart_mut();
+                    kart.drag(true);
+                    kart.velocity(0.002);
                     Ok(p.velocity()[2])
                 })
                 .unwrap()

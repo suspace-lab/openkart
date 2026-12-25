@@ -82,7 +82,7 @@ impl Kart {
             a[TORQUE] = f(a[TORQUE] - f(f(1.0 - forward) * 90.0));
         }
     }
-    pub(super) fn drag(&mut self, full3d: bool) {
+    pub(crate) fn drag(&mut self, full3d: bool) {
         let a = &mut self.values;
         let friction = f(a[kart_word::AIR_FRICTION]);
         // clear -> subtract deliberately retains the original signed-zero order.
@@ -207,7 +207,7 @@ impl Kart {
             plus(&mut self.values, FORCE, magnet_force(position, target));
         }
     }
-    pub(super) fn velocity(&mut self, dt: f64) {
+    pub(crate) fn velocity(&mut self, dt: f64) {
         self.native_mode_forces(dt);
         let a = &mut self.values;
         let extra = v(a, EXTRA);

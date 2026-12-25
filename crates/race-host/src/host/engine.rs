@@ -17,18 +17,26 @@ static OP_IDS: OnceLock<HashMap<String, u32>> = OnceLock::new();
 
 pub(crate) fn sim_op(name: &str) -> Result<u32, String> {
     let table = OP_IDS.get_or_init(|| {
-        let specs: Vec<OpSpec> = serde_json::from_str(openkart_simulation::app_runtime::OPERATIONS)
-            .expect("valid simulation OPERATIONS schema");
+        let specs: Vec<Option<OpSpec>> =
+            serde_json::from_str(openkart_simulation::app_runtime::OPERATIONS)
+                .expect("valid simulation OPERATIONS schema");
         specs
             .into_iter()
             .enumerate()
-            .map(|(index, spec)| (spec.name, index as u32))
+            .filter_map(|(index, spec)| spec.map(|spec| (spec.name, index as u32)))
             .collect()
     });
     table
         .get(name)
         .copied()
         .ok_or_else(|| format!("unknown simulation operation: {name}"))
+}
+
+#[test]
+fn simulation_names_keep_batch_ids_across_the_retired_vehicle_entry() {
+    assert_eq!(sim_op("kart_flags_len").unwrap(), 22);
+    assert_eq!(sim_op("kart_runtime_layout").unwrap(), 24);
+    assert_eq!(sim_op("track_configure").unwrap(), 51);
 }
 
 #[cfg(test)]

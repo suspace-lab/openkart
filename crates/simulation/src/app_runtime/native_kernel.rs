@@ -5,9 +5,6 @@ use bevy_ecs::{prelude::*, system::SystemParam};
 type V = [f64; 3];
 
 pub trait Kernel {
-    fn command(&mut self, operation: u32, delta: f64, parameter: u32) -> KernelResult<u32> {
-        self.physics(|phase| Ok(phase.command(operation, delta, parameter)))
-    }
     fn physics<R>(
         &mut self,
         run: impl FnOnce(&mut physics::PhysicsPhase<'_>) -> KernelResult<R>,
@@ -583,9 +580,6 @@ impl crate::kart::substep::environment::StepEnvironment for NativeEnvironment<'_
 }
 
 impl<K: Kernel + ?Sized> Kernel for &mut K {
-    fn command(&mut self, operation: u32, delta: f64, parameter: u32) -> KernelResult<u32> {
-        (**self).command(operation, delta, parameter)
-    }
     fn physics<R>(
         &mut self,
         run: impl FnOnce(&mut physics::PhysicsPhase<'_>) -> KernelResult<R>,

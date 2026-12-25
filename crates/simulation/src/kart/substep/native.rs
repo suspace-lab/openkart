@@ -53,9 +53,6 @@ fn borrow_phase<R>(
     })
 }
 impl PhysicsPhase<'_> {
-    pub fn command(&mut self, operation: u32, delta: f64, parameter: u32) -> u32 {
-        self.kart.command(operation, delta, parameter)
-    }
     pub(crate) fn from_columns<'a>(
         kart: &'a mut KartColumns,
         step: &'a mut StepColumns,
@@ -108,6 +105,9 @@ impl PhysicsPhase<'_> {
     }
     pub fn acknowledge(&mut self, mask: u32) {
         self.kart.acknowledge(mask);
+    }
+    pub(crate) fn kart_mut(&mut self) -> &mut Kart {
+        self.kart
     }
     pub(crate) fn parts(&mut self) -> (&mut Step, &mut Kart) {
         (&mut *self.step, &mut *self.kart)
@@ -361,9 +361,6 @@ impl PhysicsPhase<'_> {
     pub fn stop_drift(&mut self) {
         self.kart.stop_drift();
     }
-    pub fn driving_command(&mut self, code: u32, direction: f64) -> u32 {
-        self.kart.driving_command(code, direction)
-    }
     pub fn start_button_boost(&mut self) {
         self.kart.start_button_boost();
     }
@@ -372,6 +369,23 @@ impl PhysicsPhase<'_> {
     }
     pub fn cancel_booster_hud(&mut self) {
         self.kart.cancel_booster_hud();
+    }
+    /// The magnet input historically accepted any nonzero status, including
+    /// invalid slot counts. In that case the inventory must stay untouched.
+    pub fn apply_magnet_press(&mut self) -> bool {
+        self.inventory_mode().is_err() || self.kart.consume_item(5.)
+    }
+    pub fn grant_booster(&mut self) -> bool {
+        self.inventory_mode().is_ok() && self.kart.grant_booster()
+    }
+    pub fn add_gauge(&mut self, fraction: f64) {
+        self.kart.add_gauge(fraction);
+    }
+    #[cfg(feature = "test-fixtures")]
+    pub fn probe_longitudinal_force(&mut self, dt: f64) -> [f64; 3] {
+        self.kart.values[FORCE..FORCE + 3].fill(0.);
+        self.kart.longitudinal(dt);
+        v(&self.kart.values, FORCE)
     }
     pub fn normal_booster(&mut self, held: bool) -> Result<u32> {
         self.inventory_mode()?;
@@ -403,7 +417,7 @@ impl PhysicsPhase<'_> {
         self.kart.values[NORMAL..kart_word::CONTACT_MOTION].copy_from_slice(&linear);
         self.kart.values[kart_word::CONTACT_MOTION..kart_word::CONTACT_AUX]
             .copy_from_slice(&angular);
-        self.kart.apply_pair_impulse(strength, true);
+        self.kart.apply_pair_impulse(strength);
     }
     fn inventory_mode(&self) -> Result<()> {
         if [1., 2., 3.].contains(&self.kart.values[kart_word::SPEED_SLOT_COUNT]) {
@@ -511,6 +525,89 @@ mod tests {
         );
     }
     #[test]
+    fn multiplayer_magnet_checks_the_front_slot_and_shifts_disabled_slots() {
+        use kart_word::{NITRO_COUNT, SLOT_DISABLED, SPEED_SLOTS, SPEED_SLOT_COUNT};
+        let mut step = fresh_step();
+        let mut kart = fresh_kart();
+        let mut phase = PhysicsPhase {
+            kart: &mut kart,
+            step: &mut step,
+        };
+        phase.kart.values[SPEED_SLOT_COUNT] = 3.;
+        phase.kart.values[SPEED_SLOTS..SPEED_SLOTS + 3].copy_from_slice(&[5., 6., 14.]);
+        phase.kart.values[SLOT_DISABLED..SLOT_DISABLED + 3].copy_from_slice(&[1., 0., 1.]);
+        assert!(!phase.apply_magnet_press());
+        phase.kart.values[SLOT_DISABLED] = 0.;
+        for flag in [Flag::RaceMotionLocked, Flag::FullPhysicsBypass] {
+            phase.kart.flags[flag as usize] = 1;
+            assert!(!phase.apply_magnet_press());
+            phase.kart.flags[flag as usize] = 0;
+        }
+        assert!(phase.apply_magnet_press());
+        assert!(!phase.apply_magnet_press());
+        exact(
+            &phase.kart.values[SPEED_SLOTS..SPEED_SLOTS + 3],
+            &[6., 14., -1.],
+        );
+        exact(
+            &phase.kart.values[SLOT_DISABLED..SLOT_DISABLED + 3],
+            &[0., 1., 0.],
+        );
+        assert_eq!(phase.kart.values[NITRO_COUNT], 2.);
+    }
+
+    #[test]
+    fn multiplayer_compensation_skips_disabled_slots_and_obeys_mode_and_capacity() {
+        use kart_word::{NITRO_COUNT, SLOT_DISABLED, SPEED_SLOTS, SPEED_SLOT_COUNT};
+        let mut step = fresh_step();
+        let mut kart = fresh_kart();
+        let mut phase = PhysicsPhase {
+            kart: &mut kart,
+            step: &mut step,
+        };
+        phase.kart.values[SPEED_SLOT_COUNT] = 3.;
+        phase.kart.values[SPEED_SLOTS..SPEED_SLOTS + 3].fill(-1.);
+        phase.kart.values[SLOT_DISABLED] = 1.;
+        phase.kart.mode[mode_word::MODE_GAUGE_FACTOR] = 5.;
+        assert!(phase.grant_booster());
+        phase.kart.mode[mode_word::POLICY_ENABLED] = 1.;
+        assert!(phase.grant_booster());
+        assert!(!phase.grant_booster());
+        exact(
+            &phase.kart.values[SPEED_SLOTS..SPEED_SLOTS + 3],
+            &[-1., 6., 5.],
+        );
+        assert_eq!(phase.kart.values[NITRO_COUNT], 1.);
+    }
+
+    #[test]
+    fn invalid_slot_counts_leave_inventory_untouched_and_do_not_gate_gauge() {
+        let mut step = fresh_step();
+        let mut kart = fresh_kart();
+        let mut phase = PhysicsPhase {
+            kart: &mut kart,
+            step: &mut step,
+        };
+        for count in [0., 1.5, 4., f64::NAN] {
+            phase.kart.values[kart_word::SPEED_SLOT_COUNT] = count;
+            phase.kart.values[kart_word::SPEED_SLOTS] = -1.;
+            let before = phase.kart.values;
+            // The magnet caller tests for a nonzero result even for invalid slots.
+            assert!(phase.apply_magnet_press());
+            assert!(!phase.grant_booster());
+            exact(&phase.kart.values, &before);
+        }
+        phase.kart.values[kart_word::DRIFT_MAX_GAUGE] = 1000.;
+        phase.add_gauge(0.123456789);
+        assert_eq!(
+            phase.kart.n(RuntimeField::CommittedGauge),
+            123.45679473876953
+        );
+        phase.add_gauge(1.);
+        assert_eq!(phase.kart.n(RuntimeField::CommittedGauge), 1000.);
+    }
+
+    #[test]
     fn typed_clock_and_team_charge_preserve_compatibility_words() {
         let mut world = bevy_ecs::world::World::new();
         core::in_world(&mut world, || {
@@ -593,7 +690,7 @@ mod tests {
         });
     }
     #[test]
-    fn typed_physics_uses_component_authority_and_matches_legacy_pair_command() {
+    fn pair_impulse_preserves_component_ownership_and_exact_state() {
         let mut world = bevy_ecs::world::World::new();
         core::in_world(&mut world, core::prepare);
         assert_eq!(core::physics::root_count(&world), 3);
@@ -622,22 +719,14 @@ mod tests {
             let linear = [-0., 0.25, -2.];
             let angular = [1., -0., 3.];
             let strength = 7.;
-            core::buffer(
-                1,
-                0,
-                0,
-                400,
-                6,
-                Some(&[
-                    linear[0], linear[1], linear[2], angular[0], angular[1], angular[2],
-                ]),
-            )
-            .unwrap();
-            core::batch(&[23], &[77., strength, 1.]).unwrap();
-            let expected = core::buffer(1, 0, 0, 0, 512, None).unwrap();
-            let expected_flags = core::buffer(1, 1, 0, 0, 35, None).unwrap();
-            core::buffer(1, 0, 0, 0, 512, Some(&before)).unwrap();
-            core::buffer(1, 1, 0, 0, 35, Some(&flags)).unwrap();
+            // Verified against operation 77 before removing the dispatcher.
+            let mut expected = before.clone();
+            let mut expected_flags = flags;
+            expected[3..9].copy_from_slice(&[4., 5.25, 4., 8., 8., 12.]);
+            expected[400..406].copy_from_slice(&[-0., 0.25, -2., 1., -0., 3.]);
+            expected[RuntimeField::CollisionMotionStrength.word()] = strength;
+            expected[RuntimeField::CollisionAudioStrength.word()] = strength;
+            expected_flags[Flag::CollisionMotionHit as usize] = 1.;
             with_phase(|p| {
                 let body = p.body();
                 exact(&body.position, &before[..3]);

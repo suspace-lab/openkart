@@ -517,7 +517,9 @@ fn access_buffer<A: BufferAccess>(
     }
 }
 
-pub const OPERATIONS: &str = r#"[{"name":"abi_version","arity":0},{"name":"configure","arity":2},{"name":"dispose","arity":0},{"name":"dynamic_abi_version","arity":0},{"name":"dynamic_active","arity":2},{"name":"dynamic_bind_scene","arity":4},{"name":"dynamic_configure","arity":1},{"name":"dynamic_contact_center","arity":2},{"name":"dynamic_dispose","arity":1},{"name":"dynamic_ecs_stat","arity":1},{"name":"dynamic_ecs_version","arity":0},{"name":"dynamic_obb","arity":1},{"name":"dynamic_ray","arity":3},{"name":"dynamic_ready","arity":2},{"name":"dynamic_seed","arity":1},{"name":"dynamic_update","arity":4},{"name":"dynamic_world_dispose","arity":0},{"name":"ecs_domain_records","arity":1},{"name":"ecs_registry_stat","arity":1},{"name":"ecs_runtime_version","arity":0},{"name":"index_stats","arity":0},{"name":"kart_abi_version","arity":0},{"name":"kart_flags_len","arity":0},{"name":"kart_kernel","arity":3},{"name":"kart_runtime_layout","arity":0},{"name":"kart_runtime_len","arity":0},{"name":"kart_values_len","arity":0},{"name":"obb","arity":0},{"name":"obstacle_world_commit","arity":0},{"name":"obstacle_world_configure","arity":3},{"name":"obstacle_world_pair","arity":0},{"name":"obstacle_world_prepare","arity":2},{"name":"obstacle_world_update","arity":1},{"name":"rays","arity":1},{"name":"scene_abi_version","arity":0},{"name":"scene_command","arity":1},{"name":"scene_command_for","arity":2},{"name":"scene_configure","arity":5},{"name":"scene_configure_compact","arity":5},{"name":"scene_create","arity":6},{"name":"scene_dispose","arity":0},{"name":"scene_seal","arity":0},{"name":"scene_select","arity":1},{"name":"seal","arity":0},{"name":"simulation_abi_version","arity":0},{"name":"simulation_cancel","arity":0},{"name":"simulation_configure","arity":3},{"name":"simulation_dispose","arity":0},{"name":"simulation_frame","arity":2},{"name":"simulation_step","arity":2},{"name":"track_abi_version","arity":0},{"name":"track_configure","arity":6},{"name":"track_dispose","arity":0},{"name":"track_event","arity":2},{"name":"track_event_geometry_count","arity":2},{"name":"track_map","arity":2},{"name":"track_prefix_mode","arity":1},{"name":"track_prepare_prefixes","arity":0},{"name":"track_query","arity":2},{"name":"track_route_begin","arity":2},{"name":"track_route_cancel","arity":1},{"name":"track_route_step","arity":1},{"name":"wheel_rays","arity":0},{"name":"world_abi_version","arity":0},{"name":"dynamic_obstacle_prepare","arity":3},{"name":"dynamic_obstacle_throttle","arity":3},{"name":"dynamic_obstacle_update","arity":2}]"#;
+/// Array indices are batch IDs. A null entry reserves a retired ID so the
+/// remaining scene, track and physics operations never change position.
+pub const OPERATIONS: &str = r#"[{"name":"abi_version","arity":0},{"name":"configure","arity":2},{"name":"dispose","arity":0},{"name":"dynamic_abi_version","arity":0},{"name":"dynamic_active","arity":2},{"name":"dynamic_bind_scene","arity":4},{"name":"dynamic_configure","arity":1},{"name":"dynamic_contact_center","arity":2},{"name":"dynamic_dispose","arity":1},{"name":"dynamic_ecs_stat","arity":1},{"name":"dynamic_ecs_version","arity":0},{"name":"dynamic_obb","arity":1},{"name":"dynamic_ray","arity":3},{"name":"dynamic_ready","arity":2},{"name":"dynamic_seed","arity":1},{"name":"dynamic_update","arity":4},{"name":"dynamic_world_dispose","arity":0},{"name":"ecs_domain_records","arity":1},{"name":"ecs_registry_stat","arity":1},{"name":"ecs_runtime_version","arity":0},{"name":"index_stats","arity":0},{"name":"kart_abi_version","arity":0},{"name":"kart_flags_len","arity":0},null,{"name":"kart_runtime_layout","arity":0},{"name":"kart_runtime_len","arity":0},{"name":"kart_values_len","arity":0},{"name":"obb","arity":0},{"name":"obstacle_world_commit","arity":0},{"name":"obstacle_world_configure","arity":3},{"name":"obstacle_world_pair","arity":0},{"name":"obstacle_world_prepare","arity":2},{"name":"obstacle_world_update","arity":1},{"name":"rays","arity":1},{"name":"scene_abi_version","arity":0},{"name":"scene_command","arity":1},{"name":"scene_command_for","arity":2},{"name":"scene_configure","arity":5},{"name":"scene_configure_compact","arity":5},{"name":"scene_create","arity":6},{"name":"scene_dispose","arity":0},{"name":"scene_seal","arity":0},{"name":"scene_select","arity":1},{"name":"seal","arity":0},{"name":"simulation_abi_version","arity":0},{"name":"simulation_cancel","arity":0},{"name":"simulation_configure","arity":3},{"name":"simulation_dispose","arity":0},{"name":"simulation_frame","arity":2},{"name":"simulation_step","arity":2},{"name":"track_abi_version","arity":0},{"name":"track_configure","arity":6},{"name":"track_dispose","arity":0},{"name":"track_event","arity":2},{"name":"track_event_geometry_count","arity":2},{"name":"track_map","arity":2},{"name":"track_prefix_mode","arity":1},{"name":"track_prepare_prefixes","arity":0},{"name":"track_query","arity":2},{"name":"track_route_begin","arity":2},{"name":"track_route_cancel","arity":1},{"name":"track_route_step","arity":1},{"name":"wheel_rays","arity":0},{"name":"world_abi_version","arity":0},{"name":"dynamic_obstacle_prepare","arity":3},{"name":"dynamic_obstacle_throttle","arity":3},{"name":"dynamic_obstacle_update","arity":2}]"#;
 
 fn validate(op: u32, args: &[f64]) -> Result<()> {
     match op {
@@ -661,13 +663,6 @@ fn validate(op: u32, args: &[f64]) -> Result<()> {
             if args.len() != 0 {
                 return Err("Command arity mismatch");
             }
-        }
-        23 => {
-            if args.len() != 3 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[2])?;
         }
         24 => {
             if args.len() != 0 {
@@ -926,7 +921,7 @@ fn validate(op: u32, args: &[f64]) -> Result<()> {
 }
 
 const ARITIES: [usize; 67] = [
-    0, 2, 0, 0, 2, 4, 1, 2, 1, 1, 0, 1, 3, 2, 1, 4, 0, 1, 1, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 3, 0, 2,
+    0, 2, 0, 0, 2, 4, 1, 2, 1, 1, 0, 1, 3, 2, 1, 4, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 2,
     1, 1, 0, 1, 2, 5, 5, 6, 0, 0, 1, 0, 0, 0, 3, 0, 2, 2, 0, 6, 0, 2, 2, 2, 1, 0, 2, 2, 1, 1, 0, 0,
     3, 3, 2,
 ];
@@ -1008,10 +1003,6 @@ fn command_in_world(world: &mut World, op: u32, a: &[f64]) -> f64 {
         },
         19 => super::ecs_runtime_version() as f64,
         22 => kart::kart_flags_len() as f64,
-        23 => access_primary::<KartColumns, _>(world, |kart| {
-            Ok(kart.command(a[0] as u32, a[1], a[2] as u32))
-        })
-        .map_or(-1., f64::from),
         24 => kart::kart_runtime_layout() as f64,
         25 => kart::kart_runtime_len() as f64,
         26 => kart::kart_values_len() as f64,
@@ -1184,7 +1175,6 @@ fn legacy_command(op: u32, a: &[f64]) -> f64 {
         20 => super::index_stats() as f64,
         21 => super::kart::kart_abi_version() as f64,
         22 => super::kart::kart_flags_len() as f64,
-        23 => super::kart::kart_kernel(a[0] as u32, a[1] as f64, a[2] as u32) as f64,
         24 => super::kart::kart_runtime_layout() as f64,
         25 => super::kart::kart_runtime_len() as f64,
         26 => super::kart::kart_values_len() as f64,
@@ -1515,6 +1505,33 @@ mod world_command_tests {
 
     fn bits(values: Vec<f64>) -> Vec<u64> {
         values.into_iter().map(f64::to_bits).collect()
+    }
+
+    #[test]
+    fn retired_vehicle_dispatch_rejects_the_whole_batch_without_shifting_ids() {
+        let mut world = World::new();
+        let ops: Vec<serde_json::Value> = serde_json::from_str(OPERATIONS).unwrap();
+        assert_eq!(ops.len(), ARITIES.len());
+        assert!(ops[23].is_null());
+        for (id, spec) in ops.iter().enumerate().filter(|(_, spec)| !spec.is_null()) {
+            assert_eq!(spec["arity"].as_u64(), Some(ARITIES[id] as u64));
+        }
+        assert_eq!(ops[24]["name"], "kart_runtime_layout");
+        assert_eq!(ops[51]["name"], "track_configure");
+        let before = owned_roots_in_world(&world);
+        assert_eq!(
+            batch_in_world(&mut world, &[0, 23], &[77., 7., 1.]),
+            Err("Unknown simulation command")
+        );
+        assert_eq!(owned_roots_in_world(&world), before);
+        assert_eq!(
+            validate_batch(&[23], &[]),
+            Err("Unknown simulation command")
+        );
+        assert_eq!(
+            batch_in_world(&mut world, &[24], &[]).unwrap(),
+            [kart::kart_runtime_layout() as f64]
+        );
     }
 
     #[test]

@@ -846,7 +846,9 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
                     .gauge(elapsed, allowed)
                     .map_err(|_| "Ability gauge rejected")?;
                 if value > 0. {
-                    command_native(self.driver.kernel(), 82, value, 0)?;
+                    self.driver
+                        .kernel()
+                        .physics(|phase| Ok(phase.add_gauge(value)))?;
                 }
             }
             self.driver.mode_inventory()?;
@@ -857,7 +859,9 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
                     .update(elapsed, allowed)
                     .map_err(|_| "Ability interval rejected")?
                 {
-                    command_native(self.driver.kernel(), 81, 0., 0)?;
+                    self.driver
+                        .kernel()
+                        .physics(|phase| Ok(phase.grant_booster()))?;
                 }
             }
         }
@@ -954,7 +958,9 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
             let count = result["compensate"].as_u64().unwrap_or(0);
             compensations = count;
             for _ in 0..count {
-                command_native(self.driver.kernel(), 81, 0., 0)?;
+                self.driver
+                    .kernel()
+                    .physics(|phase| Ok(phase.grant_booster()))?;
             }
             result["compensate"] = json!(0);
         }
@@ -1216,7 +1222,9 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
         let body = MagnetBody::from_words(&get_native(self.driver.kernel(), 0, 0, 18)?);
         let pressed = if let Some(magnet) = &mut self.state.magnet {
             let consumed = if active && down && !magnet.aiming_or_using() {
-                command_native(self.driver.kernel(), 26, 5., 0)? != 0
+                self.driver
+                    .kernel()
+                    .physics(|phase| Ok(phase.apply_magnet_press()))?
             } else {
                 false
             };
@@ -1519,15 +1527,6 @@ fn put_native<K: core::Kernel>(
         .buffer(1, kind, 0, offset, values.len(), Some(values))
         .map(|_| ())
 }
-fn command_native<K: core::Kernel>(
-    kernel: &mut K,
-    op: u32,
-    delta: f64,
-    parameter: u32,
-) -> Result<u32> {
-    kernel.command(op, delta, parameter)
-}
-
 fn teleport_checkpoint_native<K: core::Kernel>(
     driver: &mut openkart_simulation::race_driver::DriverKernel<'_, K>,
     transfer: &crate::race_transfer::Bindings,

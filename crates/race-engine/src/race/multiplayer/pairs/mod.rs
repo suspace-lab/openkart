@@ -1,5 +1,5 @@
 //! P3563 multiplayer kart contact policy for the resident remote fleet.
-use super::{command_native, get_native, number_or_zero, text_or_empty, Result};
+use super::{get_native, number_or_zero, text_or_empty, Result};
 use crate::{
     race_ai::{f, V},
     race_mode_physics::Giant,
@@ -304,7 +304,7 @@ impl Pairing {
                 let speed = f(remote.velocity.length() * f(3.6));
                 let result=giant.command(&json!({"op":"contact","otherMain":remote_giant.main,"speed":get_native(driver.kernel(),0,89,1)?[0],"otherSpeed":speed,"time":time,"suppressed":get_native(driver.kernel(),1,29,1)?[0]!=0.})).map_err(|_|"Native Giant kart contact rejected")?;
                 for _ in 0..result["compensate"].as_u64().unwrap_or(0) {
-                    command_native(driver.kernel(), 81, 0., 0)?;
+                    driver.kernel().physics(|phase| Ok(phase.grant_booster()))?;
                 }
                 let press = result["value"]["otherPressVisual"]
                     .as_bool()

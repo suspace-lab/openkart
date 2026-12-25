@@ -329,7 +329,10 @@ pub(crate) fn validate(packet: &[f64]) -> Result<()> {
 /// for the variable-length tail. Compatibility callers still receive one vector.
 #[cfg_attr(
     not(feature = "app-world"),
-    allow(dead_code, reason = "Standalone sessions consume only the persistent header")
+    allow(
+        dead_code,
+        reason = "Standalone sessions consume only the persistent header"
+    )
 )]
 pub struct FrameOutput {
     pub header: [f64; HEADER],
@@ -588,14 +591,12 @@ pub(crate) fn advance_in(
             scales(&mut k, &mut p, &mut events);
         }
         if k.flag(Flag::FullPhysicsBypass) {
-            k.values[kart_word::GAUGE_RATIO] = k.gauge_ratio();
-            k.values[kart_word::DRIFT_ENERGY] = k.n(RuntimeField::PendingGauge);
+            k.publish_gauge();
         }
         let commands = k.finish_frame(p[frame_word::TIME]);
         // The final presentation sync publishes these
         // after frame-tail rules, including special bcharge surfaces.
-        k.values[kart_word::GAUGE_RATIO] = k.gauge_ratio();
-        k.values[kart_word::DRIFT_ENERGY] = k.n(RuntimeField::PendingGauge);
+        k.publish_gauge();
         Ok(FrameOutput {
             header: p,
             elapsed,

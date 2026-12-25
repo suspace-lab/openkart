@@ -68,6 +68,7 @@ impl Charge {
         }
         amount
     }
+    #[cfg(feature = "app-world")]
     pub fn clear(&mut self) {
         self.pending.clear();
     }

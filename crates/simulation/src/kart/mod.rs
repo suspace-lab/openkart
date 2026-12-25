@@ -5,7 +5,6 @@
 use super::OwnerCell;
 use super::{cross, f, sub, v, V};
 mod boost_and_gauge;
-mod commands;
 pub(crate) mod drift_infinite;
 mod dynamics;
 pub(crate) mod layout;
@@ -352,7 +351,7 @@ pub fn magnet_force(origin: [f64; 3], target: [f64; 3]) -> [f64; 3] {
 }
 
 impl Kart {
-    fn finish_frame(&mut self, time: f64) -> u32 {
+    pub(crate) fn finish_frame(&mut self, time: f64) -> u32 {
         // Each item tick supplies a fresh force for all substeps of one frame.
         put(&mut self.values, EXTRA, [0.; 3]);
         self.charger_expiry(time);
@@ -410,12 +409,6 @@ impl Kart {
         a[RuntimeField::LocalUpSpeed.word()] = dot(v(a, VELOCITY), v(a, UP));
         a[RuntimeField::BodySpeed.word()] = length(v(a, VELOCITY));
     }
-}
-
-#[cfg(any(not(feature = "app-world"), test, feature = "test-fixtures"))]
-#[cfg_attr(not(feature = "app-world"), no_mangle)]
-pub extern "C" fn kart_kernel(operation: u32, delta: f64, parameter: u32) -> u32 {
-    KART.with(|cell| cell.borrow_mut().command(operation, delta, parameter))
 }
 
 // FNV-1a over storage:slot:name in canonical storage/slot order. A layout

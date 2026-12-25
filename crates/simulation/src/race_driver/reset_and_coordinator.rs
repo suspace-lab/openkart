@@ -66,12 +66,14 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             })?;
         }
         match code {
-            0..=3 => {
-                self.kernel.physics(|p| {
-                    p.driving_command(code, direction);
-                    Ok(())
-                })?;
-            }
+            0 | 1 => self.kernel.physics(|p| {
+                p.kart_mut().set_drift_pressed(code == 0, direction);
+                Ok(())
+            })?,
+            2 | 3 => self.kernel.physics(|p| {
+                p.kart_mut().set_forward_pressed(code == 2);
+                Ok(())
+            })?,
             4 if forward_reverse_swapped => {
                 self.kernel.physics(|p| {
                     p.start_button_boost();
@@ -94,7 +96,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             8 => return Ok(true),
             9 => {
                 self.kernel.physics(|p| {
-                    p.driving_command(4, 0.);
+                    p.kart_mut().try_instant_acceleration();
                     Ok(())
                 })?;
             }

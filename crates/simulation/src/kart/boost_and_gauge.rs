@@ -265,16 +265,17 @@ impl Kart {
             })
             .count() as f64;
     }
-    pub(super) fn consume_item(&mut self, item: f64) -> u32 {
+    #[cfg(feature = "app-world")]
+    pub(super) fn consume_item(&mut self, item: f64) -> bool {
         if self.flag(Flag::RaceMotionLocked)
             || self.flag(Flag::FullPhysicsBypass)
             || self.values[kart_word::SLOT_DISABLED] != 0.0
             || self.values[kart_word::SPEED_SLOTS] != item
         {
-            return 0;
+            return false;
         }
         self.remove_first_slot();
-        1
+        true
     }
     fn publish_booster_hud_event(&mut self, duration_ms: Option<u32>) {
         self.booster_hud_event = Some(BoosterHudEvent {
@@ -286,6 +287,7 @@ impl Kart {
         });
     }
 
+    #[cfg(feature = "app-world")]
     pub(super) fn cancel_booster_hud(&mut self) {
         if self
             .booster_hud_event
@@ -352,6 +354,7 @@ impl Kart {
         }
         1
     }
+    #[cfg(feature = "app-world")]
     pub(super) fn start_booster(&mut self) {
         let duration = max(
             0.0,
@@ -361,6 +364,7 @@ impl Kart {
     }
     // State 1 replaces the current timed state. The caller of a race start
     // additionally requires idle, while item recovery may replace a drift boost.
+    #[cfg(feature = "app-world")]
     pub(super) fn request_start_boost(&mut self, duration: f64, recovery: bool) {
         let previous = self.n(RuntimeField::PhysicsState);
         if recovery {
@@ -427,63 +431,53 @@ impl Kart {
         self.values[kart_word::BOOST_SECONDS] = 0.0;
         event
     }
-    pub(super) fn driving_command(&mut self, command: u32, direction: f64) -> u32 {
-        match command {
-            0 => {
-                if self.values[kart_word::GRIP_MODE] != 0.0 {
-                    return 0;
-                }
-                if self.n(RuntimeField::DriftDecay) <= 0.0 {
-                    self.flags[Flag::ActiveDrift as usize] = 1;
-                    self.flags[Flag::TriggerPhase as usize] = 1;
-                    self.flags[Flag::DriftTailLatch as usize] =
-                        if self.n(RuntimeField::LocalForwardSpeed) > 0.0 {
-                            1
-                        } else {
-                            0
-                        };
-                    // Classic physics and grades 4–5 do not queue an airborne
-                    // drift request.
-                    if !self.flag(Flag::ContactWorking)
-                        && self.values[kart_word::CLASSIC_PHYSICS] == 0.0
-                        && self.values[kart_word::AIRBORNE_DRIFT_REQUEST] == 0.0
-                    {
-                        self.flags[Flag::DelayedDriftRequest as usize] = 1;
-                    }
-                }
-                self.values[kart_word::DRIFT_DIRECTION] = direction;
-                16
+    pub(crate) fn set_drift_pressed(&mut self, pressed: bool, direction: f64) {
+        if self.values[kart_word::GRIP_MODE] != 0. {
+            return;
+        }
+        if !pressed {
+            self.stop_drift();
+            return;
+        }
+        if self.n(RuntimeField::DriftDecay) <= 0.0 {
+            self.flags[Flag::ActiveDrift as usize] = 1;
+            self.flags[Flag::TriggerPhase as usize] = 1;
+            self.flags[Flag::DriftTailLatch as usize] =
+                if self.n(RuntimeField::LocalForwardSpeed) > 0.0 {
+                    1
+                } else {
+                    0
+                };
+            // Classic physics and grades 4–5 do not queue an airborne
+            // drift request.
+            if !self.flag(Flag::ContactWorking)
+                && self.values[kart_word::CLASSIC_PHYSICS] == 0.0
+                && self.values[kart_word::AIRBORNE_DRIFT_REQUEST] == 0.0
+            {
+                self.flags[Flag::DelayedDriftRequest as usize] = 1;
             }
-            1 => {
-                if self.values[kart_word::GRIP_MODE] == 0.0 {
-                    self.stop_drift();
-                }
-                0
-            }
-            2 => {
-                self.flags[Flag::ForwardOneShot as usize] = 1;
-                self.start_button_boost()
-            }
-            3 => {
-                if self.n(RuntimeField::PhysicsState) < 13.0
-                    || self.n(RuntimeField::PhysicsState) > 16.0
-                {
-                    self.set(RuntimeField::PhysicsState, 0.0);
-                    self.set(RuntimeField::StateRemainingMs, 0.0);
-                    self.values[kart_word::BOOST_SECONDS] = 0.0;
-                }
-                0
-            }
-            4 => {
-                if self.values[kart_word::INST_ACCEL_GAUGE_LENGTH] > 0.0
-                    && self.n(RuntimeField::InstantGauge)
-                        >= self.values[kart_word::INST_ACCEL_GAUGE_MIN_USABLE]
-                {
-                    self.flags[Flag::InstantAccelerationActive as usize] = 1;
-                }
-                0
-            }
-            _ => u32::MAX,
+        }
+        self.values[kart_word::DRIFT_DIRECTION] = direction;
+    }
+    pub(crate) fn set_forward_pressed(&mut self, pressed: bool) {
+        if pressed {
+            self.flags[Flag::ForwardOneShot as usize] = 1;
+            self.start_button_boost();
+        } else if self.n(RuntimeField::PhysicsState) < 13.0
+            || self.n(RuntimeField::PhysicsState) > 16.0
+        {
+            self.set(RuntimeField::PhysicsState, 0.0);
+            self.set(RuntimeField::StateRemainingMs, 0.0);
+            self.values[kart_word::BOOST_SECONDS] = 0.0;
+        }
+    }
+    #[cfg(any(test, feature = "app-world"))]
+    pub(crate) fn try_instant_acceleration(&mut self) {
+        if self.values[kart_word::INST_ACCEL_GAUGE_LENGTH] > 0.0
+            && self.n(RuntimeField::InstantGauge)
+                >= self.values[kart_word::INST_ACCEL_GAUGE_MIN_USABLE]
+        {
+            self.flags[Flag::InstantAccelerationActive as usize] = 1;
         }
     }
     pub(super) fn instant_wall(&mut self, now: u32) {
@@ -831,6 +825,7 @@ impl Kart {
         self.values[kart_word::DUAL_REMAINING] = maximum - elapsed;
         true
     }
+    #[cfg(feature = "app-world")]
     pub(super) fn arm_dual(&mut self) {
         if (self.n(RuntimeField::PhysicsState) == 3.0 || self.n(RuntimeField::PhysicsState) == 4.0)
             && self.refresh_dual()
@@ -986,6 +981,7 @@ impl Kart {
             self.values[kart_word::SLOT_DISABLED + i] = 0.0;
         }
     }
+    #[cfg(feature = "app-world")]
     pub(super) fn mode_inventory(&mut self) -> bool {
         if self.mode[mode_word::POLICY_ENABLED] != 0.
             && self.mode[mode_word::FORCED_ANGULAR_MODE] != 0.
@@ -1028,23 +1024,6 @@ impl Kart {
         self.recount_boosters();
         true
     }
-    /// KartControls.startItemBoost: SuperShield49f9e1 guards state/forward;
-    /// Siren4a039b requests the same 3000ms boost directly.
-    pub(super) fn item_boost(&mut self, siren: bool, forward: f64) -> u32 {
-        let state = self.n(RuntimeField::PhysicsState);
-        if self.flag(Flag::RaceMotionLocked)
-            || self.flag(Flag::FullPhysicsBypass)
-            || !siren && (![0.0, 18.0].contains(&state) || !(forward > 0.0))
-        {
-            return 0;
-        }
-        self.values[kart_word::BOOST_DURATION] = 3000.0;
-        self.set(RuntimeField::PhysicsState, 3.0);
-        self.flags[Flag::DualActiveSpeedLocked as usize] = 0;
-        self.set(RuntimeField::StateRemainingMs, 3000.0);
-        self.values[kart_word::BOOST_SECONDS] = 3.0;
-        1
-    }
     pub(super) fn normal_booster_with_charger(&mut self, held: bool) -> u32 {
         let started = self.normal_booster(held);
         if started != 0 && !self.flag(Flag::RaceMotionLocked) {
@@ -1056,17 +1035,16 @@ impl Kart {
         self.values[kart_word::GAUGE_RATIO] = self.gauge_ratio();
         self.values[kart_word::DRIFT_ENERGY] = self.n(RuntimeField::PendingGauge);
     }
-    pub(super) fn apply_pair_impulse(&mut self, strength: f64, angular: bool) {
+    #[cfg(feature = "app-world")]
+    pub(super) fn apply_pair_impulse(&mut self, strength: f64) {
         let linear = v(&self.values, kart_word::NORMAL);
         plus(&mut self.values, VELOCITY, linear);
-        if angular {
-            let impulse = v(&self.values, kart_word::CONTACT_MOTION);
-            plus(&mut self.values, ANGULAR, impulse);
-            self.flags[Flag::CollisionMotionHit as usize] = 1;
-            let motion = max(self.n(RuntimeField::CollisionMotionStrength), strength);
-            let audio = max(self.n(RuntimeField::CollisionAudioStrength), strength);
-            self.set(RuntimeField::CollisionMotionStrength, motion);
-            self.set(RuntimeField::CollisionAudioStrength, audio);
-        }
+        let impulse = v(&self.values, kart_word::CONTACT_MOTION);
+        plus(&mut self.values, ANGULAR, impulse);
+        self.flags[Flag::CollisionMotionHit as usize] = 1;
+        let motion = max(self.n(RuntimeField::CollisionMotionStrength), strength);
+        let audio = max(self.n(RuntimeField::CollisionAudioStrength), strength);
+        self.set(RuntimeField::CollisionMotionStrength, motion);
+        self.set(RuntimeField::CollisionAudioStrength, audio);
     }
 }

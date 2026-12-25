@@ -19,6 +19,60 @@ fn bindings(surfaces: &[&str]) -> serde_json::Value {
     serde_json::json!({"surfaces":surfaces,"events":[],"movingRoadId":null,"railCaptureDistance":null})
 }
 #[test]
+fn driving_edges_preserve_grip_drift_direction_and_protected_release_states() {
+    let mut world = World::new();
+    let mut raw = route_fixture(&mut world, 0.);
+    core::with_kernel(&mut world, |kernel| {
+        let mut driver = raw.with_kernel(kernel);
+        let input = [0.; 8];
+        driver.driving_command(0, -0.75, &input, false, false)?;
+        assert!(driver.flag(Flag::ActiveDrift)?);
+        assert_eq!(driver.values(kart_word::DRIFT_DIRECTION, 1)?, [-0.75]);
+        driver.put(kart_word::GRIP_MODE, &[1.])?;
+        driver.driving_command(1, 0., &input, false, false)?;
+        driver.driving_command(0, 0.5, &input, false, false)?;
+        assert!(driver.flag(Flag::ActiveDrift)?);
+        assert_eq!(driver.values(kart_word::DRIFT_DIRECTION, 1)?, [-0.75]);
+        driver.put(kart_word::GRIP_MODE, &[0.])?;
+        driver.driving_command(1, 0., &input, false, false)?;
+        assert!(!driver.flag(Flag::ActiveDrift)?);
+        for state in [12., 13., 16., 17.] {
+            driver.put(RuntimeField::PhysicsState.word(), &[state, 450.])?;
+            driver.driving_command(3, 0., &input, false, false)?;
+            let expected = if (13. ..=16.).contains(&state) {
+                [state, 450.]
+            } else {
+                [0.; 2]
+            };
+            assert_eq!(
+                driver.values(RuntimeField::PhysicsState.word(), 2)?,
+                expected
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn instant_acceleration_uses_its_own_key_and_inclusive_gauge_threshold() {
+    let mut world = World::new();
+    let mut raw = route_fixture(&mut world, 0.);
+    core::with_kernel(&mut world, |kernel| {
+        let mut driver = raw.with_kernel(kernel);
+        driver.put(kart_word::INST_ACCEL_GAUGE_LENGTH, &[1000.])?;
+        driver.put(kart_word::INST_ACCEL_GAUGE_MIN_USABLE, &[500.])?;
+        for (code, gauge, active) in [(9, 499., false), (4, 500., false), (9, 500., true)] {
+            driver.put(RuntimeField::InstantGauge.word(), &[gauge])?;
+            driver.driving_command(code, 0., &[0.; 8], false, false)?;
+            assert_eq!(driver.flag(Flag::InstantAccelerationActive)?, active);
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn start_booster_preserves_remaining_time_on_a_second_forward_press() {
     let mut world = World::new();
 

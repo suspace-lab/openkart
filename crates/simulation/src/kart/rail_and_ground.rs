@@ -647,6 +647,7 @@ impl Kart {
             self.values[kart_word::DRIFT_DIRECTION] = 0.0;
         }
     }
+    #[cfg(feature = "app-world")]
     pub(super) fn can_reorder(&self) -> bool {
         self.values[kart_word::TEAM_BOOSTER] != 0.0
             && self.values[kart_word::SPEED_SLOT_COUNT] >= 2.0
@@ -658,6 +659,7 @@ impl Kart {
             && self.values[kart_word::SPEED_SLOTS + 1] != -1.0
             && self.values[kart_word::SPEED_SLOTS] != self.values[kart_word::SPEED_SLOTS + 1]
     }
+    #[cfg(feature = "app-world")]
     pub(super) fn reorder(&mut self) -> bool {
         if !self.can_reorder() {
             return false;
@@ -695,6 +697,7 @@ impl Kart {
         self.recount_boosters();
         granted
     }
+    #[cfg(feature = "app-world")]
     pub(super) fn add_gauge(&mut self, fraction: f64) {
         let maximum = f(max(self.values[kart_word::DRIFT_MAX_GAUGE], 1.0));
         self.set(

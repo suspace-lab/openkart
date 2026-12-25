@@ -399,9 +399,7 @@ mod presentation_tests {
                     "peers":[{"playerId":"lead","position":{"x":x,"y":0,"z":0},"forward":{"x":1,"y":0,"z":0}}]
                 })).unwrap();
                 let force = core::with_kernel(world, |kernel| {
-                    kernel.buffer(1, 0, 0, 128, 3, Some(&[0.; 3]))?;
-                    kernel.command(8, 0.002, 0)?;
-                    Ok(kernel.buffer(1, 0, 0, 130, 1, None)?[0])
+                    kernel.physics(|phase| Ok(phase.probe_longitudinal_force(0.002)[2]))
                 })
                 .unwrap();
                 assert_eq!(force, f(2000. * scale.as_f64().unwrap()));

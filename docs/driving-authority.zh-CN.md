@@ -20,7 +20,7 @@
 | 车辆协调 | 同文件的 coordinator_with_handlers 组织输入、上一帧已提交的障碍快照、物理推进和路线事件 | [Kernel::drive_frame](../crates/simulation/src/app_runtime/native_kernel.rs) 连接车辆实例。计时、剧情和多人提供不同回调 |
 | 数值推进 | [outer_frame::advance_in](../crates/simulation/src/kart/substep/outer_frame.rs) 将正常行驶时间切成最多 2 ms 的子步。[Step::begin_in、resume_in](../crates/simulation/src/kart/substep/mod.rs) 按序执行接触查询和积分 | [dynamics](../crates/simulation/src/kart/dynamics.rs) 负责悬挂、阻力、速度、转向和姿态等计算。保持单精度舍入顺序、剩余时间和物理暂停期间的计时 |
 | 车辆间碰撞 | [p3563_pair_response](../crates/rules/src/scenario_ai/collision.rs) 求碰撞响应，[PhysicsPhase::apply_pair_impulse](../crates/simulation/src/kart/substep/native.rs) 写入线速度、角速度和碰撞标记 | [同场多车](../crates/race-engine/src/race/multiplayer/pairs/grid.rs) 先固定所有车辆的姿态再累计冲量。[多人远端对手](../crates/race-engine/src/race/multiplayer/pairs/mod.rs) 按接触顺序逐次处理，只改变本车 |
-| 测试与底层操作 | 驾驶测试和正式比赛均通过 [KernelParams](../crates/simulation/src/app_runtime/native_kernel.rs) 访问当前世界的车辆。独立参数探针 [driving_probe](../crates/simulation/src/kart/driving_probe.rs) 直接调用车辆算法 | [数字操作分发](../crates/simulation/src/kart/commands.rs) 仍有独立用途，例如 SimSession 使用操作 30。移除编号前分别核对调用方和算法本身 |
+| 测试与底层操作 | 驾驶测试和正式比赛均通过 [KernelParams](../crates/simulation/src/app_runtime/native_kernel.rs) 访问当前世界的车辆。独立参数探针 [driving_probe](../crates/simulation/src/kart/driving_probe.rs) 直接调用车辆算法 | 车辆算法直接接收具名参数。比赛按键、场景和赛道批处理各自保留协议编号，见 B4 |
 
 ### 竞速加速
 
@@ -82,5 +82,32 @@
 | 回归位置 | 保留的依据 |
 | --- | --- |
 | [驾驶内核](../crates/simulation/src/app_runtime/native_kernel.rs) | [参考数据](../crates/simulation/src/app_runtime/driver_frame_bits.json) 来自提交 `1d0d95f` 的旧路径。五次推进覆盖正常、同时间戳和时间回退，第六次在规则回调中主动失败。按顺序从全零开始应用每组变更，每条记录依次为缓冲区序号、偏移和 f64 原始位。逐次比较 13 组完整缓冲区，另查回调顺序和失败后的状态 |
-| [碰撞写入](../crates/simulation/src/kart/substep/native.rs) | 两处比赛入口均直接调用 apply_pair_impulse。保留数字操作 77 做逐位对照，检查 512 个车辆数值与 35 个标记 |
+| [碰撞写入](../crates/simulation/src/kart/substep/native.rs) | 两处比赛入口均直接调用 apply_pair_impulse。B4 移除操作 77 前用旧分派器核对预期值。现在逐位检查 512 个车辆数值与 35 个标记，包括冲量暂存区、负零和碰撞强度 |
 | [同场接触](../crates/race-host/src/world_session/m4b_contact.rs) | 检查正碰、追尾、侧碰、多车同时接触、复位、完赛与检查点恢复。累计冲量后将本车最终速度写回本帧 |
+
+## B4　车辆物理数字命令退役
+
+提交 `b8e8efc` 的 `crates/simulation/src/kart/commands.rs` 包含全部 90 个旧操作（0–91，缺 25、29）。旧的 C 入口、内核转发和分派表已删除。[模拟批处理](../crates/simulation/src/app_runtime/mod.rs) 的外层编号 23 原来转发这些操作，现保留空位。包含该编号的批次在执行前整批拒绝。[主机名称表](../crates/race-host/src/host/engine.rs) 按原下标读取，跳过空位。车辆缓冲区布局、后续操作编号和按键协议均未改变。
+
+### 比赛入口
+
+| 旧编号 | 当前调用与规则 |
+| --- | --- |
+| 26 | [多人磁铁](../crates/race-engine/src/race/multiplayer/mod.rs) 在允许操作、按下且尚未瞄准或使用时调用 [apply_magnet_press](../crates/simulation/src/kart/substep/native.rs)。首槽必须是 5，槽位禁用、运动锁或物理旁路都会阻止消耗。成功后槽位与禁用标记一起前移并重算氮气数量 |
+| 30 | [比赛按键](../crates/simulation/src/race_driver/reset_and_coordinator.rs) 与 [SimSession](../crates/simulation/src/session.rs) 共用 [set_drift_pressed、set_forward_pressed](../crates/simulation/src/kart/boost_and_gauge.rs)。独立模拟仅在漂移按键变化时传入原始方向，小喷请求走油门按下。比赛键 9 直接调用 try_instant_acceleration，键 4 仍表示倒车按下 |
+| 81 | 随机能力与巨人补偿（包括[碰撞补偿](../crates/race-engine/src/race/multiplayer/pairs/mod.rs)）调用 [grant_booster](../crates/simulation/src/kart/rail_and_ground.rs)。依次尝试第一个可用空槽，按模式填 5 或 6。满槽时本次不发放，保留原有补偿次数与顺序 |
+| 82、83 | 随机能力的正增量走 add_gauge，按原单精度顺序计算并封顶。[外层帧](../crates/simulation/src/kart/substep/outer_frame.rs) 和库存刷新共用 publish_gauge。保留物理旁路下的提前发布及帧尾再次发布 |
+
+**异常输入。** 槽数只允许 1、2、3。原操作 26 在槽数无效时返回无符号最大值，磁铁调用方用非零判定，仍向按键逻辑传入真且库存不变。81 在这种情况下不写入，82 不依赖槽数。该差异已在旧分派器上实测并由[回归测试](../crates/simulation/src/kart/substep/native.rs)固定，不能据此推断原版允许无效槽数。
+
+### 旧算法去向与保留依据
+
+| 旧编号 | 现有权威实现和历史差异 |
+| --- | --- |
+| 0–12、21、24、68–74、85–89 | [子步](../crates/simulation/src/kart/substep/mod.rs) 组织车轮、地面、空气、碰撞与积分。87–89 曾组合接触、速度集气和姿态收尾，正式顺序由 begin_in、resume_in 决定。9 的显示速度换算由 [finish_frame](../crates/simulation/src/kart/mod.rs) 负责 |
+| 13–20、22–23、27–28、31–51、79–80、90 | [加速与集气](../crates/simulation/src/kart/boost_and_gauge.rs)、[动力学](../crates/simulation/src/kart/dynamics.rs)、[换序](../crates/simulation/src/kart/rail_and_ground.rs) 和帧尾仍使用底层算法。22、23、42、43 曾批量推进计时、集气和撞墙事件。39、40 的低位、高位和障碍复位计时由子步使用实际接触结果更新 |
+| 52–67、75 | 轨道、特殊接触、地面加速由子步和外层帧驱动。55 判断轨道返回计时严格小于零。67 是地面类型 13 的临时加速度 6000 与阻力 0.5。75 沿前向施加地面加速，剩余毫秒减去子步秒数乘 1000 后最低为零。正式路径使用 Step 的 GROUND_BOOST_MS，旧车辆偏移 419 不再写入 |
+| 76–78、84 | 76 的障碍压制到期由外层帧处理，恢复缩放看当前模式，旧入口读车辆偏移 420。77 的正式调用均写入线冲量与角冲量，旧的仅线冲量选项无消费者。78 的事件缩放仍将线速度除以 4、角速度除以 5 并设置重力除数。84 单独写车辆偏移 415 的集气投影没有消费者 |
+| 91 | 超级盾牌与警灯的旧加速判定只在该入口可达，详见[道具清单中的 B4 记录](item-authority.zh-CN.md#b4-超级盾牌与警灯的加速依据)。未改动正式比赛的道具效果 |
+
+[能力测试](../crates/simulation/src/kart/capability_tests.rs)直接调用计时、集气、充能和双加速算法。[按键测试](../crates/simulation/src/race_driver/observation_tests.rs)覆盖抓地模式、漂移方向、松油门保护区间和瞬间加速阈值。[受击测试](../crates/simulation/src/race_driver/reactions/tests.rs)继续核对磁铁力与雪人阻力。[尾流测试](../crates/race-engine/src/race/slipstream.rs)使用仅在测试夹具中启用的纵向力探针。

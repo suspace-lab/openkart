@@ -249,7 +249,7 @@ pub fn simulate_driving_probe(values: &[f64; LEN], probe: DrivingProbe) -> f64 {
         }
         DrivingProbe::InstantAcceptance => {
             kart.set(RuntimeField::InstantGauge, 700.0);
-            kart.command(30, 0.0, 4);
+            kart.try_instant_acceleration();
             if kart.flag(Flag::InstantAccelerationActive) {
                 1.0
             } else {

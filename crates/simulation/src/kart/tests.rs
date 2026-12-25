@@ -51,15 +51,15 @@ mod animal_booster {
     fn item_race_uses_animal_duration_and_counts_the_rest() {
         let mut kart = armed(31.0, true);
         kart.values[super::C + 78] = f64::from(4123.9_f32);
-        assert_eq!(kart.command(27, 0.0, 0), 1);
+        assert_eq!(kart.normal_booster_with_charger(false), 1);
         assert_eq!(kart.n(RuntimeField::PhysicsState), 3.0);
         assert_eq!(kart.n(RuntimeField::StateRemainingMs), 4123.0);
         assert_eq!(kart.values[kart_word::SPEED_SLOTS], 31.0);
         assert_eq!(kart.values[kart_word::NITRO_COUNT], 1.0);
-        kart.command(13, 4122.0, 0);
+        kart.state_timer(4122.0);
         assert_eq!(kart.n(RuntimeField::PhysicsState), 3.0);
         assert_eq!(kart.n(RuntimeField::StateRemainingMs), 1.0);
-        kart.command(13, 1.0, 0);
+        kart.state_timer(1.0);
         assert_eq!(kart.n(RuntimeField::PhysicsState), 0.0);
         assert_eq!(kart.n(RuntimeField::StateRemainingMs), 0.0);
     }
@@ -67,7 +67,7 @@ mod animal_booster {
     #[test]
     fn animal_slot_stays_without_an_item_race() {
         let mut kart = armed(31.0, false);
-        assert_eq!(kart.command(27, 0.0, 0), 0);
+        assert_eq!(kart.normal_booster_with_charger(false), 0);
         assert_eq!(kart.values[kart_word::SPEED_SLOTS], 31.0);
         assert_eq!(kart.n(RuntimeField::PhysicsState), 0.0);
     }

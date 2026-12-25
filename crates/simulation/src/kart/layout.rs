@@ -87,11 +87,13 @@ pub(crate) enum RuntimeField {
     EventScaleMode = 82,
     TeamGaugeSettledAtMs = 83,
     DualReadyRemainingMs = 84,
+    #[cfg(feature = "app-world")]
     SpeedSlotReorderedAtMs = 85,
     CatchupDragScale = 86,
     CatchupSteeringScale = 87,
     DraftAccelerationScale = 88,
     ChargerDurationScale = 89,
+    #[cfg(feature = "app-world")]
     TachometerMainDrainAtMs = 90,
     InstantGaugeRecoveryRate = 91,
     InstantGaugeRecoveryRemaining = 92,
@@ -138,6 +140,7 @@ pub(crate) enum Flag {
     PressProtected1C0 = 29,
     AutomaticResetRequest = 30,
     VisualScaleRestorePending = 31,
+    #[cfg(feature = "app-world")]
     SpeedSlotReorderedEdge = 32,
     DualActiveSpeedLocked = 33,
     P3553CrashEffectRequest = 34,
@@ -303,12 +306,9 @@ pub(crate) mod kart_word {
     pub(crate) const CONTACT_NORMAL_SPEED: usize = 412;
     pub(crate) const BOOST_DURATION: usize = 413;
     pub(crate) const DUAL_REMAINING: usize = 414;
-    pub(crate) const PROJECTED_GAUGE: usize = 415;
     pub(crate) const TEAM_QUEUE_APPEND: usize = 416;
     pub(crate) const SPECIAL_QUERY_COUNT: usize = 417;
     pub(crate) const RECOVERY_HIT_COUNT: usize = 418;
-    pub(crate) const RHYTHM_BOOST_MS: usize = 419;
-    pub(crate) const RHYTHM_BOOST_TRIGGER: usize = 420;
     pub(crate) const FINAL_PHYSICS_STATE: usize = 424;
     pub(crate) const FINAL_DISPLAY_SPEED: usize = 425;
     pub(crate) const FINAL_DUAL_MODE: usize = 426;

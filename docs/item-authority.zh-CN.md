@@ -715,3 +715,13 @@ cargo test --locked -p openkart-rules -p openkart-race-host -p openkart-simulati
 ```
 
 核对 [范围向量](../crates/rules/tests/fixtures/classic-item-authority-vectors.json) 的 `ufoRadius`、[房间与剧情共用的规则测试](../crates/rules/src/race_items/tests/area_effects.rs) 和[已归档的 EMP 用例](item-retirement-cases.zh-CN.md)。半径边界包含在范围内，计算需保留各步单精度舍入。
+
+## B4 超级盾牌与警灯的加速依据
+
+**正式比赛。** [道具核心](../crates/rules/src/race_items/mod.rs) 为 SuperShield 和两种警灯发出 `Action::Boost`，时长取 `d.use_ms + d.life("siren")`。[同场车辆](../crates/race-host/src/world_session/items.rs)与[剧情玩家](../crates/race-host/src/story/items.rs)交给 [ItemReaction::Boost](../crates/simulation/src/race_driver/reactions.rs)。受击眩晕时不启动，其他情况由 story_booster 调用 apply_booster。剧情 NPC 另由剧情分支接收加速。B4 未改变这些规则。
+
+**保留线索。** 提交 `b8e8efc` 的 `crates/simulation/src/kart/boost_and_gauge.rs` 中，`Kart::item_boost` 仅由旧物理操作 91 调用。注释标出 `KartControls.startItemBoost`、SuperShield 的 `0x49F9E1` 和 Siren 的 `0x4A039B`。这些地址来自旧实现，本轮未重新核对对应原版版本。
+
+- 两者在 RaceMotionLocked 或 FullPhysicsBypass 时均拒绝。超级盾牌另要求物理状态为 0 或 18 且前进输入严格大于零。警灯跳过这两项检查。
+- 成功时写入状态 3，BOOST_DURATION 与 StateRemainingMs 均为 3000，BOOST_SECONDS 为 3，清除 DualActiveSpeedLocked。旧方法本身没有发布 HUD 事件或累加氮气、充能使用次数。
+- 后续若对齐 P3563，应先复核调用方是否另行处理时长、按键判定和计数，再决定是否调整正式路径。旧代码中的固定时长不作为本次玩法变更依据。

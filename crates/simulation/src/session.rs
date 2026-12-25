@@ -752,11 +752,11 @@ impl SimSession {
         ]);
         if input.drift_pressed != self.frame.drift_held {
             self.kart
-                .command(30, input.raw_steering, u32::from(!input.drift_pressed));
+                .set_drift_pressed(input.drift_pressed, input.raw_steering);
             self.frame.drift_held = input.drift_pressed;
         }
         if input.small_boost_pressed {
-            self.kart.command(30, 0., 2);
+            self.kart.set_forward_pressed(true);
         }
         if input.use_booster {
             self.step.io[step_word::SEAMLESS_BOOST_REQUEST] = 1.;

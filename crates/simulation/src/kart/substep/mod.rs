@@ -1653,7 +1653,7 @@ mod contact_policy_tests {
                 assert_eq!(step.io[step_word::SEAMLESS_BOOST_STARTED], 1.);
                 assert_eq!(step.io[step_word::SEAMLESS_BOOST_REQUEST], 0.);
             } else {
-                assert_eq!(kart.command(27, 0., 0), 1);
+                assert_eq!(kart.normal_booster_with_charger(false), 1);
             }
             assert_eq!(kart.values[kart_word::SPEED_SLOTS], -1.);
             assert!(!kart.flag(Flag::ChargerActive));
