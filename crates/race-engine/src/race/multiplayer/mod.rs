@@ -1023,14 +1023,6 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
         let time = number_or_zero(&c["time"]);
         let mut value = Value::Null;
         match text_or_empty(&c["op"]) {
-            "ai-item" => {
-                let fleet = self.state.ai.as_ref().ok_or("Native AI fleet missing")?;
-                self.ai_context.item_command(
-                    fleet,
-                    text_or_empty(&c["player"]),
-                    race_ai::ItemRequest::from_wire(&c["command"]),
-                )?;
-            }
             "configure-collisions" => {
                 if self.state.pairing.is_some() {
                     return Err("Native collision owner already bound");
@@ -1412,39 +1404,6 @@ pub(crate) fn driver_command_native<K: core::Kernel>(
             phase.clear_pending_start();
             Ok(())
         })?,
-        "ai-local-effects" => {
-            match text_or_empty(&c["action"]) {
-                "hit" => {
-                    if giant.is_some() && text_or_empty(&c["name"]) == "robotBeam" {
-                        return Err("Invalid native item body scale");
-                    }
-                    let event = c["eventId"]
-                        .as_u64()
-                        .filter(|v| *v <= u32::MAX as u64)
-                        .ok_or("Invalid native item effect identity")?
-                        as u32;
-                    let until = c["until"]
-                        .as_f64()
-                        .ok_or("Invalid native item effect deadline")?;
-                    driver.local_item_hit(
-                        text_or_empty(&c["name"]),
-                        event,
-                        until,
-                        c["at"].as_f64(),
-                    )?;
-                }
-                "update" => driver.local_item_update(
-                    c["time"]
-                        .as_f64()
-                        .ok_or("Invalid native item effect clock")?,
-                )?,
-                "dispose" => driver.dispose_local_items()?,
-                "observe" => {}
-                _ => return Err("Invalid native item effect action"),
-            }
-            let state = driver.local_item_effects_state();
-            value = json!({"frostFactor":state[0],"frostCount":state[1],"lockCount":state[2],"robotActive":state[3]!=0.,"locked":state[4]!=0.,"flattened":state[5]!=0.});
-        }
         "track-reset" => driver.reset_track_render()?,
         "track-rebase" => driver.rebase_moving_road()?,
         "clear-giant-effects" => {

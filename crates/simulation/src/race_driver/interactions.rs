@@ -514,7 +514,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         Ok(())
     }
     pub fn map_press(&mut self, action: u32, time: f64) {
-        self.driver.local_item_effects.reactions.press(action, time);
+        self.driver.reactions.press(action, time);
         for item in &mut self.driver.maps {
             item.press(action, time);
         }
@@ -567,7 +567,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             Ok(())
         })?;
         self.driver.packet.clone_from(&self.driver.initial.packet);
-        self.driver.local_item_effects = Default::default();
+        self.driver.reactions = Default::default();
         self.driver.wrong_way.reset();
         self.kernel.drift_initialize()?;
         self.capability_io()?;

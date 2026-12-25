@@ -218,9 +218,6 @@ impl PhysicsPhase<'_> {
     pub fn flags_mut(&mut self) -> &mut [u8; crate::kart::FLAG_LEN] {
         &mut self.kart.flags
     }
-    pub fn hard_press(&mut self, packet: &mut [f64], events: &mut Vec<f64>) {
-        super::outer_frame::press(self.step, self.kart, packet, 1, events);
-    }
     pub fn item_recovery_boost(&mut self) {
         self.kart.request_start_boost(1000., true);
     }

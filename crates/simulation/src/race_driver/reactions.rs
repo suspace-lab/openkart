@@ -2,6 +2,7 @@
 //! Only the motion track is sampled here. The renderer owns its own scene clock.
 use super::{kart_word, DriverKernel, Recovery, RuntimeField};
 use crate::app_runtime::{Kernel, Result};
+use crate::kart::layout::Flag;
 use crate::track::MapItemKind;
 
 /// Both the authoritative request validator and the driving simulation use
@@ -135,27 +136,45 @@ impl Reactions {
 impl super::Driver {
     /// Effective control directions only. The raw held keys remain untouched.
     pub fn item_reversal(&self, at: f64) -> [bool; 2] {
-        self.local_item_effects
-            .reactions
+        self.reactions
             .reverse_until
             .map(|until| until > 0 && at < f64::from(until))
     }
 
     pub fn item_stunned(&self) -> bool {
-        self.local_item_effects.reactions.hit.is_some()
+        self.reactions.hit.is_some()
     }
 }
 
 impl<K: Kernel> DriverKernel<'_, K> {
+    pub fn item_contact_state(&mut self) -> Result<(bool, bool)> {
+        let interaction = self.driver.interaction;
+        self.kernel.physics(|phase| {
+            Ok((
+                !phase.flag(Flag::FullPhysicsBypass) && interaction,
+                phase.flag(Flag::DriveSteeringSuppressed),
+            ))
+        })
+    }
+    fn local_item_body_scale(&mut self, scale: f64, animate: bool) -> Result<()> {
+        self.driver.packet.set_target_scale(crate::f(scale));
+        self.put(RuntimeField::EventScaleAnchorMs.word(), &[0.])?; // eventScaleAnchorMs
+        self.put(RuntimeField::EventScaleMode.word(), &[animate as u8 as f64])?; // eventScaleMode
+        if !animate {
+            self.driver.packet.set_current_scales(crate::f(scale));
+        }
+        Ok(())
+    }
+
     pub fn item_reaction(&mut self, command: ItemReaction) -> Result<Option<[f64; 16]>> {
         match command {
             ItemReaction::EscapeTalisman { until } => {
-                if let Some(hit) = &mut self.local_item_effects.reactions.hit {
+                if let Some(hit) = &mut self.reactions.hit {
                     hit.life_ms = until.saturating_sub(hit.at);
                 }
                 Ok(None)
             }
-            ItemReaction::Observe => Ok(self.local_item_effects.reactions.hit.map(|h| h.anchor)),
+            ItemReaction::Observe => Ok(self.reactions.hit.map(|h| h.anchor)),
             ItemReaction::Boost { life_ms } => {
                 if !self.item_stunned() {
                     self.kernel.physics(|p| {
@@ -182,7 +201,7 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 // and of the visual scale deadline shared by repeated hits.
                 self.add_drag(until, DragSource::Generic)?;
                 self.local_item_body_scale(0.5, false)?;
-                let deadline = &mut self.local_item_effects.reactions.shrink_until;
+                let deadline = &mut self.reactions.shrink_until;
                 *deadline = Some(until.max(deadline.unwrap_or_default()));
                 Ok(None)
             }
@@ -191,7 +210,7 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 longitudinal,
             } => {
                 let expiry =
-                    &mut self.local_item_effects.reactions.reverse_until[usize::from(longitudinal)];
+                    &mut self.reactions.reverse_until[usize::from(longitudinal)];
                 *expiry = until.max(*expiry);
                 Ok(None)
             }
@@ -207,7 +226,7 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 Ok(None)
             }
             ItemReaction::AreaUfo { until } => {
-                let drag = &mut self.driver.local_item_effects.reactions.drag;
+                let drag = &mut self.driver.reactions.drag;
                 if let Some((end, _)) = drag
                     .iter_mut()
                     .find(|(_, source)| *source == DragSource::AreaUfo)
@@ -287,8 +306,8 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 if let Some(sample) = first {
                     self.sample_hit(hit, sample)?;
                 }
-                self.local_item_effects.reactions.hit = Some(hit);
-                self.local_item_effects.reactions.recovery = Recovery::default();
+                self.reactions.hit = Some(hit);
+                self.reactions.recovery = Recovery::default();
                 Ok(Some(anchor))
             }
         }
@@ -303,20 +322,6 @@ impl<K: Kernel> DriverKernel<'_, K> {
         self.apply_affect_sample(hit.anchor, sample, kind as u32)
     }
 
-    pub(super) fn dispose_item_modifiers(&mut self) -> Result<()> {
-        self.retain_drag(|_, _| false)?;
-        if self
-            .local_item_effects
-            .reactions
-            .shrink_until
-            .take()
-            .is_some()
-        {
-            self.local_item_body_scale(1., false)?;
-        }
-        self.put(kart_word::EXTRA, &[0.; 3])
-    }
-
     fn add_drag(&mut self, until: u32, source: DragSource) -> Result<()> {
         let word = RuntimeField::LiveDragFactor.word();
         let value = crate::f(self.values(word, 1)?[0] * 4.);
@@ -324,12 +329,12 @@ impl<K: Kernel> DriverKernel<'_, K> {
             return Err("Invalid item drag factor");
         }
         self.put(word, &[value])?;
-        self.local_item_effects.reactions.drag.push((until, source));
+        self.reactions.drag.push((until, source));
         Ok(())
     }
 
     fn retain_drag(&mut self, keep: impl Fn(u32, DragSource) -> bool) -> Result<()> {
-        let state = &mut self.driver.local_item_effects.reactions;
+        let state = &mut self.driver.reactions;
         if !state.drag.is_empty() {
             let previous = state.drag.len();
             state.drag.retain(|&(until, source)| keep(until, source));
@@ -347,15 +352,14 @@ impl<K: Kernel> DriverKernel<'_, K> {
     pub(super) fn update_reactions(&mut self, time: f64) -> Result<()> {
         self.retain_drag(|until, _| time < f64::from(until))?;
         if self
-            .local_item_effects
             .reactions
             .shrink_until
             .is_some_and(|end| time >= f64::from(end))
         {
             self.local_item_body_scale(1., true)?;
-            self.local_item_effects.reactions.shrink_until = None;
+            self.reactions.shrink_until = None;
         }
-        if let Some(hit) = self.local_item_effects.reactions.hit {
+        if let Some(hit) = self.reactions.hit {
             let age = (time - f64::from(hit.at)).max(0.);
             let escaped = hit.escape.is_some_and(|rule| {
                 hit.strokes >= rule.presses() && age >= f64::from(rule.delay_ms(hit.life_ms))
@@ -377,7 +381,7 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 // Keep the final physical height. Gravity takes over from this
                 // position instead of snapping the kart back to its origin.
                 self.map_item_affect(hit.spin, false)?;
-                let state = &mut self.driver.local_item_effects.reactions;
+                let state = &mut self.driver.reactions;
                 state.hit = None;
                 if let Some(life) = hit.after_boost_ms {
                     state.recovery.start(time, life.into(), hit.at.into());
@@ -387,7 +391,7 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 }
             }
         }
-        let recovery = &mut self.driver.local_item_effects.reactions.recovery;
+        let recovery = &mut self.driver.reactions.recovery;
         if recovery.active() {
             self.kernel.physics(|p| {
                 if recovery.update_map(time, p.values()) {
@@ -399,3 +403,6 @@ impl<K: Kernel> DriverKernel<'_, K> {
         Ok(())
     }
 }
+
+#[cfg(all(test, feature = "app-world"))]
+mod tests;

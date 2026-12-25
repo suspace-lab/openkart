@@ -457,6 +457,8 @@ pub(super) fn run<T>(
 mod resident_tests {
     use super::*;
     const RETIRED_ITEM_COMMANDS: &[&str] = &[
+        r#"{"op":"ai-item"}"#,
+        r#"{"op":"ai-local-effects","action":"observe"}"#,
         r#"{"op":"item-authority-configure"}"#,
         r#"{"op":"item-authority"}"#,
         r#"{"op":"item-driver"}"#,

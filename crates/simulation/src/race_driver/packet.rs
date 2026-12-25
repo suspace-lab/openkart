@@ -62,14 +62,6 @@ impl DrivePacket {
         &self.words
     }
 
-    pub(super) fn hard_press(
-        &mut self,
-        phase: &mut crate::app_runtime::physics::PhysicsPhase<'_>,
-        events: &mut Vec<f64>,
-    ) {
-        phase.hard_press(&mut self.words, events);
-    }
-
     #[cfg(test)]
     pub(super) fn set_fixture_rows(&mut self, events: f64, rail: f64) {
         self.words[word::EVENT_ROWS] = events;

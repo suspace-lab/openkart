@@ -4,8 +4,6 @@ use crate::app_runtime::Result;
 use std::sync::Arc;
 mod event_sources;
 pub use event_sources::GridCourse;
-mod local_item_effects;
-pub use local_item_effects::ai_item_drag_multiplier;
 mod interactions;
 mod maps;
 mod reactions;
@@ -235,7 +233,7 @@ pub struct Driver {
     listeners_ready: bool,
     team_queue: Vec<f64>,
     body_scale: f64,
-    local_item_effects: local_item_effects::Effects,
+    reactions: reactions::Reactions,
     shared_course: bool,
     track_events: event_sources::Events,
     moving_road: Option<(u32, u32)>,
@@ -362,7 +360,7 @@ impl Driver {
             listeners_ready: true,
             team_queue,
             body_scale: 1.,
-            local_item_effects: Default::default(),
+            reactions: Default::default(),
             track_events: Default::default(),
             shared_course: false,
             moving_road: None,

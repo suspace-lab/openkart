@@ -593,14 +593,6 @@ impl AiAccess for ModeFrame<'_, '_, '_> {
     ) -> core::Result<Vec<T>> {
         self.ai.magnet_rows(fleet, kernel, capture)
     }
-    fn item_command(
-        &mut self,
-        fleet: &crate::race_ai::Fleet,
-        player: &str,
-        request: crate::race_ai::ItemRequest,
-    ) -> core::Result<()> {
-        self.ai.item_command(fleet, player, request)
-    }
 }
 pub(crate) struct ModeKernel<'a, 'm, 'w, 's, K: core::Kernel> {
     frame: &'a mut ModeFrame<'m, 'w, 's>,

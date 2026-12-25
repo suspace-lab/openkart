@@ -554,6 +554,21 @@ A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-eng
 - `item-contact-state`、`item-drag`、`item-affect`、`item-pose` 不再从命令写入物理状态。[车辆反应](../crates/simulation/src/race_driver/reactions.rs)仍检查接触资格，逐帧采样受击动作，在结束时解除物理限制。
 - `grant-booster`、`start-normal-booster`、`play-booster` 的外部命令已删除。竞速加速、房间道具加速与剧情加速保留各自的输入路径。
 
+### A11.4 旧 AI 道具效果退役
+
+仓库内没有调用者发送 `ai-item` 或 `ai-local-effects`。前者控制普通路径 AI，后者直接改本地车辆，两者都不参与剧情 NPC 的道具结算。两条分发入口、旧状态和更新循环已删除。普通路径 AI 仍按 `item_team` 禁用周期加速，剧情 NPC 仍由[剧情动作](../crates/race-host/src/story/items/motion.rs)下发效果。车辆直接持有 [Reactions](../crates/simulation/src/race_driver/reactions.rs)，[原有 18 项回归](../crates/simulation/src/race_driver/reactions/tests.rs)随之迁移，缩小后的清理通过比赛重开验证。
+
+以下为旧实现与用例记录，尚未据此认定 P3563 也使用这些规则。将来接入相应道具前需核对原版和实际数据。可用 `git show f096910:crates/rules/src/ai/items.rs`、`git show f096910:crates/simulation/src/race_driver/local_item_effects.rs` 查看完整算法与六项原用例，入口校验见同一提交的 `crates/race-engine/src/race/multiplayer/mod.rs`。
+
+| 旧行为 | 可复核的参数与边界 |
+| --- | --- |
+| 共享阻力 | frost ×2、tombStone ×6、robotBeam ×3。本地车按事件 ID 登记，同 ID 刷新不重乘，到期按登记顺序从当前 LiveDragFactor 逐项除回，每步用 f32，保留其他阻力。路径 AI 对距离乘倒数。三者从 12000 ms 生效，分别在 16000、14000、13000 ms 到期，距离从 36 变为 1，再依次恢复为 3、18、36。 |
+| 本地车缩放 | robotBeam 在巨人状态被拒绝，否则立即缩至 0.3，到期动画回到 1。robotBeamContact 另走 `outer_frame::press` 的状态 1。 |
+| 本地车控制 | hammer、press、movingUfo、piratebomb、robotBeamContact、spaceCraftAttackSucc 任一锁生效就跳过物理。前两种压至 [1.2, 1.2, 0.2]，最后一个压扁锁结束时触发恢复曲线。press 记录保留到 until，实际锁到 at + floor((until − at) / 2) + 1。1000 至 3000 ms 的压扁在 2001 ms 解除，叠加的飞碟可继续锁到 4000 ms。 |
+| 路径 AI 减速 | 时间窗为 [at, until)。3 按事件、26 按道具、24 与 46 共用一个来源，各乘 0.5。只允许按种类清除 3 或 26。3、26、46 同时生效时距离 24 → 3，清除前两种后为 12，到期回到 24。 |
+| 路径 AI 控制 | Silence 和 Flatten 分别叠加，停车并撤销加速，只有 Silence 抑制转向状态。受击、沉默、压扁期间拒绝加速，已过期或早于当前加速的请求也被忽略。旧用例的沉默在 12500 ms 结束，压扁到 13000 ms，届时可加速。 |
+| 路径 AI 受击 | 按 now − at 采样场景节点，冻结行驶和路线更新。用锚点矩阵变换采样平移，同步前一位置及路线位置，结束回到锚点。rotationOnly 跳过位移和回位。原例在 12600 ms 采样 600 ms，位置由 [8, 22, 1] 上移到 [8, 22, 4]，14000 ms 解除。 |
+
 ## 逆向成果保留清单
 
 ### A9.4 旧服务退役结果
@@ -581,7 +596,7 @@ A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-eng
 | --- | --- |
 | 后置与投放 | 0、1、43、8、25 沿车后方偏移 `车身字 258 × 碰撞缩放第 2 分量 + 半径`，仅接受有限正值。17、45 的地雷落点保留在[公共几何](../crates/rules/src/race_items/geometry.rs)。37 沿车右轴先 +3 后 −3，46 取中心并附带展平的基向量。各点向上 1 后向下探测 100，保留落空位置。9、20、27、34、44、47 取路线前方 200 |
 | 19、22、29 滚动终点预测 | 从车前 2 单位出发，水平初速为车速模长加 55，每步至多 2 ms。由候选点上方 2 向下探测 4，命中后在落点上方 0.7 处用半边长 0.5 的定向盒先查动态再查静态接触。法线与前进方向点积为负且法线 Y 小于 0.65 时反射，速度模长乘 0.9 后转为水平，本步停在原处。仅 30 单位长探测命中时按速度乘步长下落。未受阻且无位移时停止。精度与终点朝向见旧 `rolling` |
-| 水系挣脱 | 以事件 ID 替换或移除计数，保留地图实例 ID。仅左右按下计次，次数与延迟都满足才可挣脱，到期即清除。持续 1000 ms 时，载体 120 为 7 次和 500 ms，载荷 121 为 11 次和 750 ms。现由[车辆模拟](../crates/simulation/src/race_driver/local_item_effects.rs)验证门槛 |
+| 水系挣脱 | 以事件 ID 替换或移除计数，保留地图实例 ID。仅左右按下计次，次数与延迟都满足才可挣脱，到期即清除。持续 1000 ms 时，载体 120 为 7 次和 500 ms，载荷 121 为 11 次和 750 ms。现由[车辆模拟](../crates/simulation/src/race_driver/reactions/tests.rs)验证门槛 |
 | 落地加速 | [规则](../crates/rules/src/race_items/recovery.rs)验证车辆等级和受击资格，[模拟](../crates/simulation/src/race_driver/recovery.rs)验证落地前 250 到落地后 100 ms 的闭区间、两侧扩展 2000 ms、单次消耗与基础窗口落地后 500 ms 截止。旧地图来源分支允许 17、45，37 仅允许早期扩展与晚期系列。正式比赛原先只用非地图分支 |
 | 远端姿态和消息 | 旧客户端把坐标换为 `[x,z,-y]`。坐标或基向量有非有限分量时禁用整组锚点，磁铁只把无效坐标分量置零。旧请求序列化、客户端释放、渲染批次和本地输入截获随入口移除。表现层仍有[独立用例](../crates/rules/src/item_presentation/mod.rs) |
 

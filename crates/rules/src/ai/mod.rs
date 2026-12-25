@@ -14,7 +14,6 @@ use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
-mod items;
 pub mod storage;
 pub type AiActor = storage::ActorColumns<Driver>;
 type Result<T, E = &'static str> = std::result::Result<T, E>;
@@ -310,14 +309,6 @@ pub struct Finish {
     pub player_id: String,
     pub elapsed_ms: u32,
 }
-pub struct ItemRequest(Result<items::Command>);
-
-impl ItemRequest {
-    pub fn from_wire(value: &Value) -> Self {
-        Self(items::Command::deserialize(value).map_err(|_| "Invalid AI item command"))
-    }
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiObservation {
@@ -393,7 +384,6 @@ pub struct Driver {
     pub obstacles: BTreeSet<u32>,
     pub last_clear: u32,
     pub finished: Option<u32>,
-    items: items::Items,
 }
 pub struct Fleet {
     paths: Vec<Path>,
@@ -436,7 +426,6 @@ pub trait AiAccess {
         kernel: &mut K,
         capture: impl FnMut(String, Option<[f64; 3]>, f64, f64) -> T,
     ) -> Result<Vec<T>>;
-    fn item_command(&mut self, fleet: &Fleet, player: &str, request: ItemRequest) -> Result<()>;
 }
 impl AiParams<'_, '_> {
     pub fn actor_input(
@@ -451,11 +440,6 @@ impl AiParams<'_, '_> {
             .iter(&fleet.drivers)
             .find(|row| row.actor == actor)?;
         let state = &driver.state;
-        let affect = if fleet.item_team {
-            driver.items.affect_basis.or(affect)
-        } else {
-            affect
-        };
         let status = if state.boosting { 1 } else { 0 };
         Some(
             fleet
@@ -553,17 +537,6 @@ impl AiAccess for AiParams<'_, '_> {
             ));
         }
         Ok(result)
-    }
-    fn item_command(&mut self, fleet: &Fleet, player: &str, request: ItemRequest) -> Result<()> {
-        if !fleet.item_team {
-            return Err("Native AI item commands require an item team");
-        }
-        let command = request.0?;
-        let mut rows = self.actors.phase(&fleet.drivers)?;
-        rows.iter_mut()
-            .find(|row| row.player_id == player)
-            .ok_or("Foreign AI item recipient")?
-            .item_command(command)
     }
 }
 // Deferred optimization (ai-shared-query): keep authored order, dynamic tie policy and
@@ -1181,10 +1154,8 @@ impl Fleet {
                     route,
                     state: AiState {
                         physics: state.clone(),
-                        item_active: state.eligible
-                            && !state.hidden
-                            && !driver.items.stunned(driver.last_tick),
-                        visual_scale_mode: u8::from(driver.items.flattened(driver.last_tick)),
+                        item_active: state.eligible && !state.hidden,
+                        visual_scale_mode: 0,
                     },
                     finish_elapsed_ms: driver.finished,
                 })
@@ -1265,7 +1236,6 @@ impl Driver {
             obstacles: BTreeSet::new(),
             last_clear: 0,
             finished: None,
-            items: items::Items::default(),
         }
     }
 
@@ -1301,14 +1271,6 @@ impl Driver {
             return Ok(());
         }
         let start = started.unwrap();
-        if item_team
-            && self.update_item_motion(now, |scene, node, age| {
-                world.scene_sample_authored_motion(scene, node, age)
-            })?
-        {
-            return Ok(());
-        }
-        let item_held = item_team && self.update_item_controls(now);
         if (self.recovery_stage != 0 || !self.state.eligible) && start > 3000 {
             if self.recovery_stage == 1 && self.recovery_started_at == 0 {
                 self.recovery_started_at = now;
@@ -1367,19 +1329,8 @@ impl Driver {
             if wrong != 0 && wrong.wrapping_add(1000) < now {
                 self.request_recovery();
             }
-            if !item_held {
-                self.accelerate(dt);
-            }
-            let distance = if item_held {
-                0.
-            } else {
-                let distance = self.distance(dt);
-                if item_team {
-                    self.scaled_item_distance(distance, now)
-                } else {
-                    distance
-                }
-            };
+            self.accelerate(dt);
+            let distance = self.distance(dt);
             if distance != 0. {
                 self.move_path(&paths[self.path], world, distance, dt, now)?;
             }
@@ -1775,9 +1726,6 @@ impl Driver {
         Ok(())
     }
     pub fn course_with(&mut self, time: u32, queries: &impl AiQueries) -> Result<()> {
-        if self.items.stunned(time) {
-            return Ok(());
-        }
         let current = self.state.position.course();
         let job =
             queries.route_begin(self.actor, self.course_position.values(), current.values())?;
@@ -1854,7 +1802,6 @@ impl Driver {
     ) -> Result<()> {
         if start.is_none_or(|t| now < t)
             || !local_active
-            || self.items.stunned(now)
             || !self.state.eligible
             || self.state.hidden
             || self.route_with(queries)?[1] > total_laps as f64
@@ -2010,5 +1957,44 @@ impl RenderView {
         out[44] = display;
         out[46] = 1.;
         out
+    }
+}
+
+#[cfg(test)]
+mod booster_tests {
+    use super::*;
+
+    #[test]
+    fn only_racing_uses_periodic_boost() {
+        let mut driver = Driver::shared(Initial {
+            player_id: "ai-1".into(),
+            actor: 1,
+            parameters: Parameters {
+                acceleration: 15.,
+                base_speed: 36.,
+                booster_acceleration_multiplier: 2.,
+                booster_check_gap: 1000,
+                booster_duration: 3000,
+                target_rank: 0,
+                corner_low: 0.7,
+                collide_factor: 1.,
+                collide_speed_down: 0.5,
+                collide_mass: 100.,
+            },
+            position: V::new(8., 22., 1.),
+            matrix: [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+            up: V::new(0., 0., 1.),
+            path_number: 0,
+            now: 11000,
+            half_width: 1.,
+            half_length: 1.,
+        });
+        let mut seed = 12345;
+        driver.check_periodic_booster(&mut seed, 11000, 1, true, false);
+        assert!(!driver.state.boosting);
+        assert_eq!(seed, 12345);
+        driver.check_periodic_booster(&mut seed, 11000, 1, false, false);
+        assert!(driver.state.boosting);
+        assert_ne!(seed, 12345);
     }
 }
