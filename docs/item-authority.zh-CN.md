@@ -31,14 +31,32 @@
 | [剧情 NPC 施放](#剧情-npc-决策) | [StoryAi::decide](../crates/rules/src/race_items/story_ai.rs) → `tick_items` | 有对手的普通 AI 道具赛定时直接施放，跳过库存、瞄准和发射奖励。调度和拾取推进同一个 `rng` |
 | 导弹双发与抵抗 | [race_items::rocket](../crates/rules/src/race_items/rocket.rs) 的 `double_launch`、`block` | [双发与抵抗独立判定](#导弹施放与命中)，每一发独立结算 |
 | 施放与受击奖励 | `tick_items`、`ItemState::reward` | 发射者和受击者各自读取赛车能力。库存奖励从实际发奖时起等待 500 ms |
-| 路线采样 | [race_items::geometry](../crates/rules/src/race_items/geometry.rs) 的 `route_ahead`、`stage_route`、`cloud_position` | [房间](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs)、[桌面剧情](../crates/race-engine/src/desktop_api.rs)和[无窗口剧情](../crates/race-engine/src/session_api/race_and_replay.rs)共用前方采样。[脚本](../crates/race-engine/src/race/modes/context.rs)还可从起点采样，云雾沿水平切线放置 |
-| 地面投放与地雷 | [race_items::geometry](../crates/rules/src/race_items/geometry.rs) 的 `ground_item_point`、`room_mine_placements`、`mine_placements`、`school_mine_placements` | 房间保留落点法线和发射轨迹。[剧情 NPC](../crates/rules/src/scenario_ai/mod.rs) 和驾照各自使用对应的投放方式 |
+| 路线采样 | [race_items::geometry](../crates/rules/src/race_items/geometry.rs) 的 `route_ahead` | [房间](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs)、[桌面剧情](../crates/race-engine/src/desktop_api.rs)和[无窗口剧情](../crates/race-engine/src/session_api/race_and_replay.rs)共用前方采样 |
+| 地面投放与地雷 | [race_items::geometry](../crates/rules/src/race_items/geometry.rs) 的 `ground_item_point`、`room_mine_placements`、`mine_placements` | 房间保留落点法线和发射轨迹。[剧情车队](../crates/rules/src/scenario_ai/mod.rs)的落点查询保留单点与三点投放 |
 | 飞行与接触 | `advance_cast`、`contact`、[ItemFlightState](../crates/rules/src/item_presentation/projectile.rs) | 赛道采样提供落点，比赛推进飞行与碰撞 |
 | 区域飞碟 | [area_ufo_outside 与 ItemState::area_ufo_contacts](../crates/rules/src/race_items/area_ufo.rs) | 共享三维范围判定。正式比赛跟随主目标，每辆受影响的车只刷新一个子效果 |
 | 护盾、赛车与宠物抵抗、气球 | `blocked`、`consume_shield`、`rocket_impact` | 防御优先级、随机数消耗和气球冷却会影响后续结果 |
 | 命中与物理反应 | `hit`、`apply_hit` 产生动作，[item_motion](../crates/race-host/src/item_motion.rs) 转为 `ItemReaction` | [剧情 NPC](../crates/race-host/src/story/items/motion.rs) 接收车队命令 |
+| 受击结束和道具解锁 | `Cast::is_anchored_hit`、`ItemState::tick_items` | 房间和剧情各自读取物理反馈，核心在处理输入前统一清理。见[受击生命周期](#受击生命周期) |
 | 受击恢复与落地加速 | [race_items::recovery](../crates/rules/src/race_items/recovery.rs) 的 `hit_recovery_profile` 和 `landing_boost` | [装车](../crates/race-host/src/host/bootstrap.rs)时选定车辆恢复档位。`item_motion` 在 `hit` 阶段取得时长和门槛，[车辆模拟](../crates/simulation/src/race_driver/recovery.rs)按受击车辆判定并维护落地时间窗口 |
 | 槽位显示、事件与快照 | `Inventory::hud`、[ItemState::presentation](../crates/rules/src/race_items/view.rs)、`ItemEvent` | 普通槽和取得提示按[显示时序](#显示时序)投影。扫描仍读取实际库存 |
+
+## 受击生命周期
+
+A10.2 核对房间和剧情玩家。一次攻击能否命中、车辆是否接受动作、何时可以再次用道具，分别由以下步骤决定。
+
+1. **判定命中。** [规则核心](../crates/rules/src/race_items/mod.rs)的 `blocked` 检查目标、防护与抵抗。已有受击限制且未被防护或抵抗挡下时，普通后续攻击记为 `Miss`。`apply_hit` 为眩晕和打转设置受击姿态 `impact_anchor` 和道具限制截止步 `hit_until`，`sub` 阶段除外。
+2. **执行动作。** [动作转换](../crates/race-host/src/item_motion.rs)生成 `ItemReaction`。房间与剧情玩家共用[车辆反应](../crates/simulation/src/race_driver/reactions.rs)。车辆按物理时钟判断结束或水系挣脱。水系必须同时满足按键次数和时间门槛。
+3. **接收反馈。** 两个入口都先更新受击结束时间 `end`。比赛时钟与物理时钟可能有倒计时偏移，反馈用当前比赛时间，不能直接填入物理时间。
+4. **解除限制。** `tick` 和 `tick_on_course` 都进入 `tick_items`。处理当步输入和新命中前，核心对已命中、有受击姿态且 `end <= now` 的记录清零对应车辆的 `hit_until`。同一 16 ms 步内也按毫秒边界处理。原有按步到期、车辆失活清理仍生效。独立的库存封锁、符咒期限和范围效果各自推进。
+
+| 入口 | 反馈范围与保留差异 |
+| --- | --- |
+| [房间](../crates/race-host/src/world_session/items.rs) | [车阵](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs)逐车提供 `stunned`。没有眩晕时将对应受击的结束时间缩短到最迟当前时刻。车阵不使用单次受击返回的姿态 |
+| [剧情玩家](../crates/race-host/src/story/items/motion.rs) | 仅对本车尚未到期的水系 `hit` 查询 `Observe`。若物理效果已结束，提前结束这一条受击。首次提交 `Hit` 被拒绝时，立即结束该动作并移除其姿态，保留原有按步限制。拒绝与提前挣脱的处理不同 |
+| 剧情 NPC | 车队自行执行动作。玩家的 `Observe` 结果不用于 NPC，也不提前结束爆炸源 |
+
+这些是当前实现的回归基准。物理层拒绝后应否改变道具限制仍需原版依据。测试入口见[路线、落点与恢复回归](#路线落点与恢复回归)。
 
 ## 库存时序
 
@@ -418,6 +436,8 @@ cargo test --locked -p openkart-race-host --lib -- \
 
 ## 路线、落点与恢复回归
 
+A9.4 后，`stage_route`、`cloud_position` 和 `school_mine_placements` 只在 [geometry 单元测试](../crates/rules/src/race_items/geometry.rs)中编译，保留起点采样、云雾水平切线和课程地雷投影的逆向依据。[车队测试](../crates/rules/src/scenario_ai/context_tests.rs)也核对前两项。
+
 以下用例使用合成赛道与车辆配置，覆盖路线坐标转换、地雷部分落空、落地加速时长以及不同受击车辆的恢复门槛。
 
 ```sh
@@ -425,8 +445,18 @@ cargo test --locked -p openkart-rules -p openkart-race-host --lib -- \
   item_route_samples_use_native_coordinates room_mines_drop_only_the_sites_that_miss_the_road \
   scenario_mines_project_three_lateral_points_onto_the_road landing_boost_preserves_duration_and_vehicle_gates \
   hit_recovery_profile_prefers_the_label_over_the_vehicle_fallback hit_recovery_uses_the_receiving_kart_for_each_item_mode \
-  mapped_vehicle_grades water_hits_and_special_bombs
+  mapped_vehicle_grades water_hits_and_special_bombs school_mines_reuse_the_center_projection
+cargo test --locked -p openkart-rules -p openkart-race-host --lib -- \
+  hit_expiry_unlocks second_hit_cannot room_escape_unlocks
 cargo test --locked -p openkart-simulation --lib -- landing_accepts_both repeated_recovery_ends water_escape_needs
+```
+
+设置 `OPENKART_TEST_P3563_DATA` 后，可在[真实剧情车辆](../crates/race-host/src/story/items/motion.rs)上注入合成水苍蝇命中，验证重叠拒绝、挣脱和道具解锁。另用[房间回归](../crates/race-host/src/world_session/authority/m4c_tests.rs)核对防护、复位、完赛和回滚，`OPENKART_GHOST_DIR` 指向独立测试存档目录。
+
+```sh
+cargo test --locked -p openkart-race-host --lib -- --ignored --test-threads=1 \
+  local_water_hit_rejects_overlap m4c_shield_hit_reset_dnf \
+  m4c_impact_after_finish_and_contact_order two_shields_survive_mixed_room_rollback
 ```
 
 ## 区域飞碟回归

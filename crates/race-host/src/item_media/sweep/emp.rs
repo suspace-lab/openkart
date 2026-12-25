@@ -34,7 +34,6 @@ fn concurrent_pickups_ignore_seat_order() -> Result<(), String> {
             assert_eq!(state.cars[target].slot, Some(Item::Emp));
             for step in 1..=32 {
                 cars.iter_mut().for_each(|p| p.pressed = step == 1);
-                state.release_finished(step * 16);
                 state.tick(
                     &bank.rules,
                     &cars,
@@ -49,7 +48,6 @@ fn concurrent_pickups_ignore_seat_order() -> Result<(), String> {
             for run in [&mut state, &mut replay] {
                 let mut after_emp = 0;
                 for step in 33..=95 {
-                    run.release_finished(step * 16);
                     run.tick(
                         &bank.rules,
                         &cars,

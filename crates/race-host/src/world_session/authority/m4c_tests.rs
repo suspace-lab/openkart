@@ -20,16 +20,14 @@ fn tap(t: u64, i: u64) -> StepInput {
     )
     .unwrap()
 }
-#[test]
-fn room_item_taps_respect_pickup_delay_and_the_receivers_boost_duration() -> Result<(), String> {
-    use super::super::items::{advance, Field, ItemState};
-    use openkart_rules::race_items::{test_fixtures::*, Draws, ItemParameters};
-    use openkart_simulation::race_driver::ItemReaction;
 
-    let roster = roster(3);
-    let cars = field();
+fn item_field(
+    bank: openkart_rules::race_items::ItemRules,
+    cars: &[openkart_rules::race_items::Racer; 3],
+) -> (super::super::items::Field, [RolloutFrame; 3]) {
     let frames = cars.each_ref().map(|car| RolloutFrame {
         position: car.pos,
+        continuous_distance: car.distance,
         right: [1., 0., 0.],
         forward: [0., 0., 1.],
         up: [0., 1., 0.],
@@ -41,17 +39,59 @@ fn room_item_taps_respect_pickup_delay_and_the_receivers_boost_duration() -> Res
             crate::item_media::kart_pose(frame.position, frame.right, frame.forward, frame.up)
         );
     }
-    let mut bank = test_rules(Item::Booster);
-    bank.draws = Draws::list(&[Item::Booster.name().into()]);
-    bank.cubes.push(frames[1].position);
-    bank.cube_ms = 3000;
-    let mut field = Field {
+    let field = super::super::items::Field {
         seed: 42,
         bank,
         parameters: cars.iter().map(|car| car.parameters).collect(),
         balloons: vec![None; 3],
         motion: Default::default(),
     };
+    (field, frames)
+}
+
+#[test]
+fn room_escape_unlocks_before_the_next_tap() -> Result<(), String> {
+    use super::super::items::advance;
+    use openkart_rules::race_items::test_fixtures::{water_fly_hit, NoCourse};
+
+    let (mut game, bank, cars) = water_fly_hit()?;
+    let (field, frames) = item_field(bank, &cars);
+    let roster = roster(3);
+    game.cars[0].slot = Some(Item::WaterFly);
+    let mut stunned = [false; 8];
+    for step in [143, 144] {
+        stunned[0] = step == 143;
+        advance(
+            &mut game,
+            &field,
+            &roster,
+            &[tap(step, 1), tap(step, 2), tap(step, 3)],
+            &frames,
+            [true; 8],
+            0,
+            stunned,
+            &mut NoCourse,
+        )?;
+        assert_eq!(game.cars[0].slot.is_some(), stunned[0]);
+        assert_eq!(game.cars[0].hit_until != 0, stunned[0]);
+    }
+    assert_eq!(game.events[0].outcome, Outcome::Cast);
+    Ok(())
+}
+
+#[test]
+fn room_item_taps_respect_pickup_delay_and_the_receivers_boost_duration() -> Result<(), String> {
+    use super::super::items::{advance, ItemState};
+    use openkart_rules::race_items::{test_fixtures::*, Draws, ItemParameters};
+    use openkart_simulation::race_driver::ItemReaction;
+
+    let roster = roster(3);
+    let cars = field();
+    let mut bank = test_rules(Item::Booster);
+    bank.draws = Draws::list(&[Item::Booster.name().into()]);
+    bank.cubes.push(cars[1].pos);
+    bank.cube_ms = 3000;
+    let (mut field, frames) = item_field(bank, &cars);
     field.parameters[1] = ItemParameters::new(1., 850., 0.)?;
     let mut state = ItemState::new(3, 1, field.seed);
     // The pickup is at step 1. Steps 32 and 33 are 496 and 512 ms later.

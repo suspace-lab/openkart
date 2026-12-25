@@ -414,3 +414,43 @@ fn water_mine_checks_escape_only_after_shield_and_resistance() -> Result<(), Str
     }
     Ok(())
 }
+
+#[test]
+fn hit_expiry_unlocks_before_input_even_within_one_step() -> Result<(), String> {
+    let (mut game, rules, mut cars) = water_fly_hit()?;
+    game.cars[0].slot = Some(Item::WaterFly);
+    cars[0].pressed = true;
+    for now in [3003, 3004] {
+        game.tick(&rules, &cars, now, 187, 0, fixed_destination)?;
+        assert_eq!(game.cars[0].slot.is_some(), now < 3004);
+        assert_eq!(game.cars[0].hit_until != 0, now < 3004);
+    }
+    assert_eq!(game.events[0].outcome, Outcome::Cast);
+    Ok(())
+}
+
+#[test]
+fn second_hit_cannot_extend_the_first_but_can_land_after_escape() -> Result<(), String> {
+    let (mut game, mut rules, mut cars) = water_fly_hit()?;
+    rules.defs.get_mut("waterFly").unwrap().use_ms = 800;
+    game.cars[1].slot = Some(Item::WaterFly);
+    cars[1].pressed = true;
+    game.tick_on_course(&rules, &cars, 1504, 94, 0, &mut NoCourse)?;
+    cars[1].pressed = false;
+    for escaped in [false, true] {
+        let mut state = game.clone();
+        if escaped {
+            state.casts[0].end = 2304;
+        }
+        let actions = state.tick_on_course(&rules, &cars, 2304, 144, 0, &mut NoCourse)?;
+        let (outcome, until) = if escaped {
+            (Outcome::Hit, 238)
+        } else {
+            (Outcome::Miss, 188)
+        };
+        assert_eq!(state.events[0].outcome, outcome);
+        assert_eq!(state.cars[0].hit_until, until);
+        assert_eq!(actions.len(), usize::from(escaped));
+    }
+    Ok(())
+}

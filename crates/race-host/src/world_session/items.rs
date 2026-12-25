@@ -65,7 +65,7 @@ pub(super) fn advance(
     }
     let now = (step * crate::TICK_MS as u64) as u32;
     for c in &mut state.casts {
-        if c.hit && c.impact_anchor.is_some() && !stunned[c.target] {
+        if c.is_anchored_hit() && !stunned[c.target] {
             c.end = c.end.min(now);
         }
     }
@@ -78,7 +78,6 @@ pub(super) fn advance(
             }
         }
     }
-    state.release_finished(now);
     let cars = frames
         .iter()
         .enumerate()

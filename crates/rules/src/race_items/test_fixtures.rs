@@ -80,7 +80,6 @@ pub fn check_balloon(rules: &ItemRules, item: Item, life: u32) -> Result<(), Str
     assert_eq!(game.cars[j].balloon_ready, 94 + steps(2000));
     for step in 95..=270 {
         let now = step * 16;
-        game.release_finished(now);
         assert!(game
             .tick(rules, &cars, now, step.into(), 0, fixed_destination)?
             .is_empty());
@@ -104,4 +103,22 @@ impl ItemCourse for NoCourse {
     ) -> Result<Option<Vec<TrapSite>>, &'static str> {
         unreachable!()
     }
+}
+
+/// Slot 1 hits slot 0 at 1504 ms. The 1500 ms stun ends between fixed steps.
+pub fn water_fly_hit() -> Result<(ItemState, ItemRules, [Racer; 3]), String> {
+    let rules = test_rules(Item::WaterFly);
+    let mut cars = field();
+    let mut game = ItemState::new(3, 0, 42);
+    game.cars[1].slot = Some(Item::WaterFly);
+    cars[1].pressed = true;
+    game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+    cars[1].pressed = false;
+    let actions = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+    assert!(matches!(actions.as_slice(), [Action::Impact(0)]));
+    let hit = &game.casts[0];
+    assert_eq!((hit.target, hit.end), (0, 3004));
+    assert!(hit.hit && hit.impact_anchor.is_some());
+    assert_eq!(game.cars[0].hit_until, 188);
+    Ok((game, rules, cars))
 }

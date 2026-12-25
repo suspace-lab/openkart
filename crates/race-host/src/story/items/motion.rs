@@ -55,7 +55,8 @@ impl Reactions {
                 .story_item_reaction(s.session, s.race, command)
                 .map_err(|e| e.to_string())?;
             if matches!(command, ItemReaction::Hit { .. }) {
-                // Another hit or an active reset already owns this kart.
+                // A rejected action ends here. Dropping its anchor leaves
+                // the existing item lock to expire on the rules clock.
                 if anchor.is_none() {
                     c.end = now;
                 }
@@ -127,9 +128,8 @@ pub(crate) fn update<E: RaceEngine>(
 ) -> Result<(), String> {
     for c in casts.iter_mut().filter(|c| {
         c.target == 0
-            && c.hit
+            && c.is_anchored_hit()
             && c.end > now
-            && c.impact_anchor.is_some()
             && c.phase == "hit"
             && WaterEscape::for_item(hit_item(&c.name)).is_some()
     }) {
@@ -208,7 +208,9 @@ mod tests {
         Ok(())
     }
 
-    fn route_with_contact(refresh: bool, emp: bool) -> Result<[f64; 2], String> {
+    const START: u32 = 4512;
+
+    fn running_mission() -> Result<crate::HeadlessSession, String> {
         let path = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
         let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
         let mut m = pack.story_mission("Castle_Episode1:5:0")?;
@@ -226,14 +228,65 @@ mod tests {
         race.attach_story(m)?;
         let mut s = race.start_headless(race.start_slot())?;
         let m = race.story.as_mut().unwrap();
-        const START: u32 = 4512;
         for step in 0..=START / 16 {
             s.advance(f64::from(step * 16), &[])?;
             m.update(&mut s)?;
         }
+        assert_eq!(
+            (s.last.time_ms as u32, s.last.elapsed_ms as u32),
+            (14512, 1512)
+        );
+        Ok(s)
+    }
+
+    #[test]
+    #[ignore = "requires P3563"]
+    fn local_water_hit_rejects_overlap_and_releases_only_after_escape() -> Result<(), String> {
+        let mut s = running_mission()?;
+        let now = s.last.elapsed_ms as u32;
+        let (mut game, rules, cars) = game::test_fixtures::water_fly_hit()?;
+        let mut rejected = game.clone();
+        let mut motion = Reactions::default();
+        let id = s.story_fleet.unwrap();
+        motion.hit(&mut s, id, &mut game.casts[0], now, &[])?;
+        assert!(game.casts[0].impact_anchor.is_some());
+        motion.hit(&mut s, id, &mut rejected.casts[0], now, &[])?;
+        assert_eq!(rejected.casts[0].end, now);
+        assert!(rejected.casts[0].impact_anchor.is_none());
+        rejected.tick(&rules, &cars, now, 94, 0, fixed_destination)?;
+        assert_eq!(rejected.cars[0].hit_until, 188);
+
+        // Seven presses alone cannot release a fly before half its remaining life.
+        for step in 1..=47 {
+            let edges = [true, false].map(|down| crate::InputEdge {
+                action: step % 2,
+                down,
+            });
+            s.advance(
+                f64::from(START + step * 16),
+                if step <= 7 { &edges } else { &[] },
+            )?;
+            let time = s.last.elapsed_ms as u32;
+            update(&mut s, &mut game.casts, time)?;
+            game.tick(
+                &rules,
+                &cars,
+                time,
+                u64::from(time / 16),
+                0,
+                fixed_destination,
+            )?;
+            assert_eq!(game.cars[0].hit_until != 0, step < 47);
+        }
+        assert!(game.casts.is_empty());
+        Ok(())
+    }
+
+    fn route_with_contact(refresh: bool, emp: bool) -> Result<[f64; 2], String> {
+        let path = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+        let mut s = running_mission()?;
         let id = s.story_fleet.unwrap();
         let now = s.last.elapsed_ms as u32;
-        assert_eq!((s.last.time_ms as u32, now), (14512, 1512));
         let mut client = Client::open_with_region(path.as_ref(), Region::Cn)?;
         let mut bank = RaceItems::field_for_grid(
             &mut client,

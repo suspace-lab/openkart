@@ -213,6 +213,14 @@ pub struct Cast {
     pub end: u32,
     pub hit: bool,
 }
+
+impl Cast {
+    /// Only hits with a kart pose can release the stun when they end.
+    pub fn is_anchored_hit(&self) -> bool {
+        self.hit && self.impact_anchor.is_some()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
 pub struct Accessories {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1034,6 +1042,13 @@ impl ItemState {
     ) -> Result<Vec<Action>, &'static str> {
         if step < self.step {
             return Err("Item clock moved backwards");
+        }
+        // A driver may have escaped early, or the millisecond deadline may
+        // fall inside this step. Release before processing input or new hits.
+        for cast in &self.casts {
+            if cast.is_anchored_hit() && cast.end <= now {
+                self.cars[cast.target].hit_until = 0;
+            }
         }
         // Several desktop revisions can fall in one 16 ms interval. Continue its
         // sequence, reserving the grid's existing gate and contact prefix.
@@ -2110,16 +2125,6 @@ impl ItemState {
         }
         self.emit(&field[c.owner], target, item, Outcome::Hit, Some(c.id));
         actions.push(Action::Impact(self.casts.len()));
-    }
-}
-
-impl ItemState {
-    pub fn release_finished(&mut self, now: u32) {
-        for c in &self.casts {
-            if c.hit && c.impact_anchor.is_some() && c.end <= now {
-                self.cars[c.target].hit_until = 0;
-            }
-        }
     }
 }
 

@@ -699,7 +699,6 @@ impl StoryItems {
         for key in s.story_directions.drain(..) {
             self.game.talisman_press(0, key, now);
         }
-        self.game.release_finished(now);
         let actions = self.game.tick(
             &self.bank.rules,
             &field,
