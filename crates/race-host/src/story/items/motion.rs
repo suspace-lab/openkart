@@ -42,14 +42,26 @@ impl Reactions {
         if life == 0 {
             return Ok(());
         }
+        if c.target != 0 && c.phase == "hit" {
+            let index = c.target - 1;
+            let actor = others.get(index).ok_or("Unknown story item recipient")?;
+            let params = npc_parameters(actor);
+            if game::Item::parse(&c.name).is_some_and(|item| params.contact_drag(item)) {
+                // Ex drivers continue along their path. Keep the item cue but
+                // never install the player's stationary spin on the kart.
+                let op = json!({"op":"contact-drag","index":index,"until":c.end});
+                return s
+                    .engine
+                    .story_fleet_command(fleet, &op.to_string())
+                    .map(|_| ())
+                    .map_err(|e| e.to_string());
+            }
+        }
         if c.impact_anchor.is_some() {
             self.install_phase(c.phase, |path, bytes| install(s, path, bytes))?;
         }
         let command = self.command(&c.name, c.phase, s.last.time_ms as u32, life);
-        // Oil has no local driver reaction. Only a successful NPC hit can
-        // reach the fleet, which knows whether this is an Ex driver.
-        let npc_oil = c.target != 0 && c.name == "oil" && c.phase == "hit";
-        if matches!(command, ItemReaction::Observe) && !npc_oil {
+        if matches!(command, ItemReaction::Observe) {
             return Ok(());
         }
         if c.target == 0 {
@@ -81,8 +93,7 @@ impl Reactions {
                 ItemReaction::ForceZone { life_ms, .. } => {
                     json!({"op":"force-zone","index":index,"life":life_ms,"at":now})
                 }
-                ItemReaction::Observe
-                | ItemReaction::LockdownDrag(Some(_))
+                ItemReaction::LockdownDrag(Some(_))
                 | ItemReaction::Drag { .. }
                 | ItemReaction::Shrink { .. }
                 | ItemReaction::Reverse { .. } => {
@@ -377,58 +388,107 @@ mod tests {
         Ok(())
     }
 
+    fn first_npc(s: &mut crate::HeadlessSession, cmd: Value) -> Result<Value, String> {
+        let raw = s
+            .engine
+            .story_fleet_command(s.story_fleet.unwrap(), &cmd.to_string())
+            .map_err(|e| e.to_string())?;
+        let reply: Value = serde_json::from_str(&raw).unwrap();
+        Ok(reply["result"][0].clone())
+    }
+
+    // Script contacts using real definitions, then translate them to mission time.
+    fn scripted_hit(
+        bank: &mut RaceItems,
+        s: &mut crate::HeadlessSession,
+        item: Item,
+        now: u32,
+        npc: &Value,
+    ) -> Result<Value, String> {
+        let mut cars = [racer(0, 0.), racer(1, 20.), racer(2, 40.)];
+        cars[1].parameters = npc_parameters(npc);
+        let mut game = ItemState::new(3, bank.rules.cubes.len(), 42);
+        cars[0].pressed = true;
+        game.cars[0].slot = Some(item);
+        game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[0].pressed = false;
+        if item != Item::Snowman {
+            cars[1] = Racer {
+                parameters: cars[1].parameters,
+                ..racer(1, -2.)
+            };
+        }
+        let at = match item {
+            Item::Snowman => game.casts[0].impact.div_ceil(16) * 16,
+            Item::Siren | Item::SirenShield => 16,
+            Item::Oil | Item::Banana => {
+                game.tick(&bank.rules, &cars, 496, 31, 0, fixed_destination)?;
+                512
+            }
+            _ => unreachable!(),
+        };
+        let actions = game.tick(
+            &bank.rules,
+            &cars,
+            at,
+            u64::from(at / 16),
+            0,
+            fixed_destination,
+        )?;
+        let [Action::Impact(index)] = actions.as_slice() else {
+            panic!("missing {item:?} impact")
+        };
+        let c = &mut game.casts[*index];
+        assert_eq!((c.target, c.phase), (1, "hit"));
+        c.end = now + (c.end - at);
+        bank.motion.0.get_mut(&c.name).unwrap().hit(
+            s,
+            s.story_fleet.unwrap(),
+            c,
+            now,
+            std::slice::from_ref(npc),
+        )?;
+        first_npc(s, json!({"op":"story-tick","time":now+16}))
+    }
+
     #[test]
     #[ignore = "requires OPENKART_TEST_P3563_DATA"]
     fn npc_ex_oil_and_snowman_hits_reach_the_driver() -> Result<(), String> {
         let mut s = running_mission("chapter_tomb:10:0")?;
-        let id = s.story_fleet.unwrap();
         let mut bank = scripted_items(3, false, &[Item::Oil, Item::Snowman])?;
-        let mut now = s.last.elapsed_ms as u32;
-        // Script contacts using real definitions, then translate them to mission time.
-        for (item, expected) in [(Item::Oil, 0.5), (Item::Snowman, 0.25)] {
-            let mut cars = [racer(0, 0.), racer(1, 20.), racer(2, 40.)];
-            let mut game = ItemState::new(3, bank.rules.cubes.len(), 42);
-            cars[0].pressed = true;
-            game.cars[0].slot = Some(item);
-            game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
-            cars[0].pressed = false;
-            let at = if item == Item::Oil {
-                cars[1] = racer(1, -2.);
-                game.tick(&bank.rules, &cars, 496, 31, 0, fixed_destination)?;
-                512
-            } else {
-                game.casts[0].impact.div_ceil(16) * 16
-            };
-            let actions = game.tick(
-                &bank.rules,
-                &cars,
-                at,
-                u64::from(at / 16),
-                0,
-                fixed_destination,
-            )?;
-            let [Action::Impact(index)] = actions.as_slice() else {
-                panic!("missing {item:?} impact")
-            };
-            let c = &mut game.casts[*index];
-            assert_eq!((c.target, c.phase), (1, "hit"));
-            c.end = now + (c.end - at);
-            bank.motion
-                .0
-                .get_mut(&c.name)
-                .unwrap()
-                .hit(&mut s, id, c, now, &[json!({})])?;
-            now += 16;
-            let raw = s
-                .engine
-                .story_fleet_command(id, &json!({"op":"story-tick","time":now}).to_string())
-                .map_err(|e| e.to_string())?;
-            let reply: Value = serde_json::from_str(&raw).unwrap();
-            let npc = &reply["result"][0];
-            assert_eq!(
-                npc["state"]["accelerationEasedFactor"], expected,
-                "{item:?}"
-            );
+        let now = s.last.elapsed_ms as u32;
+        let npc = first_npc(&mut s, json!({"op":"observe"}))?;
+        let slowed = scripted_hit(&mut bank, &mut s, Item::Oil, now, &npc)?;
+        assert_eq!(slowed["state"]["accelerationEasedFactor"], 0.5);
+        let shrunk = scripted_hit(&mut bank, &mut s, Item::Snowman, now + 16, &slowed)?;
+        assert_eq!(shrunk["state"]["accelerationEasedFactor"], 0.25);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn npc_contact_drag_keeps_ex_moving_but_ordinary_spins_stop() -> Result<(), String> {
+        let items = [Item::Banana, Item::Siren, Item::SirenShield, Item::Oil];
+        let mut bank = scripted_items(3, false, &items)?;
+        for (level, ex) in [("chapter_tomb:10:0", true), ("Castle_Episode1:5:0", false)] {
+            for item in items {
+                let mut s = running_mission(level)?;
+                let now = s.last.elapsed_ms as u32;
+                let npc = first_npc(&mut s, json!({"op":"observe"}))?;
+                assert_eq!(npc["ex"] == true, ex);
+                let after = scripted_hit(&mut bank, &mut s, item, now, &npc)?;
+                let moving = ex || item == Item::Oil;
+                assert_eq!(after["itemActive"], moving, "{level} {item:?}");
+                assert_eq!(
+                    after["speed"].as_f64().unwrap() > 0.,
+                    moving,
+                    "{level} {item:?}"
+                );
+                if ex {
+                    assert_eq!(after["state"]["accelerationEasedFactor"], 0.5, "{item:?}");
+                    assert_ne!(after["position"], npc["position"]);
+                }
+            }
         }
         Ok(())
     }

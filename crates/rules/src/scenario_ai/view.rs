@@ -19,6 +19,8 @@ pub struct ScenarioInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ScenarioObservation {
     pub(super) index: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) ex: bool,
     pub position: V,
     pub(super) rotation: [V; 3],
     pub(super) velocity: V,
@@ -43,6 +45,7 @@ impl ScenarioObservation {
     pub fn test_fixture() -> Self {
         Self {
             index: 0,
+            ex: false,
             position: V::new(0., 0., 0.),
             rotation: [V::default(); 3],
             velocity: V::new(0., 0., 0.),

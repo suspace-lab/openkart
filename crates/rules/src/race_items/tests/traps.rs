@@ -426,3 +426,102 @@ fn force_zone_resistance_and_bonus_are_separate_checks() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn ex_contacts_share_one_window_before_defense_and_trap_consumption() -> Result<(), String> {
+    let items = [Item::Banana, Item::Oil, Item::Siren, Item::SirenShield];
+    let mut rules = test_rules(Item::Oil);
+    for item in items {
+        let mut def = test_rules(item).defs.remove(item.name()).unwrap();
+        def.use_ms = if item.siren() { 128 } else { 0 };
+        def.affect_ms = 64;
+        rules.defs.insert(item.name().into(), def);
+    }
+    for first in items {
+        for next in items {
+            let mut cars = [racer(0, 0.), racer(1, -2.), racer(2, 50.)];
+            cars[1].parameters = ItemParameters::story_npc(true);
+            let mut game = ItemState::new(3, 0, 42);
+            for (now, launch, expected) in [
+                (0, Some(first), Some(first)),
+                (16, Some(next), None),
+                (63, None, None),
+                (64, None, Some(next)),
+            ] {
+                cars[0].pressed = launch.is_some();
+                game.cars[0].slot = launch;
+                let actions = game.tick(
+                    &rules,
+                    &cars,
+                    now,
+                    u64::from(now / 16),
+                    0,
+                    fixed_destination,
+                )?;
+                let hits: Vec<_> = game
+                    .events
+                    .iter()
+                    .filter(|e| e.target == 1 && e.outcome == Outcome::Hit)
+                    .map(|e| e.item)
+                    .collect();
+                assert_eq!(
+                    hits,
+                    expected.as_slice(),
+                    "{first:?} then {next:?} at {now}"
+                );
+                assert_eq!(
+                    actions
+                        .iter()
+                        .filter(|a| matches!(a, Action::Impact(_)))
+                        .count(),
+                    hits.len()
+                );
+                assert_eq!(game.cars[1].hit_until, 0);
+                assert_eq!(
+                    game.cars[1].contact_until,
+                    Some(if now < 64 { 64 } else { 128 })
+                );
+                assert!(!game
+                    .casts
+                    .iter()
+                    .any(|c| c.target == 1 && c.is_anchored_hit()));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn simultaneous_ex_traps_leave_the_second_trap_for_another_driver() -> Result<(), String> {
+    let mut rules = test_rules(Item::Oil);
+    rules.defs.extend(test_rules(Item::Banana).defs);
+    for def in rules.defs.values_mut() {
+        def.use_ms = 0;
+        def.radius = 1.;
+    }
+    let mut cars = [racer(0, 0.), racer(1, -2.), racer(2, 0.)];
+    cars[1].parameters = ItemParameters::story_npc(true);
+    let mut game = ItemState::new(3, 0, 42);
+    for (owner, item) in [(0, Item::Oil), (2, Item::Banana)] {
+        cars[owner].pressed = true;
+        game.cars[owner].slot = Some(item);
+    }
+    game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+    assert_eq!(game.cars[1].contact_until, Some(1500));
+    assert_eq!(
+        game.events
+            .iter()
+            .filter(|e| e.outcome == Outcome::Hit)
+            .count(),
+        1
+    );
+    cars[0] = racer(0, -2.);
+    cars[2].pressed = false;
+    game.tick(&rules, &cars, 16, 1, 0, fixed_destination)?;
+    assert!(game
+        .events
+        .iter()
+        .any(|e| e.target == 0 && e.item == Item::Banana && e.outcome == Outcome::Hit));
+    assert!(game.cars[0].hit_until > 1);
+    Ok(())
+}

@@ -71,6 +71,8 @@ pub struct ItemParameters {
     pub capacity: usize,
     pub boost_ms: u32,
     pub animal_ms: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    story_ex: bool,
 }
 impl ItemParameters {
     /// No inventory on the stage command path. Neither duration
@@ -79,7 +81,23 @@ impl ItemParameters {
         capacity: 0,
         boost_ms: 3000,
         animal_ms: 0,
+        story_ex: false,
     };
+
+    pub fn story_npc(ex: bool) -> Self {
+        Self {
+            story_ex: ex,
+            ..Self::STORY_NPC
+        }
+    }
+
+    pub fn contact_drag(self, item: Item) -> bool {
+        self.story_ex
+            && matches!(
+                item,
+                Item::Banana | Item::Oil | Item::Siren | Item::SirenShield
+            )
+    }
 
     pub fn new(slots: f64, boost: f64, animal: f64) -> Result<Self, &'static str> {
         // A zero animal duration means the kart uses its ordinary item boost.
@@ -95,6 +113,7 @@ impl ItemParameters {
             capacity: slots as usize,
             boost_ms: boost as u32,
             animal_ms: animal as u32,
+            story_ex: false,
         })
     }
 }
@@ -566,6 +585,9 @@ pub struct Inventory {
     pub special_shield_until: u64,
     pub hit_until: u64,
     locked_until: u64,
+    // Ex contact immunity expires on the item clock, before the next hit roll.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contact_until: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     talisman: Option<Talisman>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1079,6 +1101,9 @@ impl ItemState {
             });
             if c.talisman_until.is_some_and(|until| until <= step) {
                 c.talisman_until = None;
+            }
+            if c.contact_until.is_some_and(|end| now >= end) {
+                c.contact_until = None;
             }
             if c.hit_until <= step || !field[i].active {
                 c.hit_until = 0;
@@ -1727,6 +1752,8 @@ impl ItemState {
                 c.siren_guarded &= !(1 << k);
             }
             if !p.active
+                || (p.parameters.contact_drag(item)
+                    && self.cars[k].contact_until.is_some())
                 || (protect_owner && k == c.owner)
                 || (c.contacts | c.siren_guarded) & (1 << k) != 0
                 || (item.siren() && !owner.opponent(p))
@@ -2114,7 +2141,11 @@ impl ItemState {
                 .locked_until
                 .max(self.step + steps(life + d.life("post")));
         }
-        if matches!(phase_impact(&c.name, phase), Impact::Stun | Impact::Spin) && phase != "sub" {
+        if target.parameters.contact_drag(item) {
+            self.cars[j].contact_until = Some(c.end);
+        } else if matches!(phase_impact(&c.name, phase), Impact::Stun | Impact::Spin)
+            && phase != "sub"
+        {
             self.cars[j].hit_until = self.step + steps(life);
             c.impact_anchor = Some(target.anchor);
         }

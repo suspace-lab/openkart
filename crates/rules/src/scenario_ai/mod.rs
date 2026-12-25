@@ -106,7 +106,6 @@ pub struct Actor {
     route_limit_changed: bool,
     /// Independent target-speed multipliers, keyed by effect or cast.
     item_factors: Vec<(String, u32)>,
-    oil_until: u32,
     item_factor: f64,
     force_zone: Option<(f64, f64, V)>,
     effect: Option<Effect>,
@@ -206,6 +205,10 @@ enum ScenarioCommand<'a> {
     Pull {
         actor: Result<usize>,
         force: Result<V>,
+    },
+    ContactDrag {
+        actor: Result<usize>,
+        until: Result<u32>,
     },
     Slow {
         actor: Result<usize>,
@@ -319,6 +322,7 @@ impl<'a> ScenarioCommand<'a> {
                 | Self::Boost { .. }
                 | Self::Pull { .. }
                 | Self::Slow { .. }
+                | Self::ContactDrag { .. }
                 | Self::Item { .. }
                 | Self::ClearItem { .. }
                 | Self::Affect { .. }
@@ -387,6 +391,10 @@ impl<'a> ScenarioCommand<'a> {
             "pull" => Self::Pull {
                 actor: actor(),
                 force: vector(&command["force"]),
+            },
+            "contact-drag" => Self::ContactDrag {
+                actor: actor(),
+                until: until(),
             },
             "slow" => Self::Slow {
                 actor: actor(),
@@ -845,7 +853,6 @@ impl ScenarioFleet {
                 route_snowmen: Vec::new(),
                 route_limit_changed: false,
                 item_factors: Vec::new(),
-                oil_until: 0,
                 item_factor: 1.,
                 force_zone: None,
                 effect: None,
@@ -1106,6 +1113,7 @@ impl ScenarioFleet {
             let item_basis = openkart_simulation::kart_basis::basis(s.presentation_quaternion());
             rows.push(ScenarioObservation {
                 index,
+                ex: a.source.ex,
                 position: s.position,
                 rotation: [
                     V::read(&s.matrix),

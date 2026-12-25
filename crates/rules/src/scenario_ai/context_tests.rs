@@ -511,7 +511,7 @@ fn route_snowmen_limit_boost_then_restore_the_base_cap_on_first_expiry() {
             .unwrap();
         fleet.actors.phase().unwrap()[0].shared.state.speed = 12.;
         fleet
-            .command(&json!({"op":"item","index":0,"item":46,"at":100,"until":500}))
+            .command(&json!({"op":"contact-drag","index":0,"until":500}))
             .unwrap();
         let hit = |id, at, until| json!({"op":"item","index":0,"item":112,"at":at,"until":until,"eventId":id});
         for _ in 0..2 {
@@ -546,15 +546,14 @@ fn route_snowmen_limit_boost_then_restore_the_base_cap_on_first_expiry() {
 }
 
 #[test]
-fn ex_snowmen_stack_by_cast_and_oil_cannot_refresh_an_active_contact() {
+fn ex_snowmen_stack_by_cast_and_recover_independently_of_contact_drag() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
         fleet.actors.phase().unwrap()[0].source.ex = true;
         let hit = |item, id, at, until| json!({"op":"item","index":0,"item":item,"at":at,"until":until,"eventId":id});
-        for cmd in [hit(46, 1, 0, 100), hit(46, 2, 0, 500), hit(46, 3, 99, 500)] {
-            fleet.command(&cmd).unwrap();
-        }
+        let contact = |until| json!({"op":"contact-drag","index":0,"until":until});
+        fleet.command(&contact(100)).unwrap();
         {
             let mut actors = fleet.actors.phase().unwrap();
             let a = &mut actors[0];
@@ -562,7 +561,7 @@ fn ex_snowmen_stack_by_cast_and_oil_cannot_refresh_an_active_contact() {
             assert_eq!(a.item_speed_factor(80., 0.125, 100), 0.625);
         }
         for cmd in [
-            hit(46, 4, 100, 200),
+            contact(200),
             hit(112, 5, 100, 300),
             hit(112, 5, 100, 300),
             hit(112, 6, 100, 400),

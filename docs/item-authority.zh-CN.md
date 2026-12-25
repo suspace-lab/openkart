@@ -317,14 +317,14 @@ cargo test --locked -p openkart-race-host --lib -- --ignored --test-threads=1 st
 
 ## A10.3.1 剧情 NPC 的雪人和油迹
 
-[关卡装配](../crates/race-host/src/story.rs)按关卡类型设置 `ex`。同一版本内就有两种驾驶方式，所有资源版本共用这套选择。[命中核心](../crates/rules/src/race_items/mod.rs)决定是否成功和持续时间。[剧情入口](../crates/race-host/src/story/items/motion.rs)将成功的 NPC 命中按比赛时间交给[车队命令](../crates/rules/src/scenario_ai/command.rs)，由[驾驶逻辑](../crates/rules/src/scenario_ai/actor.rs)改变运动。油迹只有 NPC 的 `hit` 通过这个入口，玩家和房间的 `Observe` 保持原样。
+[关卡装配](../crates/race-host/src/story.rs)按关卡类型设置 `ex`。同一版本内就有两种驾驶方式，所有资源版本共用这套选择。[命中核心](../crates/rules/src/race_items/mod.rs)决定是否成功和持续时间。[剧情入口](../crates/race-host/src/story/items/motion.rs)将成功的 NPC 命中按比赛时间交给[车队命令](../crates/rules/src/scenario_ai/command.rs)，由[驾驶逻辑](../crates/rules/src/scenario_ai/actor.rs)改变运动。油迹只有 Ex NPC 的 `hit` 触发行驶减速。玩家和房间的 `Observe` 保持原样。
 
 | P3563 关卡 | 雪人（112） | 油迹（46） |
 | --- | --- | --- |
 | 普通 34，`GoScenarioAiKart` | 每次独立命中把当前速度上限减半。下一次行驶时如已超限，先压到新上限，加速器仍保留。任一雪人先到期就恢复原上限，车速靠正常加速追回。 | 只确认提交 `oilEffect`，未确认直接改速，暂不施加 Ex 的倍率。 |
 | Ex 35，`GoAiKart` | 每个独立命中将目标倍率乘 0.5，各自到期各自解除。 | 首次接触将目标倍率乘 0.5。生效中再次接触不叠加也不续期，到期可重新命中。 |
 
-Ex 复用现有行驶倍率。雪人和油迹同时生效时目标为 0.25。倍率下降立即限制，上升按每秒 `加速度 / 80` 追回，最高到当前目标。雪人缩小显示仍沿用已有计时，独立于普通关上限恢复。普通关飞碟与雪人交错结束、油迹与其他接触标记的互斥细节仍待核对，本轮未改飞碟、警灯、恶魔和新恶魔。
+Ex 复用现有行驶倍率。雪人和油迹同时生效时目标为 0.25。倍率下降立即限制，上升按每秒 `加速度 / 80` 追回，最高到当前目标。雪人缩小显示仍沿用已有计时，独立于普通关上限恢复。普通关飞碟和雪人交错结束仍待核对。油迹与香蕉、警灯的互斥见 A10.4.1。
 
 **P3563 静态依据。** 普通与 Ex 创建路径分别见 `0xCA424A` 和 `0xCAD629`。雪人命中见 `0xA9EC12`，两条减速分支见 `0xA9E8B9` 和 `0xA9E8E7`，结束分支见 `0xA9EF80` 和 `0xA9F0CA`。普通行驶见 `0xCA0DE0`，剧情创建时 `0xCA472F` 传入零，未追加随机取消加速。油迹接触检查见 `0xAEB997`，普通提交见 `0xAEBCBE`，Ex 设定与解除见 `0xAEBD31` 和 `0xAEBE28`。Ex 目标乘法见 `0x71E920`，行驶恢复见 `0xB63CAA`。以上为静态核对，未在原版实机逐帧比对。
 
@@ -343,6 +343,27 @@ Ex 复用现有行驶倍率。雪人和油迹同时生效时目标为 0.25。倍
 | Ex 关卡 35 | `GoAiKart` 直接继承 `GoKart`，不满足上述玩家类型检查。`0xB62CF0`、`0xB63320`、`0xB64420` 未见对应驾驶反向。普通恶魔另有 `0xACCC95` 向 `0xB66F40` 登记编号 2。查到的读取路径为 `AiItemTeamGameStage` 经 `0xCB8843`、`0xA69E8B` 到 `0xA6A2A0`，不能据此给剧情关卡增加反应。 |
 
 [定向回归](../crates/race-host/src/story/items/motion.rs) `npc_devil_hits_preserve_route_and_ex_driving` 用 P3563 道具定义和关卡 `Castle_Episode1:5:0`、`chapter_tomb:10:0`。每关分别跑无攻击、恶魔、新恶魔，先确认目标命中，再每 16 ms 比较首辆 NPC 的路线距离、位置、朝向和车速，覆盖效果到期后。该测试验证 OpenKart 的驾驶结果，不验证自然抽取概率或原版实机表现。
+
+## A10.4.1 Ex 剧情 NPC 的接触减速
+
+**香蕉（8）、警灯（24）、油迹（46）和警灯盾（106）共用一次减速。** Ex 车手命中后继续沿路线行驶，目标倍率乘 0.5。再次接触这四种道具时，先检查上一次减速是否结束。生效中跳过接触，不续期、不重复判防御或发奖励，也不消耗新的地面陷阱。到期当刻可以重新命中。雪人等独立效果仍可叠加，倍率按原行驶逻辑逐步恢复。
+
+- [车队观察](../crates/rules/src/scenario_ai/mod.rs)从车手配置传出 `ex`。[剧情入口](../crates/race-host/src/story/items.rs)据此设置车手的道具参数。普通关、玩家、直连房间、大香蕉和狮面导弹保持原处理。
+- [道具核心](../crates/rules/src/race_items/mod.rs)的 `ItemParameters::contact_drag` 统一判断适用范围。`contact` 在消耗陷阱前检查接收者的 `contact_until`，`apply_hit` 只在成功后写入比赛毫秒期限。该效果保留命中事件和道具表现，不占用通用受击锁。
+- [剧情反应](../crates/race-host/src/story/items/motion.rs)跳过会让车停下的旋转动作，按命中的结束时刻发送 `contact-drag`。[车队命令](../crates/rules/src/scenario_ai/command.rs)只设置一个 `contact` 行驶倍率。旧 24、46 号命令分支和单独的 `oil_until` 已移除。
+
+**P3563 静态依据。** 下表记录 `GoAiKart` 分支调用 `0x71E920` 的位置。行驶更新见 `0xB63CAA`，位移使用实际倍率见 `0xB641B8`。这几条路径中未发现 Ex 同时强制停车的依据。
+
+| 道具 | 目标倍率乘 0.5 | 结束时乘 2 |
+| --- | --- | --- |
+| 香蕉 | `0xAC1167` | `0xAC1407` |
+| 警灯 | `0xAFCF87`、`0xAFCFFB` | `0xAFD2CA` |
+| 警灯盾 | `0xA9B893`、`0xA9B8F6` | `0xA9BA6D` |
+| 油迹 | `0xAEBD47` | `0xAEBE3E` |
+
+四种道具均通过 `0x7274C0` 改写同一标记。香蕉和油迹在 `0xAC07C7`、`0xAEB997` 检查该标记。警灯相关的检查见其他模式的碰撞处理（如 `0xCB958F`）。剧情 Ex 的警灯重复命中沿用同一互斥规则，尚未在原版实机确认。这里只约束驾驶和接触，不推断额外的旋转特效。
+
+[规则测试](../crates/rules/src/race_items/tests/traps.rs)覆盖四种道具的 16 种先后组合、同一步双陷阱和到期边界。[剧情测试](../crates/race-host/src/story/items/motion.rs)用 P3563 定义定向命中 `chapter_tomb:10:0` 与 `Castle_Episode1:5:0` 的首辆 NPC，核对减速、移动、普通关旋转和雪人叠加。定向测试不代表关卡自然抽取结果。
 
 ## 其他道具的判定边界
 

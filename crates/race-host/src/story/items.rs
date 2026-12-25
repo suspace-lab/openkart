@@ -118,6 +118,10 @@ fn story_attack_slot() {
         }
     }
 }
+fn npc_parameters(actor: &Value) -> game::ItemParameters {
+    game::ItemParameters::story_npc(actor["ex"] == true)
+}
+
 /// Only a mission drives its own local item clock.
 pub(crate) struct StoryItems {
     pub bank: RaceItems,
@@ -665,7 +669,7 @@ impl StoryItems {
                 active: now > 0 && (i != 0 || eligible),
                 team: None,
                 parameters: if i != 0 && self.initial_ai.is_some() {
-                    game::ItemParameters::STORY_NPC
+                    npc_parameters(&others[i - 1])
                 } else {
                     parameters
                 },

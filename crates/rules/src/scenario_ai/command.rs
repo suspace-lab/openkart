@@ -174,6 +174,18 @@ impl ScenarioFleet {
                 }
                 Ok(ScenarioReply::Empty)
             }
+            ScenarioCommand::ContactDrag { actor, until } => {
+                let mut actors = access.phase(&self.actors)?;
+                let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
+                let until = until?;
+                let now = a.last.unwrap_or_default();
+                if a.source.ex && now < until {
+                    a.set_factor("contact".to_owned(), until);
+                    let accel = a.source.accel;
+                    a.item_speed_factor(accel, 0., now);
+                }
+                Ok(ScenarioReply::Empty)
+            }
             ScenarioCommand::Slow { actor, until } => {
                 let mut actors = access.phase(&self.actors)?;
                 let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
@@ -206,12 +218,6 @@ impl ScenarioFleet {
                 }
                 if matches!(item, 99 | 104 | 108 | 117 | 131 | 132 | 136) {
                     a.set_factor(format!("drag{item}:{event}"), until);
-                }
-                if (item == 24 && at.is_none_or(|at| at == 0 || at >= a.oil_until))
-                    || (item == 46 && a.source.ex && now >= a.oil_until && now < until)
-                {
-                    a.oil_until = until;
-                    a.set_factor("contact".to_owned(), until);
                 }
                 if [3, 26].contains(&item) && !matches!(state, ScenarioItemState::HeadBand) {
                     a.slow_until = a.slow_until.max(until);
