@@ -15,18 +15,18 @@ use openkart_resources::{
 };
 use std::collections::BTreeSet;
 
-// Only the victim's Affect (and rocket AffectSmall) states switch the
-// follower. Flight, a blocked attack and escape use different states.
+// Both lockdown variants switch the primary rider's follower on a
+// balloon-reduced hit or the main pulse, never on a secondary shock.
 pub(super) fn flying_hit(row: &openkart_rules::race_items::Visible, focus: usize) -> bool {
     use openkart_rules::race_items::Item::*;
     row.target == focus
-        && matches!(
-            (row.item, row.phase.as_str()),
-            (
-                Rocket | GuideRocket | RandomRocket | BlockRocket,
-                "hit" | "small"
-            ) | (WaterBomb | PrisonBomb, "hit")
-        )
+        && match row.item {
+            WaterBomb | PrisonBomb => row.phase == "hit",
+            item if item.lockdown() || matches!(item, Rocket | GuideRocket | RandomRocket) => {
+                matches!(row.phase.as_str(), "hit" | "small")
+            }
+            _ => false,
+        }
 }
 
 fn flying_pet_switch(root: &serde_json::Value) -> Option<bool> {
@@ -413,7 +413,11 @@ fn flying_hit_only_switches_the_affected_rider() {
         (Rocket, "shield", false),
         (GuideRocket, "hit", true),
         (RandomRocket, "hit", true),
+        (LockdownRocket, "small", true),
         (BlockRocket, "small", true),
+        (LockdownRocket, "guard", false),
+        (LockdownRocket, "empShield", false),
+        (LockdownRocket, "empIgnore", false),
         (PrisonBomb, "hit", true),
         (WaterBomb, "set", false),
         (WaterBomb, "hit", true),
@@ -422,7 +426,7 @@ fn flying_hit_only_switches_the_affected_rider() {
     ] {
         row.item = item;
         row.phase = phase.into();
-        assert_eq!(flying_hit(&row, 0), want);
+        assert_eq!(flying_hit(&row, 0), want, "{item:?} {phase}");
         assert!(!flying_hit(&row, 1));
         // Spectators follow slot zero. A hit on another seat must not
         // switch the follower even when the camera rider fired it.
@@ -433,6 +437,41 @@ fn flying_hit_only_switches_the_affected_rider() {
         row.owner = 1;
         row.target = 0;
     }
+}
+
+#[test]
+fn lockdown_only_switches_the_primary_riders_flying_pet_during_the_hit() -> Result<(), String> {
+    use openkart_rules::race_items::{
+        test_fixtures::{field, fixed_destination, test_rules},
+        Item, ItemState,
+    };
+    for item in [Item::LockdownRocket, Item::BlockRocket] {
+        let rules = test_rules(item);
+        let mut state = ItemState::new(3, 0, 42);
+        state.cars[1].slot = Some(item);
+        let mut cars = field();
+        for (now, primary) in [
+            (0, false),
+            (1504, false),
+            (2016, true),
+            (3504, true),
+            (3520, false),
+        ] {
+            cars[1].pressed = now == 0;
+            state.tick(&rules, &cars, now, (now / 16).into(), 0, fixed_destination)?;
+            let view = state.presentation();
+            // The field and the longer secondary hit outlive the primary hit.
+            if now >= 2016 {
+                assert!(view
+                    .active
+                    .iter()
+                    .any(|r| r.target == 2 && r.phase == "sub"));
+            }
+            let switched = [0, 1, 2].map(|slot| view.active.iter().any(|r| flying_hit(r, slot)));
+            assert_eq!(switched, [primary, false, false], "{item:?} {now}");
+        }
+    }
+    Ok(())
 }
 
 #[test]
