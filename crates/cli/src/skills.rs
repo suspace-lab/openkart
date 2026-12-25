@@ -24,6 +24,7 @@ const REFERENCES: &[(&str, &str)] = &[
     reference!("replay"),
     reference!("multiplayer"),
     reference!("advanced"),
+    reference!("troubleshooting"),
 ];
 
 #[derive(Debug, Subcommand)]

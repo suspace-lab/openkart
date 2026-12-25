@@ -294,6 +294,7 @@ fn deepseek_installs_the_same_topics_as_the_cli_and_repairs_missing_pages() {
         "replay",
         "multiplayer",
         "advanced",
+        "troubleshooting",
     ];
     assert_eq!(fs::read_dir(&refs).unwrap().count(), topics.len());
     for topic in topics {
@@ -357,6 +358,54 @@ fn install_does_not_follow_skill_links() {
     invoke(root, &args, 1);
     assert!(dir.join("SKILL.md").is_symlink());
     assert!(!target.join("missing").exists());
+}
+
+#[test]
+fn skill_examples_keep_race_choices_and_separate_launch_flags() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (topic, selector, launch_only) in [
+        ("race", "--mode time-attack", &["--local-player"][..]),
+        (
+            "race",
+            "--kart demo.pebble/pebble",
+            &["--headless", "--ticks", "400"][..],
+        ),
+        ("tuning", "--track forest_R02", &[][..]),
+    ] {
+        let page = invoke(tmp.path(), &["skills", "get", "--topic", topic], 0);
+        let commands: Vec<_> = page
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|line| line.starts_with("openkart ") && line.contains(selector))
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .collect();
+        let [check, run] = commands.as_slice() else {
+            panic!("expected a check and launch in {topic}: {commands:?}");
+        };
+        assert!(check.starts_with(&["openkart", "check", "--explain", "--one-shot"]));
+        assert!(run.starts_with(&["openkart", "run", "--one-shot"]));
+        assert_eq!(run[2..], [&check[3..], launch_only].concat());
+        for flag in [
+            "--headless",
+            "--ticks",
+            "--local-player",
+            "--record",
+            "--connect",
+        ] {
+            assert!(!check.contains(&flag), "{check:?}");
+        }
+        if topic == "tuning" {
+            for pair in [
+                ["--parts", "top"],
+                ["--level", "max"],
+                ["--mode", "infinite-boost"],
+                ["--speed", "standard"],
+            ] {
+                assert!(check.windows(2).any(|args| args == pair));
+            }
+        }
+    }
 }
 
 #[test]

@@ -1074,6 +1074,16 @@ fn content_player_uses_the_shared_race_pipeline() {
     // A fully specified query and an isolated race must work without opening YAML.
     fs::write(root.join("player.yaml"), "[").unwrap();
     // Run the actual examples a skill reader sees, with a broken ambient config.
+    let catalog = player(&["skills", "get", "--topic", "catalog"], 0);
+    let auto_list = catalog
+        .split('`')
+        .find(|line| line.starts_with("openkart list karts "))
+        .unwrap()
+        .replace("--client DATA", "--content example");
+    let args: Vec<_> = auto_list.split_whitespace().skip(1).collect();
+    assert!(args.windows(2).any(|pair| pair == ["--region", "auto"]));
+    let karts: Value = serde_json::from_str(&player(&args, 0)).unwrap();
+    assert_eq!(karts[0]["id"], checked["race"]["profile"]["kart"]);
     let guide = player(&["skills", "get", "--topic", "race"], 0);
     let example = |prefix: &str| -> Value {
         let command = guide

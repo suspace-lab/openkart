@@ -218,13 +218,14 @@ lists. An existing copy may take priority even after a successful install.
 
 ### Skill upgrades
 
-The installer writes `openkart/SKILL.md` and seven Markdown pages under
+The installer writes `openkart/SKILL.md` and topic pages under
 `openkart/references/`. Keep the directory together when copying or uploading
 the skill. The entry points to the relevant pages for each task.
 
 - `openkart skills get --stub` prints the exact entry file.
 - `openkart skills get --topic race` prints just the race page. Topics are
-  `catalog`, `race`, `tuning`, `profile`, `replay`, `multiplayer` and `advanced`.
+  `catalog`, `race`, `tuning`, `profile`, `replay`, `multiplayer`, `advanced` and
+  `troubleshooting`.
 - `openkart skills get` still prints the complete guide for older entries.
   It combines the entry instructions and the same pages from the active binary.
 

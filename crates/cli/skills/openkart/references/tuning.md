@@ -10,7 +10,29 @@
 - 查兼容槽位 `openkart api catalog tuning --client DATA --region cn --kart-id KART --kart-item-id 1603 --section appearance`。
   看配件用 `openkart tune show --client DATA --region cn --kart KART --kart-item-id 1603 --section parts`。
   查各级点数用 skills。满级只加 --level max，不自动分配技能点或解锁研究。
-- 例如本地 CN P3563 确认车型和行号后，给检查和启动两步都加上玩家要求的选项。
+
+### “用棉花糖跑森林，满级顶配，无限加速”
+
+以下是示例对话中的假设结果，实际要用本机返回值。任何一步有多个合理候选，先列候选等玩家选。
+
+1. `openkart config show` → 假设 client 为 /games/Data，region 为 cn。若是 auto，先确认资源地区。
+2. `openkart api catalog list --client /games/Data --region cn --kind karts --search 棉花糖`
+   → 假设玩家确认了 `{"id":"cottonXUN_20year","kartItemIds":[1603]}`。车型和行号分别保留。
+3. `openkart api catalog list --client /games/Data --region cn --kind tracks --search 森林`
+   → 假设玩家从 items 中选了 forest_R02。不要按“森林”直接猜赛道。
+4. `openkart api catalog tuning --client /games/Data --region cn --kart-id cottonXUN_20year --kart-item-id 1603 --section parts`
+   → 核对 data 中的可用配件。再用
+   `openkart api catalog tuning --client /games/Data --region cn --kart-id cottonXUN_20year --kart-item-id 1603 --section skills`
+   查看 data.budgets。确认支持 Xun 配件和等级才继续，顶配并列时先问。不要自行加点。
+5. `openkart check --explain --one-shot --client /games/Data --region cn --track forest_R02 --kart cottonXUN_20year --kart-item-id 1603 --parts top --level max --speed standard --mode infinite-boost`
+   → 核对 race 中的赛道、车型、装备、速度和模式。失败看 [排错](troubleshooting.md)。只配车或只检查就停。
+6. 这里“跑森林”就表示要开局，检查通过后继续执行
+   `openkart run --one-shot --client /games/Data --region cn --track forest_R02 --kart cottonXUN_20year --kart-item-id 1603 --parts top --level max --speed standard --mode infinite-boost`。
+   按实际状态回复，不宣称完赛。
+
+### 其他装备选项
+
+例如本地 CN P3563 确认车型和行号后，给检查和启动两步都加上玩家要求的选项。
   下面只演示检查。旧版本先查 `openkart run --help`，缺少相应参数时用装备 JSON 或 [严格计划](advanced.md)。
 
 `openkart check --explain --one-shot --client DATA --region cn --track village_R01 --kart cottonXUN_20year --kart-item-id 1603 --character bazzi --color 1 --skid-mark 3 --exhaust 24 --wrap partsCoating12:17 --flying-pet 130 --parts top --level max`
@@ -30,5 +52,4 @@ printf '%s\n' '{"kartItemId":1603,"colorId":1,"skidMarkId":3,"flyingPetId":130}'
 快捷参数里设置。外观参数覆盖 JSON，Xun 配件整组替换。--parts top 在四个已解锁槽位
 各取稀有度数字最小、再取等级最高的配件。并列时指定 SLOT=ID。--level max 根据包内
 等级预算表取值，保留已有技能和研究，新车从空白开始。其他世代使用各自的装备字段。
-飞宠可能被隐藏，静态截图无法证明动态效果。现代包普通无限加速用
-`--speed standard --mode infinite-boost`。
+飞宠可能被隐藏，静态截图无法证明动态效果。
