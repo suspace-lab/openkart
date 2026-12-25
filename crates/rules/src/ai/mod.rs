@@ -77,6 +77,7 @@ impl V {
         Self::new(self.x, self.z, f(-self.y))
     }
 }
+const INITIAL_SLOPE_FACTOR: f64 = 6.;
 const UP: V = V {
     x: 0.,
     y: 0.,
@@ -244,7 +245,7 @@ impl Driver {
                 status: 0,
                 surface_deadline: 0,
                 surface_factor: 1.,
-                slope_accumulator: 6.,
+                slope_accumulator: INITIAL_SLOPE_FACTOR,
                 acceleration_eased_factor: 1.,
             },
             path,
@@ -260,15 +261,8 @@ impl Driver {
     ) -> Result<[f64; 9]> {
         queries.route_state(self.actor)
     }
-    pub(crate) fn distance(
-        &mut self,
-        dt: f64,
-        base_speed: f64,
-        acceleration: f64,
-        contact_factor: f64,
-    ) -> f64 {
+    pub(crate) fn distance(&mut self, dt: f64, contact_factor: f64) -> f64 {
         let s = &mut self.state;
-        let base = f(f(base_speed) * f(s.corner_factor));
         let factors = [
             s.corner_factor,
             s.surface_factor,
@@ -278,36 +272,23 @@ impl Driver {
         if s.direction.zero() {
             return f(f(dt * s.speed) * product(1.));
         }
-        let slope = f(f(f(0.1) * dt) * s.slope_accumulator);
-        let vertical = f(s.direction.z).abs();
-        let incline = f(vertical + f(0.1));
-        if vertical < f(0.1) {
-            let adjustment = f(f(100. * dt) * incline);
-            if s.slope_accumulator > 100. {
-                s.slope_accumulator = f(s.slope_accumulator - adjustment);
-            } else if s.slope_accumulator < 100. {
-                s.slope_accumulator = f(adjustment + s.slope_accumulator);
-            }
-        } else if s.direction.z < 0. {
-            s.slope_accumulator =
-                f(s.slope_accumulator - f(f(dt * incline) * if s.grounded { 15. } else { 30. }));
-            s.speed = f(s.speed
-                - f(f(f(acceleration) * dt) * f(vertical + f(if s.grounded { 0.1 } else { 0.2 }))));
-            if f(base / 2.) > s.speed {
-                s.speed = f(base / 2.);
-            }
+        // This step uses the previous route sample and the unmodified slope factor.
+        let z = f(s.direction.z);
+        let slope = f(f(-z * dt) * s.slope_accumulator);
+        s.slope_accumulator = if z.abs() < f(0.1) {
+            INITIAL_SLOPE_FACTOR
         } else {
-            s.slope_accumulator = f(f(f(dt * incline) * 100.) + s.slope_accumulator);
-            if s.grounded {
-                s.speed = f(f(f(f(acceleration) * dt) * 0.5) + s.speed);
-            }
-            if s.speed > f(base * 2.) {
-                s.speed = f(base * 2.);
-            }
-        }
-        s.slope_accumulator = s.slope_accumulator.clamp(50., 200.);
-        let distance = f(f(dt * s.speed) * product(1.));
-        f(f(distance * contact_factor) + slope).max(f(f(product(s.speed) * dt) * f(0.2)))
+            let growth = if !s.grounded && z < 0. {
+                f(1.3)
+            } else {
+                f(1.05)
+            };
+            let multiplier = f(growth.powf(dt));
+            f(s.slope_accumulator * multiplier)
+        };
+        let distance = f(f(dt * s.speed) * product(contact_factor));
+        let minimum = f(f(product(s.speed) * dt) * f(0.2));
+        f(distance + slope).max(minimum)
     }
     pub(crate) fn surface(
         &mut self,
@@ -420,7 +401,6 @@ impl Driver {
         state.up = up;
         state.velocity = velocity;
         state.path_index = route.index;
-        state.direction = axis(&matrix, 1);
         state.speed = collision.speed;
         state.lateral_decay = collision.lateral_decay;
         self.state = state;
@@ -605,5 +585,69 @@ impl RenderView {
         out[44] = display;
         out[46] = 1.;
         out
+    }
+}
+
+#[cfg(test)]
+mod slope_tests {
+    use super::*;
+
+    fn driver() -> Driver {
+        let mut driver = Driver::new(1, 0, V::default(), [0.; 9], 1., 1.);
+        driver.state.speed = 40.;
+        driver
+    }
+
+    #[test]
+    fn flat_road_adds_no_distance_and_missing_direction_preserves_the_factor() {
+        let mut d = driver();
+        d.state.slope_accumulator = 12.;
+        assert_eq!(d.distance(f(0.025), 0.5), 1.);
+        assert_eq!(d.state.slope_accumulator, 12.);
+        d.state.direction = V::new(0., -1., 0.);
+        for _ in 0..250 {
+            assert_eq!(d.distance(f(0.025), 1.), 1.);
+            assert_eq!(d.state.slope_accumulator, 6.);
+        }
+    }
+
+    #[test]
+    fn slope_uses_the_old_factor_then_grows_by_elapsed_seconds_or_resets() {
+        for (z, grounded, distance, next) in [
+            (0.1, true, 0.985, 6.007323),
+            (0.2, false, 0.97, 6.007323),
+            (-0.2, true, 1.03, 6.007323),
+            (-0.1, false, 1.015, 6.039484),
+        ] {
+            let mut d = driver();
+            d.state.direction = V::new(0., -1., z);
+            d.state.grounded = grounded;
+            assert!((d.distance(f(0.025), 1.) - distance).abs() < 1e-6);
+            assert!((d.state.slope_accumulator - next).abs() < 1e-6);
+            assert_eq!(d.state.speed, 40.);
+        }
+
+        let mut d = driver();
+        d.state.direction = V::new(0., -1., -0.2);
+        d.state.grounded = false;
+        for _ in 0..40 {
+            d.distance(f(0.025), 1.);
+        }
+        assert!((d.state.slope_accumulator - 7.8).abs() < 0.0001);
+        d.state.direction.z = 0.05;
+        assert!((d.distance(f(0.025), 1.) - 0.99025).abs() < 1e-6);
+        assert_eq!(d.state.slope_accumulator, 6.);
+    }
+
+    #[test]
+    fn slope_is_added_after_multipliers_and_the_floor_excludes_contact() {
+        let mut d = driver();
+        d.state.direction = V::new(0., -1., 0.2);
+        d.state.acceleration_eased_factor = 0.5;
+        // Half distance from the item, half again from contact, then subtract 0.03.
+        assert!((d.distance(f(0.025), 0.5) - 0.22).abs() < 1e-6);
+        d.state.slope_accumulator = 200.;
+        assert_eq!(d.distance(f(0.025), 0.5), f(0.1));
+        assert!(d.state.slope_accumulator > 200.);
     }
 }

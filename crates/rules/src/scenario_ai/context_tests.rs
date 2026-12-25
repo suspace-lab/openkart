@@ -517,25 +517,66 @@ fn ex_contact_separates_route_multiplier_from_frame_push() {
     });
 }
 
+fn ex_path_fleet(seed: &mut ScenarioFleet, direction: V) -> ScenarioFleet {
+    let mut config = (*seed.config).clone();
+    seed.reset().unwrap();
+    config.drivers[0].ex = true;
+    config.paths = vec![Path {
+        points: (0..40)
+            .map(|i| shared::Point {
+                position: direction.scale((i as f64 - 15.) * 5.),
+                direction,
+            })
+            .collect(),
+        lap_markers: vec![0, 39],
+    }];
+    let mut fleet = ScenarioFleet::new(config).unwrap();
+    fleet.initialize().unwrap();
+    fleet
+}
+
+#[test]
+fn ex_uses_the_previous_route_slope_until_forced_to_stop() {
+    let mut app = World::new();
+    let mut seed = setup(&mut app);
+    core::in_world(&mut app, || {
+        let uphill = V::new(0., -0.8, 0.6);
+        let mut fleet = ex_path_fleet(&mut seed, uphill);
+        run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
+        fleet.actors.phase().unwrap()[0].shared.state.speed = 10.;
+        run_hook(&mut fleet, 0, 200, 100, 2).unwrap();
+        {
+            let mut actors = fleet.actors.phase().unwrap();
+            let s = &mut actors[0].shared.state;
+            assert_eq!(s.direction, uphill);
+            assert!((s.position.length() - 1.).abs() < 1e-5);
+            s.corner_factor = 1.;
+        }
+        run_hook(&mut fleet, 0, 300, 100, 2).unwrap();
+        let factor = {
+            let mut actors = fleet.actors.phase().unwrap();
+            let s = &mut actors[0].shared.state;
+            assert_eq!(s.speed, 10.);
+            assert!((s.position.length() - 1.64).abs() < 1e-5);
+            assert!(s.slope_accumulator > 6.);
+            s.force_stop = true;
+            s.slope_accumulator
+        };
+        run_hook(&mut fleet, 0, 400, 100, 2).unwrap();
+        let actors = fleet.actors.phase().unwrap();
+        let s = &actors[0].shared.state;
+        assert_eq!(s.slope_accumulator, factor);
+        assert_eq!(s.speed, f(9.8));
+        assert!((s.position.length() - 2.62).abs() < 1e-5);
+    });
+}
+
 #[test]
 fn ex_path_observation_precedes_scenario_contact_offset() {
     let mut app = World::new();
     let mut seed = setup(&mut app);
     core::in_world(&mut app, || {
-        let mut config = (*seed.config).clone();
-        seed.reset().unwrap();
-        config.drivers[0].ex = true;
-        config.paths = vec![Path {
-            points: (0..40)
-                .map(|i| shared::Point {
-                    position: V::new(0., (15. - i as f64) * 5., 0.),
-                    direction: V::new(0., -1., 0.),
-                })
-                .collect(),
-            lap_markers: vec![0, 39],
-        }];
-        let mut fleet = ScenarioFleet::new(config).unwrap();
-        fleet.initialize().unwrap();
+        let mut fleet = ex_path_fleet(&mut seed, V::new(0., -1., 0.));
         run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
         {
             let mut actors = fleet.actors.phase().unwrap();
@@ -579,6 +620,7 @@ fn ex_path_observation_precedes_scenario_contact_offset() {
         let turned = &actors[0].shared.state;
         assert_eq!(turned.turn_offset, f(0.6));
         assert_eq!(turned.position.x, 0.);
+        assert_eq!(turned.direction, V::new(0., -1., 0.));
         assert!(axis(&turned.matrix, 1).x.abs() > 0.1);
     });
 }

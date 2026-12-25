@@ -139,7 +139,7 @@
 
 [路线测试](../crates/rules/src/ai/mod.rs)直接覆盖 `decode_paths`。路面与[两项存储测试](../crates/rules/src/ai/storage.rs)保留，周期追赶测试归档。[新增回归](../crates/rules/src/scenario_ai/context_tests.rs)固定了移动道路低于静态道路时的道具落点和车辆路面选择。
 
-## B5.4–B5.5　剧情驾驶与环境查询
+## B5.4–B5.6.1　剧情驾驶与环境查询
 
 [剧情车队](../crates/rules/src/scenario_ai/mod.rs)按车位和路径编号构造 `Driver`。比赛依次推进行驶、路线和接触。车手状态保存在当前模拟世界，车辆与道具共用 [Environment](../crates/rules/src/ai/environment.rs)。
 
@@ -155,6 +155,18 @@
 
 [转向](../crates/rules/src/ai/path.rs)的 1–4 类弯道锁存起点和左右方向。偏移从零增长至 1000 ms 的 0.6，再于 3000 ms 回零。持续转向中弯道降速量乘 1.2，速度系数下限维持 0.7。3000 至 3700 ms 允许进入状态 2，保留状态 15。结束时只清除状态 2。该状态本身不触发玩家漂移、集气或额外加速。
 
-[路径推进](../crates/rules/src/ai/mod.rs)将横向偏移用于朝向，保留现有坡度计算。[观测](../crates/rules/src/scenario_ai/view.rs)中的 `turnOffset` 取代旧常量 `turnCounter`，`turning` 和 Ex 接触信息读取实时状态。路径位置在直接推移前采样，外层车手位置包含推移。接触时 `contactAt` 为 0 表示尚未开始计时。
+[路径推进](../crates/rules/src/ai/mod.rs)保存路线方向供下一步使用。转向和碰撞可以改变车身朝向，路线方向仍取自路径采样。[观测](../crates/rules/src/scenario_ai/view.rs)中的 `turnOffset` 取代旧常量 `turnCounter`，`turning` 和 Ex 接触信息读取实时状态。路径位置在直接推移前采样，外层车手位置包含推移。接触时 `contactAt` 为 0 表示尚未开始计时。
 
 [比赛回归](../crates/rules/src/scenario_ai/context_tests.rs)检查冷却内重复冲量、行驶和停车距离、Ex 同类接触、计时、朝向和落地。[几何测试](../crates/rules/src/scenario_ai/collision.rs)区分三种求解策略。[道路](../crates/rules/src/ai/environment.rs)和[路径](../crates/rules/src/ai/path.rs)测试覆盖等距、遮挡、连续分类和时间边界。这里记录项目行为与回归范围，未进行原客户端逐帧对照。
+
+### B5.6.1　Ex 坡度与行驶距离
+
+[剧情行驶](../crates/rules/src/scenario_ai/actor.rs)先更新车速和地面检测结果，再由 [Driver::distance](../crates/rules/src/ai/mod.rs) 计算正常行驶距离。坡度只改变沿路线走多远，不写回车速。普通剧情车不经过此计算。
+
+- 取上一步保存的路线方向的竖直分量 `z`，时间步长 `dt` 以秒计。基础距离为车速乘步长，再乘弯道、路面和道具倍率。
+- 方向向量为零时直接用基础距离，保留坡度系数。水平行驶有有效方向，仍计算接触倍率。
+- 坡度系数 `K` 初值为 6。本步距离为 `max(基础距离 × 0.2, 基础距离 × 接触倍率 − z × dt × K)`。上坡缩短距离，下坡增加距离。
+- 下步系数按本步的 `z` 和地面检测结果更新。`abs(z) < 0.1` 时重置为 6。达到阈值后，未检测到地面且 `z < 0` 时乘 `1.3^dt`，其余情况乘 `1.05^dt`。系数不设上下限。
+- 强制停车沿用独立的减速距离，跳过坡度计算和系数更新。
+
+[距离测试](../crates/rules/src/ai/mod.rs)覆盖水平、缓坡、连续坡道、正负阈值、离地、道具与接触叠加及距离下限。[比赛回归](../crates/rules/src/scenario_ai/context_tests.rs)检查路线采样时序、转向后方向保留与坡道停车。

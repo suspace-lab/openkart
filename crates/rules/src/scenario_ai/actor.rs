@@ -273,39 +273,24 @@ impl Actor {
             if speed_delta != 0. {
                 self.shared.state.speed = f(self.shared.state.speed + speed_delta).max(0.);
             }
+            self.shared.state.acceleration_eased_factor = self.item_factor;
+            let distance = if self.shared.state.force_stop {
+                f(self.shared.state.speed * dt * self.item_factor)
+            } else {
+                self.shared.distance(dt, self.ex_contact_factor(now))
+            };
             if let Some(observed) = &mut self.ex_observed {
                 observed.grounded = self.shared.state.grounded;
                 observed.status = self.shared.state.status;
                 observed.surface_deadline = self.shared.state.surface_deadline;
                 observed.surface_factor = self.shared.state.surface_factor;
-            }
-            let before = self.shared.state.speed;
-            self.shared.state.acceleration_eased_factor = self.item_factor;
-            let distance = self.shared.distance(
-                dt,
-                self.source.speed,
-                self.source.accel,
-                self.ex_contact_factor(now),
-            );
-            if let Some(observed) = &mut self.ex_observed {
                 observed.slope_accumulator = self.shared.state.slope_accumulator;
-            }
-            if self.shared.state.force_stop {
-                self.shared.state.speed = before
             }
             if self.shared.state.speed > 0. && dt > 0. {
                 self.shared.state.previous_position = self.previous.ai();
-                let hit_wall = self.shared.move_path(
-                    &config.paths[self.shared.path],
-                    w,
-                    if self.shared.state.force_stop {
-                        f(before * dt * self.item_factor)
-                    } else {
-                        distance
-                    },
-                    dt,
-                    now,
-                )?;
+                let hit_wall =
+                    self.shared
+                        .move_path(&config.paths[self.shared.path], w, distance, dt, now)?;
                 self.ex_observed = Some(self.shared.state.clone());
                 if hit_wall {
                     self.contact = None;
