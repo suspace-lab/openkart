@@ -10,7 +10,7 @@
 
 ## 抗撞与尾流的触发条件
 
-每辆车的普通抗撞和充能抗撞参数会写入该车的 peer-driving 配置；只有两辆车发生接触时，碰撞响应才会使用它们。尾流倍率会绑定到跟车车辆；需要有前车进入有效尾流区，并且尾流加速阶段仍在持续，才会改变纵向力。没有对手或不在对应场景时，看不到这些效果并不表示车辆参数没有接入。当前的配对碰撞与渲染器尾流测试分别覆盖普通／充能碰撞冲量，以及进入、离开尾流后的力变化。
+每辆车的普通抗撞和充能抗撞参数写入该车的 peer-driving 配置，两辆车发生接触时由碰撞响应读取。尾流的持续时间和倍率也随车装载。当前[尾流受力测试](../crates/race-engine/src/race/slipstream.rs)提供合成前车轨迹，将[规则核心](../crates/rules/src/slipstream.rs)的倍率写入测试车，核对进入和离开加速期的纵向力。四种多人比赛尚未接入此步骤，详见[驾驶清单](driving-authority.zh-CN.md)。
 
 ## 复跑
 
@@ -21,6 +21,7 @@ cargo test -p openkart-race-host --features desktop every_connected_body_field_h
 cargo test -p openkart-race-host --features desktop authored_collision_extents_change_the_fixed_collision_box -- --nocapture
 cargo test -p openkart-race-host --features desktop per_kart_host_binds_peer_parameters_and_neutral_defaults -- --nocapture
 cargo test -p openkart-race-engine --features desktop per_kart_collision_balances_change_the_pair_impulse -- --nocapture
+cargo test -p openkart-rules --lib slipstream::
 cargo test -p openkart-race-engine --features desktop per_kart_draft_changes_longitudinal_force_only_inside_burst -- --nocapture
 cargo test -p openkart-resources parameter_wiring -- --nocapture
 ```

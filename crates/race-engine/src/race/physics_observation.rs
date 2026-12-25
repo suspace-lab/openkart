@@ -85,7 +85,7 @@ pub(crate) fn audio(world: &mut World) -> Result<physics::AudioInput> {
 pub(crate) fn host_audio(world: &mut World) -> Result<Vec<f64>> {
     let (charging, active, pressed) = crate::race_lifecycle::audio_driver(world)
         .map(|(session, race, pressed)| {
-            let (charging, active) = crate::race_modes::audio_draft(world, session, race);
+            let (charging, active) = crate::race_slipstream::audio_draft(world, session, race);
             (charging, active, pressed)
         })
         .unwrap_or_default();

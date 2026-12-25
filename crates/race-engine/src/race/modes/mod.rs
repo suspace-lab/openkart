@@ -4,7 +4,9 @@
 //! random-ability-runtime,magnet-runtime}, license/driving-lesson and maze/race.
 use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 use std::collections::BTreeMap;
 pub(crate) mod context;
 use openkart_rules::{
@@ -50,22 +52,6 @@ pub(crate) enum BoundModeKind {
     Magnet,
     Random,
     Ability,
-}
-
-pub(crate) fn audio_draft(world: &World, session: u32, race: u32) -> (bool, bool) {
-    world
-        .get_resource::<ModeOwners>()
-        .and_then(|owners| {
-            owners.states.values().find_map(|mode| {
-                if let Mode::Slipstream(stream) = mode {
-                    if stream.belongs_to_race(session, race) {
-                        return stream.presentation_flags(session, None, true);
-                    }
-                }
-                None
-            })
-        })
-        .unwrap_or_default()
 }
 
 impl BoundModeKind {
@@ -131,7 +117,6 @@ pub(crate) fn release_race(world: &mut World, session: u32, race: u32) {
                 race: r,
                 ..
             } if (*s, *r) == (session, race) => Some(handle),
-            Mode::Slipstream(stream) if stream.belongs_to_race(session, race) => Some(handle),
             _ => None,
         })
         .collect();
@@ -168,7 +153,6 @@ enum Mode {
     Collision(crate::race_multiplayer::pairs::Framerate),
     Drift(openkart_simulation::app_runtime::DriftInfinite),
     Coins(crate::license_coins::Fleet),
-    Slipstream(crate::race_slipstream::Slipstream),
     Giant(crate::race_mode_physics::Giant),
     Lte(crate::race_mode_physics::Lte),
     Bound {
@@ -237,7 +221,6 @@ fn fixture_mode(kind: &str, v: Value) -> Result<Mode, RuntimeError> {
         ))),
         "lte" => Mode::Lte(crate::race_mode_physics::Lte::default()),
         "maze-spectator" => Mode::Maze(Maze::default()),
-        "slipstream" => Mode::Slipstream(crate::race_slipstream::Slipstream::new(&v)?),
         "license-targets" => Mode::LicenseTargets(crate::license_targets::Owner::new(&v)?),
         "license-arrow" => Mode::LicenseArrow(crate::race::license_arrow::Owner::new(&v)?),
         "drift-infinite" => Mode::Drift(openkart_simulation::app_runtime::DriftInfinite::new(
@@ -279,15 +262,8 @@ pub fn drop_owner(world: &mut World, id: u32) {
     let mode = world
         .get_resource_mut::<ModeOwners>()
         .and_then(|mut owners| owners.states.remove(&id));
-    match mode {
-        Some(Mode::Bound { consumer, .. }) => {
-            world.despawn(consumer);
-        }
-        Some(Mode::Slipstream(mut stream)) => {
-            // A race already torn down has no scale register left to clear.
-            let _ = stream.command(world, &json!({"op":"reset"}));
-        }
-        _ => {}
+    if let Some(Mode::Bound { consumer, .. }) = mode {
+        world.despawn(consumer);
     }
     openkart_simulation::app_runtime::flush_entity_retirements(world);
 }
@@ -360,7 +336,6 @@ pub(crate) fn invoke(
         Mode::Collision(x) => x.command(cmd).map_err(err),
         Mode::Drift(x) => x.command(cmd).map_err(err),
         Mode::Coins(x) => x.command(cmd),
-        Mode::Slipstream(x) => x.command(world, &cmd),
         Mode::Scenario(_) => Err(err("Scenario fleets require typed requests")),
         Mode::Bound { .. } => unreachable!("Bound modes dispatch through the race owner"),
     };
@@ -382,7 +357,6 @@ pub(crate) fn invoke(
         Mode::Collision(x) => serde_json::to_value(x),
         Mode::Drift(x) => Ok(x.snapshot()),
         Mode::Coins(x) => Ok(x.snapshot()),
-        Mode::Slipstream(x) => Ok(x.snapshot()),
         Mode::Bound { .. } => unreachable!("Bound modes observe the race owner"),
         Mode::Scenario(_) => Ok(Value::Null),
     };
@@ -600,9 +574,9 @@ mod admission_tests {
     }
 
     #[test]
-    fn fleet_registration_rejects_both_json_kinds() {
+    fn retired_driver_modes_reject_json_registration() {
         let mut world = World::new();
-        for kind in ["ai-fleet", "scenario-fleet"] {
+        for kind in ["ai-fleet", "scenario-fleet", "slipstream"] {
             assert_eq!(
                 create(&mut world, kind, "{}").unwrap_err().to_string(),
                 "Unknown gameplay owner"

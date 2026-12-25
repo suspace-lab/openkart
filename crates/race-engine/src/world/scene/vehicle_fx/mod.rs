@@ -301,7 +301,7 @@ impl VehiclePreparation<'_, '_> {
                     actor,
                     driving::Frame {
                         draft: if vehicle.driving.has_draft() {
-                            self.modes.draft_flags(
+                            self.drivers.draft_flags(
                                 session,
                                 vehicle.driving.draft_subject(),
                                 vehicle.pose == 0,

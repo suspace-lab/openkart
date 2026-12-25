@@ -12,7 +12,6 @@ pub(crate) trait ModeContext: ModeBuffer {
     fn project_route(&mut self) -> core::Result<()>;
     fn guidance_route(&mut self) -> core::Result<core::route::GuidanceRoute>;
     fn guidance_target(&self, id: u32) -> core::Result<Option<[f64; 3]>>;
-    fn validate_driver(&mut self, session: u32, race: u32) -> Result<(), RuntimeError>;
 }
 pub(crate) struct LegacyModeContext<'a>(pub &'a mut World);
 
@@ -31,9 +30,6 @@ impl ModeContext for LegacyModeContext<'_> {
     }
     fn project_route(&mut self) -> core::Result<()> {
         core::batch_in_world(self.0, &[58], &[0., 0.]).map(|_| ())
-    }
-    fn validate_driver(&mut self, s: u32, r: u32) -> Result<(), RuntimeError> {
-        crate::race_lifecycle::inspect_driver(self.0, s, r, |_| Ok(()))
     }
 }
 
@@ -96,25 +92,6 @@ impl<'a> ModeReferences<'a> {
     }
 }
 impl<'w, 's> ModeParams<'w, 's> {
-    pub(crate) fn draft_flags(
-        &self,
-        session: u32,
-        subject: Option<&str>,
-        local: bool,
-    ) -> Result<(bool, bool), RuntimeError> {
-        let mut result = None;
-        for mode in self.owners.states.values() {
-            if let Mode::Slipstream(stream) = mode {
-                if let Some(flags) = stream.presentation_flags(session, subject, local) {
-                    if result.replace(flags).is_some() {
-                        return Err(err("Ambiguous draft presentation owner"));
-                    }
-                }
-            }
-        }
-        Ok(result.unwrap_or((false, false)))
-    }
-
     pub(crate) fn giant_scale_with_driver(
         &self,
         id: u32,

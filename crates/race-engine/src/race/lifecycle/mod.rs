@@ -1,5 +1,5 @@
 //! Original TimeAttackLifecycle state machine, scoped to the existing App session.
-use crate::{RuntimeError, RuntimeErrorExt};
+use crate::{race_slipstream::Presentation as DraftPresentation, RuntimeError, RuntimeErrorExt};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use openkart_race_hud::finish::FinishOutcome;
@@ -808,6 +808,7 @@ impl Sessions {
 pub(crate) struct ObservationOwnerParams<'w, 's> {
     simulation: Res<'w, crate::simulation::Owner>,
     sessions: Res<'w, Sessions>,
+    pub(super) drafts: Query<'w, 's, (&'static RaceIdentity, &'static DraftPresentation)>,
     rows: Query<'w, 's, (&'static RaceIdentity, &'static mut Lifecycle)>,
 }
 pub(crate) type DriverParams<'w, 's> = ObservationOwnerParams<'w, 's>;

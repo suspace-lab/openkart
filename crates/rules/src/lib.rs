@@ -5,6 +5,7 @@ pub const TICK_MS: u32 = 16;
 
 pub mod ability;
 pub mod ai;
+pub mod catch_up;
 pub mod dead_racing;
 pub mod flag_race;
 pub mod ghost_pose;
@@ -19,5 +20,6 @@ pub mod magnet;
 pub mod race_items;
 pub mod race_lifecycle;
 pub mod scenario_ai;
+pub mod slipstream;
 pub mod warp;
 pub mod wire;

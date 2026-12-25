@@ -33,7 +33,7 @@ B 系列已收尾，复查结论见文末 B7.4。下表区分正式比赛、独�
 | 起步加速 | [in_start_boost_window](../crates/race-engine/src/race/lifecycle/mod.rs) 统一判断起跑前后 100 ms，含两端。start_booster 读取车辆时长并调用 request_start_boost | 单人和剧情通过比赛时钟操作 6 查询。[多人](../crates/race-engine/src/race/multiplayer/mod.rs)另检查排期和提前起跑，并换算时钟原点 |
 | 普通、团队氮气 | normal_booster 检查车辆状态、油门、槽位和团队资格，成功后移除首槽。apply_booster 写入时长、物理状态、计数和显示事件 | 手动和无缝使用共用 normal_booster_with_charger。手动使用指令另调用 arm_dual。槽位换序走 reorder，独立于消耗 |
 | 双重加速与充能器 | arm_dual 在普通或团队加速状态下通过 refresh_dual 检查窗口。[Kart::finish_frame](../crates/simulation/src/kart/mod.rs) 调用 update_dual 推进双重加速 | activate_charger、charger_expiry 管理充能器的独立状态。改普通氮气时需分别验证这两种联动 |
-| 尾流加速（保留算法） | [slipstream](../crates/race-engine/src/race/slipstream.rs) 的 advance 计算蓄力、生效和冷却，publish_scale 写入 DraftAccelerationScale | [地面驱动力](../crates/simulation/src/kart/rail_and_ground.rs) 读取该倍率，初值为 1。仓内仅测试创建尾流对象，未发现正式比赛启动该算法 |
+| 尾流加速 | [规则核心](../crates/rules/src/slipstream.rs)的 Trail 保存单车轨迹，Slipstream 推进跟车者计时，Output 区分受力倍率和显示状态 | [地面驱动力](../crates/simulation/src/kart/rail_and_ground.rs)读取 DraftAccelerationScale，初值为 1。C2.2 已验证规则和受力，四种多人模式尚未调度尾流 |
 | 无缝氮气 | [Step::begin_in](../crates/simulation/src/kart/substep/mod.rs) 在更新状态和漂移计时器后尝试 normal_booster_with_charger | 失败时保留请求，成功时清除请求并登记本帧启动。运动锁抑制充能器激活，不能据此判断首槽是否已消耗 |
 | 漂移小喷与触屏辅助 | driving_command 和 start_button_boost 消耗小喷窗口。[auto_boost](../crates/race-engine/src/race/input.rs) 在人工按键之后检查就绪、安全和油门，再交给 touch_forward_command | 合成的前进按键不应被当成人工松油门来取消氮气显示 |
 | 集气、入槽与团队转换 | drift_gauge、speed_gauge 等累计集气，[commit_gauge](../crates/simulation/src/kart/dynamics.rs) 提交读数。mode_inventory 处理满气与空槽。team_gauge、convert_team_slots 管理团队转换 | [团队同步](../crates/race-engine/src/replay/policy.rs)通过 [Driver 接口](../crates/race-engine/src/replay/io.rs) 读取充能并提交团队目标。车辆协调器接收队列命令，先追加后弹出。道具赛的拾取和奖励由道具库存处理 |
@@ -425,7 +425,7 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 
 - **独立多人碰撞**　配置远端配对后，[多人推进](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs)通过 [ModeFrame::with_peer_modes](../crates/race-engine/src/race/modes/context.rs) 借用碰撞历史和远端巨人状态。查找失败或回调返回错误时都要归还借用，回调已经写入的状态仍然有效。测试在同一帧内依次触发重复编号、回调失败和再次借用，检查碰撞倍率与巨人状态。
 - **多人计时**　[生命周期测试](../crates/race-engine/src/race/modes/entity_tests.rs)直接检查 [Lifecycle::apply](../crates/rules/src/race_lifecycle.rs) 的起跑偏移、倒计时边界、权威完赛与切换镜头的先后顺序、重开后的初值。已移除测试专用的 `invoke_with_kernel`、`ModeKernel`、车辆身份查询和金币借用辅助函数。
-- **旧模式入口**　[cold_runtime](../crates/race-engine/src/cold_runtime.rs) 已移除仓内无人调用的 `race_mode_create`、`race_mode_command`、`race_mode_drop`，同时移除只为旧命令收发 JSON 字符串的包装。[模式模块](../crates/race-engine/src/race/modes/mod.rs)通过 `create_scenario`、`scenario_command` 和 `drop_owner` 管理剧情车队。内部 `invoke` 目前仅供仓内回归测试使用，包括驾照靶标、金币、磁铁表现和尾流。
+- **旧模式入口**　[cold_runtime](../crates/race-engine/src/cold_runtime.rs) 已移除仓内无人调用的 `race_mode_create`、`race_mode_command`、`race_mode_drop`，同时移除只为旧命令收发 JSON 字符串的包装。[模式模块](../crates/race-engine/src/race/modes/mod.rs)通过 `create_scenario`、`scenario_command` 和 `drop_owner` 管理剧情车队。内部 `invoke` 目前仅供仓内回归测试使用，包括驾照靶标、金币和磁铁表现。尾流已在 C2.2 迁出。
 - **错误后的状态**　金币测试在拾取后送入非法阶段，再通过原编号读取拾取标记。剧情车队测试逐项拒绝旧命令（含 `info`），随后用类型化请求确认原车队仍可观测，重开后旧编号失效。
 
 ## B7.3　剧情车队创建
@@ -442,4 +442,14 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 - **车辆与加速**　[比赛内核](../crates/simulation/src/app_runtime/native_kernel.rs)和[独立模拟](../crates/simulation/src/session.rs)共用 `outer_frame::advance_in`。起步窗口由 `in_start_boost_window` 判断，手动和无缝氮气共用 `normal_booster_with_charger`。同场多车共享时间采样，各车独立更新物理状态。
 - **剧情与自动驾驶**　桌面和无窗口主机共用 B7.3 的车队创建路径，逐帧由 `Mission::update` 发出 `story_tick`。普通 NPC 按赛道行驶，Ex 沿 KAP 路线行驶。[Pilot](../crates/race-host/src/story/pilot.rs) 只为无窗口玩家生成按键。[课程保留清单](course-rules.zh-CN.md)中的独立教学规则不接管正式比赛。
 - **独立多人接口**　[比赛主机](../crates/race-host/src/host/session.rs)通过 `race_attach_drivers` 添加同场车辆，通过 `race_engine_advance_binary` 推进。[会话接口](../crates/race-engine/src/session_api/race_and_replay.rs)另有 `race_multiplayer_configure`、`race_multiplayer_command`、`race_multiplayer_advance`、`race_engine_multiplayer_advance` 和 `race_engine_multiplayer_advance_binary`。仓内未找到这些接口的调用者。B7.1 的配对借用测试只验证错误恢复，不能据此认定房间使用该路径。
-- **测试边界**　[模式模块](../crates/race-engine/src/race/modes/mod.rs)只在测试中按字符串注册独立模式。`ai-fleet`、`scenario-fleet` 和五个已退役课程模式名仅用于拒绝注册的断言。保留[尾流测试](../crates/race-engine/src/race/slipstream.rs)验证蓄力、倍率和复位。若后续接入比赛，应从实际车辆输入验证启用、结束和重开。
+- **测试边界**　[模式模块](../crates/race-engine/src/race/modes/mod.rs)只在测试中按字符串注册独立模式。`ai-fleet`、`scenario-fleet` 和五个已退役课程模式名仅用于拒绝注册的断言。尾流的规则与受力测试见 C2.2。
+
+## C2.2　多人尾流规则与接入边界
+
+个人竞速、组队竞速、个人道具、组队道具共用[尾流规则](../crates/rules/src/slipstream.rs)。四种模式均待正式接入。比赛负责选择同场车辆、排除自身并提供同一时钟下的位置、前向、速度和驾驶锁。规则不按队伍过滤。每步先采样所有车，再为每位跟车者调用一次 `Slipstream::advance`，换前车不打断连续命中。重开或换车时清空相应轨迹和计时，恢复倍率 1。
+
+- **轨迹**　每车一个 `Trail`，位移严格超过 6 才追加，保留最近 5 点。至少 2 点且车距不超过 50，从新到旧找距离小于 6 的点。首个命中是最新点时，再用前车当前朝向排除已经超车的情况。
+- **计时**　常规规则采用三维速度至少 100 km/h、双方驾驶锁解除、持续时间非零。冷却起点初值为 0，传入时钟满 3000 ms 才允许蓄力。比赛调度还需明确时钟起点。持续跟车超过 2500 ms 触发，断开后重新蓄力。加速持续到车辆配置的截止时间，下一次观察到超时才开始冷却。每车的持续时间和倍率取自车辆参数，倍率为 1 时仍可计时。
+- **输出**　`Output::scale` 用于纵向力，`charging` 和 `hud_active` 用于表现。触发当步倍率已生效，爆发显示位下一步亮。超时当步倍率恢复，显示位下一步熄灭。[声音与车身特效](../crates/race-engine/src/race/slipstream.rs)只读比赛实体的表现数据，未提供时关闭。当前由测试写入，尚无正式比赛写入方。
+- **移除的入口**　独立 `slipstream` 模式及其绑定、更新、快照和复位命令已删除。无调用的 `driving-scales` 直接写倍率命令一并删除。旧夹具自定义蓄力时间和零等待特例不进入常规规则。[落后追赶与充能时长](../crates/rules/src/catch_up.rs)单独保留，未启用。
+- **验证边界**　[规则测试](../crates/rules/src/slipstream/tests.rs)覆盖三维距离、双车驾驶锁、独立计时、换车跟随、跳帧和冷却。[引擎测试](../crates/race-engine/src/race/slipstream.rs)把合成前车和车辆参数送入核心，写回倍率后探测纵向力，并检查表现归属与比赛销毁。四模式后续均须实测蓄力、加速、恢复和重开，组队再分别检查跟队友和对手。

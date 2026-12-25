@@ -1317,34 +1317,6 @@ pub(crate) fn driver_command_native<K: core::Kernel>(
             value = json!({"result":result,"state":state});
         }
 
-        "driving-scales" => {
-            let f = |x: f64| x as f32 as f64;
-            let drag = number_or_zero(&c["catchupDrag"]);
-            let steer = number_or_zero(&c["catchupSteering"]);
-            let draft = number_or_zero(&c["draftAcceleration"]);
-            let duration = c["chargerDuration"].as_f64();
-            if !drag.is_finite()
-                || drag < f(0.85)
-                || drag > 1.
-                || !steer.is_finite()
-                || steer < f(0.95)
-                || steer > 1.
-                || !draft.is_finite()
-                || !(1. ..=4.).contains(&draft)
-                || duration.is_some_and(|v| ![1., f(1.2), f(1.4), f(1.8)].contains(&v))
-            {
-                return Err("Invalid multiplayer driving scales");
-            }
-            put_native(driver.kernel(), 0, 118, &[f(drag), f(steer), f(draft)])?;
-            if get_native(driver.kernel(), 0, 307, 1)?[0] != 0. {
-                driver
-                    .kernel()
-                    .drift_command(&json!({"op":"draft","on":draft>1.}))?;
-            }
-            if let Some(duration) = duration {
-                put_native(driver.kernel(), 0, 121, &[f(duration)])?;
-            }
-        }
         "dual-boost-auto" => {
             driver.set_dual_boost_automatic(
                 boolean_or_false(&c["value"]),
