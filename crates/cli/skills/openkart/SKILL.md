@@ -1,6 +1,6 @@
 ---
 name: openkart
-description: 用本机 OpenKart CLI 查赛道、选车换角色、改装配件、同屏双人、无限加速、试跑、开一局、看 KSV 回放、进房间或改存档。Use for OpenKart race setup, launch, tuning, replays and profiles.
+description: 用本机 OpenKart CLI 查赛道、选车换角色、改装配件、同屏双人、无限加速、试跑、开一局、看 KSV 回放、分享比赛、调画面和按键、进房间或改存档。Use for OpenKart race setup, launch, tuning, replays and profiles.
 ---
 
 # 用 OpenKart 帮玩家操作
@@ -9,7 +9,7 @@ description: 用本机 OpenKart CLI 查赛道、选车换角色、改装配件�
 没有终端就说明无法代跑，给出下一条命令。用玩家的语言回答。
 
 用 `openkart --version` 确认程序，全程用同一份。只读所需主题。
-缺文件时用 `openkart skills get --topic race`，把 race 换成主题名。全文见 `openkart skills get`。
+找不到入口用 `openkart skills get --topic index` 查命令和对应主题。缺文件时用 `openkart skills get --topic race`，把 race 换成主题名。全文见 `openkart skills get`。
 
 ## 普通比赛
 
@@ -27,10 +27,10 @@ description: 用本机 OpenKart CLI 查赛道、选车换角色、改装配件�
 
 ## 按需查阅
 
-- 只查资源用 [目录](references/catalog.md)，返回结果就停。
+- 查询和批量导出资源目录用 [目录](references/catalog.md)，返回结果就停。
 - 改车用 [改装](references/tuning.md)，录制和播放用 [录像](references/replay.md)。
 - 改默认设置或档案用 [存档](references/profile.md)，写入前预览，写后回读。
-- 故事见 [比赛](references/race.md)，进房见 [联机](references/multiplayer.md)。
+- 分享码、画面、按键、操控时代、幽灵挑战和故事见 [比赛](references/race.md)，进房见 [联机](references/multiplayer.md)。
 - 计划、模拟 API、截图和托管见 [高级操作](references/advanced.md)。失败见 [排错](references/troubleshooting.md)。
 
 ## 找不到程序时

@@ -64,6 +64,22 @@ fn offline_index_and_implemented_leaf_schemas_only() {
         let leaf = invoke(root, &["--json", "schema", "--command", path], 0);
         assert_eq!(leaf["command"], json!(path.split('.').collect::<Vec<_>>()));
         assert_eq!(leaf["protocol"], item["protocol"]);
+        assert_eq!(leaf["summary"], item["summary"]);
+        assert!(
+            leaf["summary"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty()),
+            "missing /// for {path}"
+        );
+        for flag in leaf["flags"].as_array().unwrap() {
+            assert!(
+                flag["description"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty()),
+                "missing /// for {path} {}",
+                flag["name"]
+            );
+        }
         if path == "api.catalog.pack" {
             assert_eq!(
                 leaf["output"]["properties"]["eras"]["items"]["enum"],
@@ -1197,6 +1213,22 @@ fn content_player_uses_the_shared_race_pipeline() {
         assert_eq!(preview["race"]["track"], live["track"]);
         assert_eq!(preview["race"]["profile"]["kart"], live["kart"]);
     }
+    let desktop = check(&[
+        "--windowed",
+        "--width",
+        "1600",
+        "--height",
+        "900",
+        "--vsync",
+        "off",
+        "--controls",
+        "wasd",
+    ]);
+    assert_eq!(
+        desktop["execution"]["desktop"],
+        json!({"width":1600,"height":900,"fullscreen":false,"vsync":false,"controls":"wasd"})
+    );
+    assert!(check(&["--headless"])["execution"]["desktop"].is_null());
     let duo = check(&["--local-player", "--mode", "time-attack"]);
     assert_eq!(duo["execution"]["localPlayer"], true);
     assert_eq!(duo["desktopVerified"], false);

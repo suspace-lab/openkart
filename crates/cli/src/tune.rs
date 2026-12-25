@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 #[derive(Debug, Args)]
 pub struct TuneArgs {
     // Keep clap's propagated globals separate from the root run shorthand.
+    /// Local Data directory containing aaa.pk.
     #[arg(
         id = "tune_client",
         long = "client",
@@ -13,6 +14,7 @@ pub struct TuneArgs {
         value_name = "CLIENT"
     )]
     client: Option<PathBuf>,
+    /// Resource locale for names and item lookup.
     #[arg(
         id = "tune_region",
         long = "region",
@@ -20,6 +22,7 @@ pub struct TuneArgs {
         value_name = "REGION"
     )]
     region: Option<Region>,
+    /// Kart model to inspect.
     #[arg(id = "tune_kart", long = "kart", global = true, value_name = "KART")]
     kart: Option<String>,
     /// Disambiguate models with multiple catalog rows
@@ -38,8 +41,10 @@ pub struct TuneArgs {
 enum TuneCommand {
     /// Inspect local tuning keys, levels, slot locks and part choices
     Show {
+        /// Print tuning data as JSON.
         #[arg(long)]
         json: bool,
+        /// Limit output to one tuning table.
         #[arg(long,value_parser=["tunes","parts","skills","exceed","appearance"])]
         section: Option<String>,
     },

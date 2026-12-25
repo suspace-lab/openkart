@@ -14,8 +14,10 @@ pub(super) fn isolate_diagnostics() {
 
 #[derive(Debug, Args)]
 pub struct Binding {
+    /// Local Data directory containing aaa.pk.
     #[arg(long, required_unless_present = "content", conflicts_with = "content")]
     client: Option<PathBuf>,
+    /// Loose or packed content v1 directory.
     #[arg(long, required_unless_present = "client")]
     content: Option<PathBuf>,
 }
@@ -26,8 +28,10 @@ pub enum Api {
     Plan {
         #[command(flatten)]
         binding: Binding,
+        /// Explicit locale for resolving the race specification.
         #[arg(long,value_parser=["cn","kr","tw","en","zz"])]
         region: String,
+        /// Race specification JSON file or - for standard input.
         #[arg(long)]
         input: PathBuf,
     },
@@ -36,8 +40,10 @@ pub enum Api {
     Simulate {
         #[command(flatten)]
         binding: Binding,
+        /// Validated race plan JSON file or - for standard input.
         #[arg(long)]
         input: PathBuf,
+        /// Maximum simulation steps, at least one.
         #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
         ticks: u32,
     },
@@ -46,8 +52,10 @@ pub enum Api {
     Capture {
         #[command(flatten)]
         binding: Binding,
+        /// Validated race plan JSON file or - for standard input.
         #[arg(long)]
         input: PathBuf,
+        /// Absolute path for a new PNG image.
         #[arg(long, value_name = "ABS")]
         screenshot: PathBuf,
     },
@@ -57,12 +65,14 @@ pub enum ShareApi {
     /// Encode a portable plan.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
     Encode {
+        /// Validated race plan JSON file or - for standard input.
         #[arg(long)]
         input: PathBuf,
     },
     /// Decode a token envelope to a spec.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
     Decode {
+        /// Share token envelope JSON file or - for standard input.
         #[arg(long)]
         input: PathBuf,
     },
@@ -75,7 +85,10 @@ pub enum PlayerShare {
     Make(RunArgs),
     /// Decode without a pack.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
-    Decode { token: String },
+    Decode {
+        /// Portable token printed by share make.
+        token: String,
+    },
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

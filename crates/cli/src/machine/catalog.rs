@@ -26,6 +26,7 @@ pub struct Pack {
         conflicts_with = "content"
     )]
     pub(super) client: Option<PathBuf>,
+    /// Loose or packed content v1 directory.
     #[arg(long, value_name = "DIR", required_unless_present = "client")]
     pub(super) content: Option<PathBuf>,
     /// Explicit resource locale.
@@ -62,12 +63,15 @@ pub enum CatalogApi {
     List {
         #[command(flatten)]
         pack: Pack,
+        /// Asset group to search.
         #[arg(long)]
         kind: Kind,
         #[command(flatten)]
         filter: Filter,
+        /// Maximum items on this page (1 to 100).
         #[arg(long,default_value_t=PAGE_DEFAULT,value_parser=clap::value_parser!(u16).range(1..=i64::from(PAGE_LIMIT)))]
         limit: u16,
+        /// Zero-based start of this page.
         #[arg(long, default_value_t = 0)]
         offset: usize,
     },
@@ -81,6 +85,7 @@ pub enum CatalogApi {
         kind: Vec<Kind>,
         #[command(flatten)]
         filter: Filter,
+        /// Maximum items in this batch (1 to 4096).
         #[arg(long,default_value_t=MAX_ITEMS as u16,value_parser=clap::value_parser!(u16).range(1..=MAX_ITEMS as i64))]
         limit: u16,
         /// Opaque nextCursor from the previous batch.
@@ -92,10 +97,13 @@ pub enum CatalogApi {
     Tuning {
         #[command(flatten)]
         pack: Pack,
+        /// Exact kart model ID.
         #[arg(long)]
         kart_id: String,
+        /// Numeric equipment row for the selected kart.
         #[arg(long)]
         kart_item_id: u16,
+        /// Tuning table to inspect.
         #[arg(long,value_parser=["tunes","parts","skills","exceed","appearance"])]
         section: String,
     },

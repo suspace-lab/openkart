@@ -219,7 +219,12 @@ The installer writes `openkart/SKILL.md` and topic pages under
 the skill. The entry points to the relevant pages for each task.
 
 - `openkart skills get --stub` prints the exact entry file.
-- `openkart skills get --topic race` prints just the race page. Topics are
+- `openkart skills get --topic index` generates a Markdown index of all public
+  command paths, workflow topics and summaries from this build. The installed
+  copy is `references/index.md`. Use a dotted path with `openkart schema --command run`
+  or `openkart schema --command api.catalog.list` to read the command's
+  `summary` and each parameter's `description` alongside its constraints.
+- `openkart skills get --topic race` prints just the race page. Workflow topics are
   `catalog`, `race`, `tuning`, `profile`, `replay`, `multiplayer`, `advanced` and
   `troubleshooting`.
 - `openkart skills get` still prints the complete guide for older entries.
@@ -480,7 +485,9 @@ the same as `openkart run [OPTIONS]` for live races.
 Use `openkart run --dry-run` with the **complete** intended arguments, including
 `--local-player` or `--headless --ticks N` when applicable. Inspect the JSON
 `race` and `execution` fields. Only remove `--dry-run` to start the same setup.
-Repeat piped inputs. The command validates CPU initialization and local driver
+For desktop previews, `execution.desktop` reports the resolved width, height,
+fullscreen and vsync settings and the active controls profile. For headless
+runs the field is null. Repeat piped inputs. The command validates CPU initialization and local driver
 admission without advancing ticks, creating a window or exporting a recording.
 It cannot verify GPU rendering, keyboard input or output file permissions.
 `desktopVerified` is false. `officialPb` reports rule eligibility, whereas

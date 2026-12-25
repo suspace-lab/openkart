@@ -7,16 +7,20 @@ pub enum Api {
     /// Inspect a bounded KSV without private text.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
     Inspect {
+        /// Local KSV replay file.
         #[arg(long)]
         file: PathBuf,
     },
     /// Sample a zero-based rider at playback time.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
     Sample {
+        /// Local KSV replay file.
         #[arg(long)]
         file: PathBuf,
+        /// Playback position in milliseconds.
         #[arg(long)]
         at_ms: u32,
+        /// Zero-based rider index in this replay.
         #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u8).range(0..8))]
         rider: u8,
     },

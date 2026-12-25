@@ -48,41 +48,57 @@ pub struct EditArgs {
     /// Target the file referenced by YAML.
     #[arg(long)]
     default_profile: bool,
+    /// Replace a profile field with a JSON value, repeat for multiple fields.
     #[arg(long, value_name = "PATH=JSON")]
     set: Vec<String>,
+    /// Remove a profile field by path.
     #[arg(long, value_name = "PATH")]
     unset: Vec<String>,
+    /// Local Data directory containing aaa.pk.
     #[arg(long)]
     client: Option<PathBuf>,
+    /// Resource locale for names and item lookup.
     #[arg(long)]
     region: Option<Region>,
     /// Select a model by name or keyword.
     #[arg(long)]
     kart: Option<String>,
+    /// Exact kart model ID.
     #[arg(long, conflicts_with = "kart")]
     kart_id: Option<String>,
+    /// Numeric equipment row for the selected kart.
     #[arg(long)]
     kart_item_id: Option<u16>,
+    /// Character name or keyword.
     #[arg(long)]
     character: Option<String>,
+    /// Exact character model ID.
     #[arg(long, conflicts_with = "character")]
     character_id: Option<String>,
+    /// Numeric rider color.
     #[arg(long)]
     rider_color: Option<u32>,
     #[command(flatten)]
     appearance: Appearance,
+    /// Exact equipment ID for tire marks.
     #[arg(long, conflicts_with = "skid_mark")]
     skid_mark_id: Option<String>,
+    /// Exact equipment ID for exhaust effects.
     #[arg(long, conflicts_with = "exhaust")]
     exhaust_id: Option<String>,
+    /// Exact equipment ID for tail lights.
     #[arg(long, conflicts_with = "tail_light")]
     tail_light_id: Option<String>,
+    /// Exact equipment ID for kart coating.
     #[arg(long, conflicts_with = "wrap")]
     wrap_id: Option<String>,
+    /// Exact equipment ID for paint.
     #[arg(long, conflicts_with = "color")]
     color_id: Option<String>,
+    /// Exact equipment ID for the license plate.
     #[arg(long, conflicts_with = "plate")]
     plate_id: Option<String>,
+    /// Exact equipment ID for the decal.
     #[arg(long, conflicts_with = "decal")]
     decal_id: Option<String>,
     /// Clear performance and the classic coating slot.
@@ -91,6 +107,7 @@ pub struct EditArgs {
     /// Comma-separated KEY[=TIER] choices.
     #[arg(long)]
     tunes: Option<String>,
+    /// Default tier for tunes without an explicit tier, or max.
     #[arg(long, requires = "tunes")]
     tier: Option<String>,
     /// top or comma-separated SLOT=ID choices.
@@ -105,8 +122,10 @@ pub struct EditArgs {
     /// Comma-separated KEY[=POINTS] choices.
     #[arg(long)]
     skills: Option<String>,
+    /// Default points for skills without an explicit value, or max.
     #[arg(long, requires = "skills")]
     points: Option<String>,
+    /// Use the stock vehicle type.
     #[arg(long,value_parser=["stock"])]
     exceed: Option<String>,
     #[command(flatten)]

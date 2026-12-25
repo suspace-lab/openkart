@@ -11,6 +11,7 @@ pub struct Set {
     /// Delete a leaf, restoring inherited defaults.
     #[arg(long, value_name = "PATH")]
     unset: Vec<String>,
+    /// Print the configuration change as JSON.
     #[arg(long)]
     json: bool,
     #[command(flatten)]

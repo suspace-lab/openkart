@@ -147,18 +147,24 @@ pub enum Player {
     /// Play, pause, scrub and switch riders.
     #[command(after_help=include_str!("../help/session.zh-CN.md"))]
     Play {
+        /// Local KSV replay file.
         file: PathBuf,
+        /// Local Data directory containing aaa.pk.
         #[arg(long, required_unless_present = "content", conflicts_with = "content")]
         client: Option<PathBuf>,
+        /// Loose or packed content v1 directory.
         #[arg(long, required_unless_present = "client")]
         content: Option<PathBuf>,
+        /// Resource locale for names and item lookup.
         #[arg(long)]
         region: Option<Region>,
+        /// Playback position in milliseconds.
         #[arg(long, default_value_t = 0)]
         at_ms: u32,
         /// Follow the selected rider or show the whole track.
         #[arg(long, value_enum, default_value = "chase")]
         view: ReplayView,
+        /// Playback speed multiplier from 0.1 to 8.
         #[arg(long,default_value="1",value_parser=session::rate)]
         rate: f64,
         /// Desktop vertical sync (default on). Off may tear or fall back.
@@ -1151,6 +1157,7 @@ fn launch_race(
         }
         return Ok(None);
     }
+    let vsync = args.vsync != Some(Vsync::Off);
     let summary = if args.headless {
         let mut progress = |_: &str| {};
         let (mut race, share) = load_race(
@@ -1189,6 +1196,13 @@ fn launch_race(
                     "ticks": headless_requested.then_some(args.ticks.unwrap_or(DEFAULT_TICKS)),
                     "localPlayer": args.local_player,
                     "recordRequested": args.record.is_some(),
+                    "desktop": (!headless_requested).then(|| serde_json::json!({
+                        "width": request.video.width,
+                        "height": request.video.height,
+                        "fullscreen": request.video.fullscreen,
+                        "vsync": vsync,
+                        "controls": request.controls.active,
+                    })),
                 }
             });
             write_summary(std::io::stdout().lock(), &report)?;
@@ -1215,7 +1229,6 @@ fn launch_race(
             controls,
             audio: request.audio.clone(),
         };
-        let vsync = args.vsync != Some(Vsync::Off);
         let screenshot = args.screenshot.clone();
         // Resolve the actual drivers and grid before a window or GPU error can
         // mask a selection failure. Mount this same race, including its pack.

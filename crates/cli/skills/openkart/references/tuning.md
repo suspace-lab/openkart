@@ -41,3 +41,5 @@ printf '%s\n' '{"kartItemId":1603,"colorId":1,"skidMarkId":3,"flyingPetId":130}'
 各取稀有度数字最小、再取等级最高的配件。并列时指定 SLOT=ID。--level max 根据包内
 等级预算表取值，保留已有技能和研究，新车从空白开始。其他世代使用各自的装备字段。
 飞宠可能被隐藏，静态截图无法证明动态效果。
+
+要保存改装时查 `openkart schema --command api.tune.compile` 生成档案补丁，再按 [存档](profile.md) 预览和提交。

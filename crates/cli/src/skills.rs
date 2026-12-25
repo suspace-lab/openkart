@@ -27,6 +27,39 @@ const REFERENCES: &[(&str, &str)] = &[
     reference!("troubleshooting"),
 ];
 
+// Use the same visible leaves as schema, including flattened subcommands.
+// Group by workflow, leaving the individual command names and summaries to clap.
+fn command_index() -> io::Result<String> {
+    let (_, commands) = crate::machine::command_tree();
+    let mut index = include_str!("../help/skill-index.zh-CN.md").to_owned();
+    index.push('\n');
+    for command in commands {
+        let path = command["path"].as_str().expect("command path");
+        let group = path
+            .strip_prefix("api.")
+            .unwrap_or(path)
+            .split('.')
+            .next()
+            .unwrap();
+        let topic = match group {
+            "catalog" if path == "api.catalog.tuning" => "tuning",
+            "catalog" | "list" => "catalog",
+            "run" | "content" | "share" => "race",
+            "profile" | "config" => "profile",
+            "tune" => "tuning",
+            "replay" => "replay",
+            "schema" | "session" | "render" | "race" | "skills" => "advanced",
+            _ => return Err(io::Error::other(format!("missing skill topic for {path}"))),
+        };
+        let summary = command["summary"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| io::Error::other(format!("missing /// help for {path}")))?;
+        index.push_str(&format!("- `{path}` · {topic} · {summary}\n"));
+    }
+    Ok(index)
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Action {
     /// Print this build's agent guide as Markdown.
@@ -34,8 +67,8 @@ pub enum Action {
         /// Print the exact SKILL.md that install would create instead.
         #[arg(long)]
         stub: bool,
-        /// Print one reference page instead of the full guide.
-        #[arg(long, conflicts_with = "stub", value_parser = clap::builder::PossibleValuesParser::new(REFERENCES.iter().map(|r| r.0)))]
+        /// Print one workflow or the generated command index.
+        #[arg(long, conflicts_with = "stub", value_parser = clap::builder::PossibleValuesParser::new(REFERENCES.iter().map(|r| r.0).chain(["index"])))]
         topic: Option<String>,
     },
     /// Install openkart/SKILL.md and references without replacing existing files.
@@ -241,6 +274,11 @@ fn install_one(skills_dir: PathBuf, note: &str) -> Result<(), String> {
 
 pub(super) fn execute(action: Action) -> Result<(), String> {
     match action {
+        Action::Get {
+            topic: Some(name), ..
+        } if name == "index" => {
+            command_index().and_then(|page| io::stdout().write_all(page.as_bytes()))
+        }
         Action::Get { stub: true, .. } => io::stdout().write_all(STUB.as_bytes()),
         Action::Get {
             topic: Some(name), ..
@@ -260,6 +298,8 @@ pub(super) fn execute(action: Action) -> Result<(), String> {
                 guide.push('\n');
                 guide.push_str(page);
             }
+            guide.push('\n');
+            guide.push_str(&command_index().map_err(|e| e.to_string())?);
             io::stdout().write_all(guide.as_bytes())
         }
         Action::Install {
@@ -289,9 +329,12 @@ fn install(dir: &Path) -> io::Result<&'static str> {
     }
 
     // Check every conflict before adding missing files. Publish the entry last.
+    let index = command_index()?;
     let files = REFERENCES
         .iter()
-        .map(|&(name, page)| {
+        .copied()
+        .chain([("index", index.as_str())])
+        .map(|(name, page)| {
             (
                 refs.join(format!("{name}.md")),
                 page,

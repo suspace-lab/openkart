@@ -51,7 +51,24 @@ desktopVerified 为 false 表示未打开窗口。预检不跑模拟步数，也
 
 故事、直连、截图、严格计划都不接受 run --dry-run。分别按下面的故事流程、
 [联机](multiplayer.md) 或 [高级操作](advanced.md) 执行。
-`openkart share make` 生成的分享码不含本地路径和纪录策略。
 
 列章节用 `openkart run --client DATA --story list`。玩家能操作终端时可用
 `openkart run --client DATA --story play` 进入交互选关。非交互环境先列出章节让玩家选。
+
+### 分享比赛
+
+- 要分享本局，给 `openkart share make --one-shot --client DATA` 加比赛选择，省略窗口、步数和录制参数。它自行预检并生成分享码，不开局。只向请求的玩家返回分享码。
+- 玩家提供原始码时用 `openkart share decode TOKEN` 离线查看。要开局再用 `openkart run --dry-run --one-shot --client DATA --share TOKEN`，不重复传档案或地区。不要在回复中复述收到的码。
+- 已有完整计划用 `openkart api share encode --input PLAN`。JSON 分享包用 `openkart api share decode --input TOKEN_FILE`，再按 [严格计划](advanced.md) 在本机验证。
+
+### 画面、按键和操控时代
+
+本局窗口示例 `openkart run --dry-run --one-shot --client DATA --windowed --width 1280 --height 720 --vsync off --controls wasd`。
+核对 execution.desktop 中的画面参数和 controls。全屏把 --windowed 换成 --fullscreen。内置按键可用 default 或 wasd。永久改键按 [存档](profile.md) 预览 controls.profiles 的改动。
+切换操控时代加 --era，默认 auto。用 `openkart schema --command run` 查可选值，核对 effectiveEra。包不支持就停。预检不验证实际画面或键盘。
+
+### 幽灵挑战
+
+与幽灵竞速需要读取录像，去掉 --one-shot，先核对将继承的配置。指定 KSV 用 --ghost FILE --records off。
+挑战个人最佳用 --ghost best --records local，可能更新个人纪录。玩家禁止写纪录时先说明冲突。
+预检不会读取个人最佳，不保证已有幽灵。仅观看录像用 [回放](replay.md)。

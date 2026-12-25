@@ -1,5 +1,5 @@
 //! Exercise the installed file and guide with isolated homes and no Data pack.
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use serde_json::Value;
 use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
@@ -286,24 +286,29 @@ fn deepseek_installs_the_same_topics_as_the_cli_and_repairs_missing_pages() {
     let entry = fs::read_to_string(dir.join("SKILL.md")).unwrap();
     let guide = invoke(root, &["skills", "get"], 0);
     let refs = dir.join("references");
-    let topics = [
-        "catalog",
-        "race",
-        "tuning",
-        "profile",
-        "replay",
-        "multiplayer",
-        "advanced",
-        "troubleshooting",
-    ];
+    let get: Value =
+        serde_json::from_str(&invoke(root, &["schema", "--command", "skills.get"], 0)).unwrap();
+    let topics = get["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "--topic")
+        .unwrap()["enum"]
+        .as_array()
+        .unwrap();
     assert_eq!(fs::read_dir(&refs).unwrap().count(), topics.len());
     for topic in topics {
+        let topic = topic.as_str().unwrap();
         let page = invoke(root, &["skills", "get", "--topic", topic], 0);
         assert_eq!(
             page,
             fs::read_to_string(refs.join(format!("{topic}.md"))).unwrap()
         );
-        assert!(entry.contains(&format!("(references/{topic}.md)")));
+        if topic == "index" {
+            assert!(entry.contains("openkart skills get --topic index"));
+        } else {
+            assert!(entry.contains(&format!("(references/{topic}.md)")));
+        }
         assert!(!entry.contains(&page));
         assert_eq!(guide.matches(&page).count(), 1);
     }
@@ -412,7 +417,8 @@ fn ordinary_race_examples_are_reversible_previews() {
 }
 
 #[test]
-fn guide_routes_public_families_and_examples_parse() {
+fn guide_routes_every_public_command_and_examples_parse() {
+    openkart_cli::Cli::command().debug_assert();
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let stub = invoke(root, &["skills", "get", "--stub"], 0);
@@ -445,15 +451,40 @@ fn guide_routes_public_families_and_examples_parse() {
         assert!(guide.contains(hint), "guide is missing {hint:?}");
     }
 
-    // Each player command and each api group needs a route, not a list of every leaf.
-    let index: Value = serde_json::from_str(&invoke(root, &["schema"], 0)).unwrap();
-    fn family(path: &str) -> String {
-        let depth = if path.starts_with("api.") { 2 } else { 1 };
-        path.split('.').take(depth).collect::<Vec<_>>().join(" ")
-    }
-    let mut missing = BTreeSet::new();
-    for entry in index["commands"].as_array().unwrap() {
-        missing.insert(family(entry["path"].as_str().unwrap()));
+    // Require a real example or schema lookup in the indicated workflow.
+    // The generated index itself cannot count as documentation coverage.
+    let schema: Value = serde_json::from_str(&invoke(root, &["schema"], 0)).unwrap();
+    let index = invoke(root, &["skills", "get", "--topic", "index"], 0);
+    let mut pages = std::collections::BTreeMap::new();
+    let entries = schema["commands"].as_array().unwrap();
+    assert_eq!(
+        index.lines().filter(|line| line.starts_with("- `")).count(),
+        entries.len()
+    );
+    for entry in entries {
+        let path = entry["path"].as_str().unwrap();
+        let prefix = format!("- `{path}` · ");
+        let line = index
+            .lines()
+            .find_map(|l| l.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("missing {path}"));
+        let (topic, summary) = line.split_once(" · ").unwrap();
+        assert_eq!(entry["summary"], summary);
+        let page = pages
+            .entry(topic)
+            .or_insert_with(|| invoke(root, &["skills", "get", "--topic", topic], 0));
+        let command = format!("openkart {}", path.replace('.', " "));
+        let lookup = format!("openkart schema --command {path}");
+        assert!(
+            page.split('`').skip(1).step_by(2).any(|code| {
+                code == lookup
+                    || code == command
+                    || code
+                        .strip_prefix(&command)
+                        .is_some_and(|rest| rest.starts_with(' '))
+            }),
+            "{topic} needs an example or schema lookup for {path}"
+        );
     }
 
     // Keep examples as complete inline argv with single-token placeholders.
@@ -480,13 +511,6 @@ fn guide_routes_public_families_and_examples_parse() {
             if args[0] == "schema" {
                 invoke(root, args, 0);
             }
-            let route = match args {
-                ["schema", "--command", path] => family(path),
-                ["api", group, ..] => format!("api {group}"),
-                _ => args[0].to_owned(),
-            };
-            missing.remove(&route);
         }
     }
-    assert!(missing.is_empty(), "review agent routing for {missing:?}");
 }

@@ -60,18 +60,22 @@ pub struct Channels {
     /// Hosted rotating garage with an exact kart and character.
     #[arg(long,requires_all=["kart","character","control_v1","preview_v1"],conflicts_with_all=["input_v1","headless","record","records","ghost","events_extra"])]
     pub showroom: bool,
+    /// Playback position in milliseconds.
     #[arg(long, requires = "replay")]
     pub at_ms: Option<u32>,
     /// Replay camera (default chase).
     #[arg(long, value_enum, requires = "replay")]
     pub view: Option<super::ReplayView>,
+    /// Playback speed multiplier from 0.1 to 8.
     #[arg(long,requires="replay",value_parser=rate)]
     pub rate: Option<f64>,
+    /// Select the session presentation host.
     #[arg(long, value_enum, default_value = "desktop")]
     host: Host,
     /// Fixed physical extent for hosted sessions.
     #[arg(long,value_parser=size,value_name="WxH", conflicts_with_all=["width","height","windowed","fullscreen","headless","vsync"])]
     render_size: Option<[u32; 2]>,
+    /// Hosted rendering rate in frames per second (15 to 120).
     #[arg(long,value_parser=clap::value_parser!(u32).range(15..=120))]
     render_fps: Option<u32>,
     /// Subscribe independently of drive. Repeat for additional topics.

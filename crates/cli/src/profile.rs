@@ -206,16 +206,23 @@ pub enum ProfileCommand {
     },
     /// Create a partial profile, optionally importing a legacy selection
     Init {
+        /// Destination for a new profile JSON file.
         path: PathBuf,
+        /// Kart model ID to store.
         #[arg(long)]
         kart: Option<String>,
+        /// Character model ID to store.
         #[arg(long)]
         character: Option<String>,
+        /// JSON file containing the equipment object to import.
         #[arg(long)]
         race_equipment: Option<PathBuf>,
     },
     /// Display a file or the configured profile
-    Show { path: Option<PathBuf> },
+    Show {
+        /// Existing profile JSON file. Omit to use the configured profile.
+        path: Option<PathBuf>,
+    },
 }
 pub(super) fn execute(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), machine::Failure> {
     use machine::Failure;
