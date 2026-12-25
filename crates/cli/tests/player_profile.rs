@@ -76,7 +76,7 @@ fn partial_profile_blocks_before_pack_discovery_and_edits_are_atomic() {
     assert_eq!(profile["kart"], "vehicle");
     assert_eq!(profile["equipment"]["skidMarkId"], "stripe");
     assert!(profile.get("character").is_none());
-    assert!(invoke(&["check"], false).contains("missing character"));
+    assert!(invoke(&["run", "--dry-run"], false).contains("missing character"));
     assert!(invoke(&["run", "--headless", "--no-profile"], false).contains("missing-pack"));
     assert!(!root.join("ghosts").exists());
 }

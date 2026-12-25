@@ -19,7 +19,7 @@ python3 tools/content-demo/generate.py target/suncoast
 target/debug/openkart content validate target/suncoast
 target/debug/openkart-content-tools pack target/suncoast --output target/suncoast-release
 target/debug/openkart-content-tools verify target/suncoast-release
-target/debug/openkart check --content target/suncoast-release
+target/debug/openkart run --dry-run --content target/suncoast-release
 target/debug/openkart run --content target/suncoast-release --windowed --width 960 --height 540
 ```
 

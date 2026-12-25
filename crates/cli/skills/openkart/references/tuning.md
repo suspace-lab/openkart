@@ -24,18 +24,16 @@
    → 核对 data 中的可用配件。再用
    `openkart api catalog tuning --client /games/Data --region cn --kart-id cottonXUN_20year --kart-item-id 1603 --section skills`
    查看 data.budgets。确认支持 Xun 配件和等级才继续，顶配并列时先问。不要自行加点。
-5. `openkart check --explain --one-shot --client /games/Data --region cn --track forest_R02 --kart cottonXUN_20year --kart-item-id 1603 --parts top --level max --speed standard --mode infinite-boost`
+5. `openkart run --dry-run --one-shot --client /games/Data --region cn --track forest_R02 --kart cottonXUN_20year --kart-item-id 1603 --parts top --level max --speed standard --mode infinite-boost`
    → 核对 race 中的赛道、车型、装备、速度和模式。失败看 [排错](troubleshooting.md)。只配车或只检查就停。
-6. 这里“跑森林”就表示要开局，检查通过后继续执行
-   `openkart run --one-shot --client /games/Data --region cn --track forest_R02 --kart cottonXUN_20year --kart-item-id 1603 --parts top --level max --speed standard --mode infinite-boost`。
-   按实际状态回复，不宣称完赛。
+6. “跑森林”表示开局。确认检查通过后只删除 --dry-run，其他参数原样执行。按实际状态回复。
 
 ### 其他装备选项
 
 例如本地 CN P3563 确认车型和行号后，给检查和启动两步都加上玩家要求的选项。
   下面只演示检查。旧版本先查 `openkart run --help`，缺少相应参数时用装备 JSON 或 [严格计划](advanced.md)。
 
-`openkart check --explain --one-shot --client DATA --region cn --track village_R01 --kart cottonXUN_20year --kart-item-id 1603 --character bazzi --color 1 --skid-mark 3 --exhaust 24 --wrap partsCoating12:17 --flying-pet 130 --parts top --level max`
+`openkart run --dry-run --one-shot --client DATA --region cn --track village_R01 --kart cottonXUN_20year --kart-item-id 1603 --character bazzi --color 1 --skid-mark 3 --exhaust 24 --wrap partsCoating12:17 --flying-pet 130 --parts top --level max`
 
 复杂改装才用 --race-equipment。先查 `openkart schema --protocol openkart.race-equipment/1`。
 只传装备对象，不加 schema。配件、成长和每项技能用具名字段。输入可用文件或管道，
@@ -44,8 +42,8 @@
 
 ```sh
 printf '%s\n' '{"kartItemId":1603,"colorId":1,"skidMarkId":3,"flyingPetId":130}' |
-  openkart check --one-shot --client "$DATA" --region cn --track village_R01 \
-    --kart cottonXUN_20year --character bazzi --race-equipment - --explain
+  openkart run --dry-run --one-shot --client "$DATA" --region cn --track village_R01 \
+    --kart cottonXUN_20year --character bazzi --race-equipment -
 ```
 
 宠物或性能改装需要匹配的车辆行号。行号、飞宠、Xun 配件和成长不要同时在 JSON 和

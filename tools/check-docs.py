@@ -45,11 +45,12 @@ def check_options(binary):
     for command, allowed in (
         (("run",), ROOM_FLAGS),
         (("session",), ("--local-player",)),
-        (("check",), ()),
         (("share", "make"), ()),
     ):
         help_text = subprocess.check_output([binary, *command, "--help"], text=True)
         options = set(re.findall(r"^\s+(--[\w-]+)", help_text, re.MULTILINE))
+        if ("--dry-run" in options) != (command == ("run",)):
+            yield f"Check --dry-run visibility in {' '.join(command)} --help"
         for flag in ROOM_FLAGS:
             if (flag in options) != (flag in allowed):
                 yield f"Check {flag} visibility in {' '.join(command)} --help"

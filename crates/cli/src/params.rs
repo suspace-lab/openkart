@@ -742,7 +742,7 @@ mod tests {
         ] {
             let cli = Cli::try_parse_from(args).unwrap();
             let run = match cli.command {
-                Some(Command::Run(args)) => args,
+                Some(Command::Run { args, .. }) => args,
                 _ => cli.run,
             };
             assert!(run.bypass_param_confirm);

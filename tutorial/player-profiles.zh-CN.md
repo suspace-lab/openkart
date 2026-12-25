@@ -11,7 +11,7 @@ openkart list equipment --category color
 openkart list equipment --category skidMark
 openkart profile init player.json --kart KART --character DRIVER
 openkart profile edit --profile player.json --color PAINT --skid-mark MARK
-openkart check --profile player.json
+openkart run --dry-run --profile player.json
 openkart run --profile player.json
 ```
 
@@ -51,12 +51,12 @@ openkart profile init converted.json --race-equipment legacy.json
 openkart profile show player.json
 openkart profile edit --profile player.json --set 'character="DRIVER"' --set 'equipment.plateId="PLATE"'
 openkart profile edit --profile player.json --unset equipment.plateId
-openkart check --profile player.json --ghost off --track TRACK
+openkart run --dry-run --profile player.json --ghost off --track TRACK
 ```
 
-`init` 不会覆盖已有文件。修改已有档案请用 `profile edit`。`--set` 接受 JSON 值，复杂对象请按所用终端的规则加引号。`--unset` 恢复继承。编辑通过格式校验后原子写入。`show` 和 `check` 省略路径会读取默认配置。`check` 启动相同的模拟逻辑，不驾驶也不读取或保存个人成绩，输出合并结果、官方个人最佳成绩资格和启动命令。强化、部件和飞宠均可保存个人最佳成绩和幽灵。比赛摘要中的 `race_metadata` 记录本次配装及性能改装标志 `performanceModified`。
+`init` 不会覆盖已有文件。修改已有档案请用 `profile edit`。`--set` 接受 JSON 值，复杂对象请按所用终端的规则加引号。`--unset` 恢复继承。编辑通过格式校验后原子写入。`show` 和 `run --dry-run` 省略路径会读取默认配置。`run --dry-run` 启动相同的模拟逻辑，不驾驶也不读取或保存个人成绩，输出合并结果、官方个人最佳成绩资格和运行选项。强化、部件和飞宠均可保存个人最佳成绩和幽灵。比赛摘要中的 `race_metadata` 记录本次配装及性能改装标志 `performanceModified`。
 
-[驾驶时代](../docs/driving-eras.zh-CN.md) 默认由 `auto` 随速度档选择。跨时代对照时可用 `openkart check --profile player.json --speed s1 --era modern` 预检。分享码中的 `auto` 会随速度档调整，用 `--era auto` 可取消分享码中固定的时代。
+[驾驶时代](../docs/driving-eras.zh-CN.md) 默认由 `auto` 随速度档选择。跨时代对照时可用 `openkart run --dry-run --profile player.json --speed s1 --era modern` 预检。分享码中的 `auto` 会随速度档调整，用 `--era auto` 可取消分享码中固定的时代。
 
 ## 车辆外观
 
@@ -68,12 +68,12 @@ openkart check --profile player.json --ghost off --track TRACK
 openkart tune show --kart KART --section appearance
 openkart profile edit --profile player.json --character DRIVER --tail-light LAMP --wrap WRAP
 openkart profile edit --profile player.json --skid-mark MARK --exhaust EFFECT --dry-run
-openkart check --profile player.json --ghost best
+openkart run --dry-run --profile player.json --ghost best
 ```
 
 用本机 ID、名称或中文关键词替换占位符。查询按车辆代际筛选，写入前再检查槽位、挂点和资源。多项匹配时请传准确 ID。编辑时自动选择对应代际的尾灯和车膜字段，替换另一代的选择。
 
-`profile edit` 只用 `--set PATH=JSON` 时仍可离线操作。加外观参数时需配置客户端或传 `--client`，先应用字段再应用外观参数，校验成功才保存。用 `profile edit --unset` 移除具体字段以恢复继承。纯外观保留官方 PB 资格，可用 `--ghost best`。请用 `check` 核对叠加 YAML 后的实际结果。
+`profile edit` 只用 `--set PATH=JSON` 时仍可离线操作。加外观参数时需配置客户端或传 `--client`，先应用字段再应用外观参数，校验成功才保存。用 `profile edit --unset` 移除具体字段以恢复继承。纯外观保留官方 PB 资格，可用 `--ghost best`。请用 `run --dry-run` 核对叠加 YAML 后的实际结果。
 
 ## 改装同一个文件
 

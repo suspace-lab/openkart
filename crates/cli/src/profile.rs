@@ -414,7 +414,7 @@ mod tests {
         assert!(!template.contains("private-dir"));
         let cli = Cli::try_parse_from(template.split_whitespace()).unwrap();
         cli.validate().unwrap();
-        let Some(Command::Run(run)) = cli.command else {
+        let Some(Command::Run { args: run, .. }) = cli.command else {
             panic!("expected run")
         };
         assert!(run.one_shot);

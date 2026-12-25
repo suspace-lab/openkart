@@ -71,7 +71,7 @@ pub enum ShareApi {
 pub enum PlayerShare {
     /// Preflight and print the portable token.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
-    #[command(mut_args(RunArgs::preflight_help))]
+    #[command(mut_args(RunArgs::share_help))]
     Make(RunArgs),
     /// Decode without a pack.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]

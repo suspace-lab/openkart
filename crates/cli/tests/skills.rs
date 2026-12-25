@@ -361,50 +361,52 @@ fn install_does_not_follow_skill_links() {
 }
 
 #[test]
-fn skill_examples_keep_race_choices_and_separate_launch_flags() {
+fn ordinary_race_examples_are_reversible_previews() {
     let tmp = tempfile::tempdir().unwrap();
-    for (topic, selector, launch_only) in [
-        ("race", "--mode time-attack", &["--local-player"][..]),
-        (
-            "race",
-            "--kart demo.pebble/pebble",
-            &["--headless", "--ticks", "400"][..],
-        ),
-        ("tuning", "--track forest_R02", &[][..]),
-    ] {
-        let page = invoke(tmp.path(), &["skills", "get", "--topic", topic], 0);
-        let commands: Vec<_> = page
-            .split('`')
-            .skip(1)
-            .step_by(2)
-            .filter(|line| line.starts_with("openkart ") && line.contains(selector))
-            .map(|line| line.split_whitespace().collect::<Vec<_>>())
-            .collect();
-        let [check, run] = commands.as_slice() else {
-            panic!("expected a check and launch in {topic}: {commands:?}");
+    let guide = invoke(tmp.path(), &["skills", "get"], 0);
+    let mut previews = BTreeSet::new();
+    let mut launches = Vec::new();
+    for line in guide.split('`').skip(1).step_by(2) {
+        let Some(args) = line.strip_prefix("openkart run ") else {
+            continue;
         };
-        assert!(check.starts_with(&["openkart", "check", "--explain", "--one-shot"]));
-        assert!(run.starts_with(&["openkart", "run", "--one-shot"]));
-        assert_eq!(run[2..], [&check[3..], launch_only].concat());
-        for flag in [
-            "--headless",
-            "--ticks",
-            "--local-player",
-            "--record",
-            "--connect",
-        ] {
-            assert!(!check.contains(&flag), "{check:?}");
+        let argv: Vec<_> = args.split_whitespace().collect();
+        if argv.iter().any(|arg| {
+            matches!(
+                *arg,
+                "--help" | "--story" | "--connect" | "--plan" | "--screenshot"
+            )
+        }) {
+            continue;
         }
-        if topic == "tuning" {
-            for pair in [
-                ["--parts", "top"],
-                ["--level", "max"],
-                ["--mode", "infinite-boost"],
-                ["--speed", "standard"],
-            ] {
-                assert!(check.windows(2).any(|args| args == pair));
-            }
+        if let Some(live) = argv.strip_prefix(&["--dry-run"]) {
+            // Every preview must be a complete, parseable launch after removing one flag.
+            openkart_cli::Cli::try_parse_from(
+                ["openkart", "run"].into_iter().chain(live.iter().copied()),
+            )
+            .unwrap();
+            previews.insert(live.to_vec());
+        } else {
+            launches.push(argv);
         }
+    }
+    for launch in launches {
+        assert!(
+            previews.contains(&launch),
+            "missing matching preview: {launch:?}"
+        );
+    }
+    for option in [
+        "--headless",
+        "--local-player",
+        "--record",
+        "--parts",
+        "--profile",
+    ] {
+        assert!(
+            previews.iter().any(|args| args.contains(&option)),
+            "missing {option}"
+        );
     }
 }
 
