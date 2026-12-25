@@ -168,6 +168,8 @@ fn active_build_supplies_the_guide_without_rewriting_existing_skills() {
 fn harness_paths_are_scoped_to_home_or_current_directory() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    // The temporary directory may itself be inside a Git checkout.
+    fs::create_dir(root.join(".git")).unwrap();
     let home = root.join("home");
     let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let stub = invoke(root, &["skills", "get", "--stub"], 0);

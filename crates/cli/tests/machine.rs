@@ -1073,22 +1073,36 @@ fn content_player_uses_the_shared_race_pipeline() {
     assert_eq!(checked["race"]["laps"], 1);
     // A fully specified query and an isolated race must work without opening YAML.
     fs::write(root.join("player.yaml"), "[").unwrap();
-    let list = player(
-        &[
-            "list",
-            "tracks",
-            "--content",
-            "example",
-            "--region",
-            "cn",
-            "--json",
-        ],
-        0,
-    );
-    assert_eq!(
-        serde_json::from_str::<Value>(&list).unwrap()[0]["id"],
-        checked["race"]["track"]
-    );
+    // Run the actual examples a skill reader sees, with a broken ambient config.
+    let guide = player(&["skills", "get"], 0);
+    let example = |prefix: &str| -> Value {
+        let command = guide
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .find(|line| line.starts_with(prefix) && line.contains("--content CONTENT"))
+            .unwrap_or_else(|| panic!("missing content example for {prefix}"));
+        let args: Vec<_> = command
+            .split_whitespace()
+            .skip(1)
+            .map(|arg| if arg == "CONTENT" { "example" } else { arg })
+            .collect();
+        if args[0] == "run" {
+            assert!(args.contains(&"--headless"));
+        }
+        serde_json::from_str(&player(&args, 0)).unwrap()
+    };
+    let list = example("openkart list tracks ");
+    let check_report = example("openkart check ");
+    assert_eq!(list[0]["id"], checked["race"]["track"]);
+    assert_eq!(check_report["race"]["track"], list[0]["id"]);
+    assert_eq!(check_report["race"]["region"], "cn");
+    assert_eq!(check_report["records"], "off");
+    assert_eq!(check_report["explanation"]["desktopVerified"], false);
+    let trial = example("openkart run ");
+    assert_eq!(trial["track"], list[0]["id"]);
+    assert_eq!(trial["ticks"], 400);
+    assert_eq!(trial["new_record"], false);
     let isolated = ["--one-shot", "--content", "example"];
     let check = |args: &[&str]| -> Value {
         serde_json::from_str(&player(&[&["check"][..], &isolated, args].concat(), 0)).unwrap()
