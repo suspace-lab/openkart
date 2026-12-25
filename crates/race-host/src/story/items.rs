@@ -118,8 +118,8 @@ fn story_attack_slot() {
         }
     }
 }
-fn npc_parameters(actor: &Value) -> game::ItemParameters {
-    game::ItemParameters::story_npc(actor["ex"] == true)
+fn npc_parameters(actor: &ScenarioObservation) -> game::ItemParameters {
+    game::ItemParameters::story_npc(actor.ex)
 }
 
 /// Only a mission drives its own local item clock.
@@ -623,7 +623,7 @@ impl StoryItems {
         &mut self,
         s: &mut NativeSession<E>,
         id: u32,
-        others: &[Value],
+        others: &[ScenarioObservation],
         eligible: bool,
         stats: &mut Stats,
     ) -> Result<(), String> {
@@ -648,18 +648,13 @@ impl StoryItems {
                 )
             } else {
                 let o = &others[i - 1];
-                let [x, y, z] = vec3(&o["position"]);
-                let pose = openkart_simulation::race_driver::Driver::kart_anchor_from_client(
-                    [x, y, z],
-                    std::array::from_fn(|a| vec3(&o["rotation"][a])),
-                    false,
-                );
+                let [x, y, z] = o.position.values();
                 (
                     [x, z, -y],
-                    pose,
-                    o["route"]["distance"].as_f64().unwrap_or(0.),
+                    o.kart_anchor(false),
+                    o.route.distance,
                     false,
-                    o["routeActor"].as_u64().ok_or("missing AI route")? as u32,
+                    o.route_actor,
                 )
             };
             routes[i] = route;
@@ -742,13 +737,9 @@ impl StoryItems {
                         )
                         .map_err(|e| e.to_string())?;
                 }
-                Action::Pull(i, [x, y, z]) => {
+                Action::Pull(i, force) => {
                     s.engine
-                        .story_fleet_command(
-                            id,
-                            &json!({"op":"pull","index":i-1,"force":{"x":x,"y":y,"z":z}})
-                                .to_string(),
-                        )
+                        .story_fleet_command(id, ScenarioRequest::pull(i - 1, force))
                         .map_err(|e| e.to_string())?;
                 }
                 Action::Boost(i, life) => {
@@ -757,10 +748,7 @@ impl StoryItems {
                         stats.npc_boost = Some((i, life));
                     }
                     s.engine
-                        .story_fleet_command(
-                            id,
-                            &json!({"op":"boost","index":i-1,"time":now,"life":life}).to_string(),
-                        )
+                        .story_fleet_command(id, ScenarioRequest::boost(i - 1, now, life))
                         .map_err(|e| e.to_string())?;
                 }
                 Action::Impact(index) => {

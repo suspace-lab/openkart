@@ -20,15 +20,15 @@ pub struct ScenarioInfo {
 pub struct ScenarioObservation {
     pub(super) index: usize,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub(super) ex: bool,
+    pub ex: bool,
     pub position: V,
-    pub(super) rotation: [V; 3],
-    pub(super) velocity: V,
+    pub rotation: [V; 3],
+    pub velocity: V,
     pub speed: f64,
     pub(super) state: ScenarioState,
     pub(super) boost_at: Option<u32>,
     pub(super) previous_position: V,
-    pub(super) contact_at: Option<u32>,
+    pub contact_at: Option<u32>,
     pub(super) force_stop: bool,
     pub item_right: [f64; 3],
     pub item_up: [f64; 3],
@@ -39,6 +39,27 @@ pub struct ScenarioObservation {
 }
 
 impl ScenarioObservation {
+    pub fn kart_anchor(&self, upright: bool) -> [f64; 16] {
+        openkart_simulation::race_driver::Driver::kart_anchor_from_client(
+            self.position.values(),
+            self.rotation.map(V::values),
+            upright,
+        )
+    }
+
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn acceleration_eased_factor(&self) -> Option<f64> {
+        self.state
+            .extended
+            .as_ref()
+            .map(|s| s.acceleration_eased_factor)
+    }
+
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn boosting(&self) -> bool {
+        self.state.boosting
+    }
+
     /// Deterministic native observation used by cross-crate observation fixtures.
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn test_fixture() -> Self {

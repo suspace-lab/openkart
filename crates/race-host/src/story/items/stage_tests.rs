@@ -78,19 +78,18 @@ fn p3563_stage_items() -> Result<(), String> {
         }
         assert_eq!(s.last.elapsed_ms, 8.);
         let id = s.story_fleet.unwrap();
-        let raw = s
+        let mut others = s
             .engine
-            .story_fleet_command(id, r#"{"op":"story-tick","time":24}"#)
-            .map_err(|e| e.to_string())?;
-        let mut reply: Value = serde_json::from_str(&raw).unwrap();
-        let others = reply["result"].as_array_mut().unwrap();
+            .story_fleet_command(id, ScenarioRequest::story_tick(24, false, false))
+            .map_err(|e| e.to_string())?
+            .into_observations()?;
         let items = m.items.as_mut().unwrap();
         // Preserve the loaded fleet poses and definitions. Force one box
         // contact outside the player's aim cone and control only race order.
         if others.len() == 2 {
-            others[1]["route"]["distance"] = json!(s.last.continuous_distance - 60.);
+            others[1].route.distance = s.last.continuous_distance - 60.;
         }
-        let [x, y, z] = vec3(&others[0]["position"]);
+        let [x, y, z] = others[0].position.values();
         items.bank.rules.cubes.fill([1e6; 3]);
         items.bank.rules.cubes[0] = [x, z, -y];
         s.last.position = [1e4; 3];
@@ -103,8 +102,8 @@ fn p3563_stage_items() -> Result<(), String> {
                 640.,
                 960.,
             )?);
-            others[0]["route"]["distance"] =
-                json!(s.last.continuous_distance + if leading { 120. } else { -120. });
+            others[0].route.distance =
+                s.last.continuous_distance + if leading { 120. } else { -120. };
             for now in [8, 24, 40, 3008, 3016, 3032] {
                 s.last.elapsed_ms = f64::from(now);
                 if now == 40 {
@@ -115,7 +114,7 @@ fn p3563_stage_items() -> Result<(), String> {
                 if now == 3008 {
                     items.game.rng = seed;
                 }
-                items.step(&mut s, id, others, true, &mut stats)?;
+                items.step(&mut s, id, &others, true, &mut stats)?;
                 if now == 3008 || (now == 3016 && level.starts_with("chapter3")) {
                     assert_eq!(items.game.rng, seed);
                 }
@@ -168,7 +167,7 @@ fn p3563_stage_items() -> Result<(), String> {
                     .unwrap()
                     .impact;
                 s.last.elapsed_ms = f64::from(impact);
-                items.step(&mut s, id, others, true, &mut stats)?;
+                items.step(&mut s, id, &others, true, &mut stats)?;
                 let target = if expected == Some(WaterFly) && others.len() == 2 {
                     2
                 } else {

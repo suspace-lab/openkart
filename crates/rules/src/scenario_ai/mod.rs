@@ -162,15 +162,15 @@ pub struct Actor {
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Effect {
-    at: u32,
-    until: u32,
-    scene: u32,
-    node: u32,
-    banana: bool,
+pub struct Effect {
+    pub at: u32,
+    pub until: u32,
+    pub scene: u32,
+    pub node: u32,
+    pub banana: bool,
     #[serde(default)]
-    fall: bool,
-    anchor: [f64; 16],
+    pub fall: bool,
+    pub anchor: [f64; 16],
 }
 struct ConfigurationPatch {
     obstacles: Option<Result<Vec<u32>>>,
@@ -303,6 +303,95 @@ impl<'a> ScenarioRequest<'a> {
 #[derive(Serialize)]
 #[serde(transparent)]
 pub struct ScenarioResponse(ScenarioReply);
+
+impl ScenarioResponse {
+    pub fn into_observations(self) -> Result<Vec<ScenarioObservation>> {
+        match self.0 {
+            ScenarioReply::Observations(rows) => Ok(rows),
+            _ => Err("Expected scenario observations"),
+        }
+    }
+}
+
+// Live missions already have typed inputs. Use the same commands and actor
+// admission as the wire decoder without serializing a request or a reply.
+impl ScenarioRequest<'static> {
+    pub fn story_tick(time: u32, racing: bool, interaction: bool) -> Self {
+        Self(ScenarioCommand::StoryTick {
+            time: Ok(time),
+            racing,
+            interaction,
+        })
+    }
+
+    pub fn observe() -> Self {
+        Self(ScenarioCommand::Observe)
+    }
+
+    pub fn boost(actor: usize, time: u32, life: u32) -> Self {
+        Self(ScenarioCommand::Boost {
+            actor: Ok(actor),
+            time: Ok(time),
+            life,
+        })
+    }
+
+    pub fn pull(actor: usize, force: [f64; 3]) -> Self {
+        Self(ScenarioCommand::Pull {
+            actor: Ok(actor),
+            force: Ok(V::read(&force)),
+        })
+    }
+
+    pub fn contact_drag(actor: usize, until: u32) -> Self {
+        Self(ScenarioCommand::ContactDrag {
+            actor: Ok(actor),
+            until: Ok(until),
+        })
+    }
+
+    pub fn stop(actor: usize, item: u32, at: u32, until: u32) -> Self {
+        Self(ScenarioCommand::Stop {
+            actor: Ok(actor),
+            item: Ok(item),
+            at: Ok(at),
+            until: Ok(until),
+        })
+    }
+
+    pub fn item(actor: usize, item: u32, at: u32, until: u32, area: bool, event: u64) -> Self {
+        Self(ScenarioCommand::Item {
+            actor: Ok(actor),
+            item: Ok(item),
+            at: Some(at),
+            until: Ok(until),
+            area,
+            event: i64::try_from(event).unwrap_or(-1),
+        })
+    }
+
+    pub fn clear_item(actor: usize, item: u32) -> Self {
+        Self(ScenarioCommand::ClearItem {
+            actor: Ok(actor),
+            item: Ok(item),
+        })
+    }
+
+    pub fn affect(actor: usize, effect: Effect) -> Self {
+        Self(ScenarioCommand::Affect {
+            actor: Ok(actor),
+            effect: Ok(effect),
+        })
+    }
+
+    pub fn force_zone(actor: usize, at: u32, life: u32) -> Self {
+        Self(ScenarioCommand::ForceZone {
+            actor: Ok(actor),
+            at: Ok(at.into()),
+            life: Ok(life.into()),
+        })
+    }
+}
 
 impl<'a> ScenarioCommand<'a> {
     fn initializes_actors(&self) -> bool {
@@ -974,7 +1063,7 @@ impl ScenarioFleet {
         w: &mut Environment<'_, impl core::Kernel>,
     ) -> Result<Vec<ScenarioObservation>> {
         let actors = access.phase(&self.actors)?;
-        let mut rows = vec![];
+        let mut rows = Vec::with_capacity(actors.len());
         for (index, a) in actors.iter().enumerate() {
             let s = &a.shared.state;
             let r = a.shared.route_with(w)?;

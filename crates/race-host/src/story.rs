@@ -2,7 +2,7 @@
 use crate::{
     assets::{document, required, rows, table_attr as attr, token, Client},
     host::ghost::GhostPlayback,
-    host::{bootstrap::vec3, ghost::GhostSampler, RaceEngine},
+    host::{ghost::GhostSampler, RaceEngine},
     NativeSession, RacePack, Region,
 };
 use openkart_race_hud::finish::FinishOutcome;
@@ -24,6 +24,7 @@ use openkart_rules::lifecycle_rules::{
     checkpoint::{Checkpoint, CheckpointConfig, CheckpointRequest, CheckpointSurface},
     knockout::{Knockout, KnockoutConfig, KnockoutRow, KnockoutUpdate},
 };
+use openkart_rules::scenario_ai::{ScenarioObservation, ScenarioRequest};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -310,31 +311,23 @@ impl Mission {
                         .story_interaction(session.session, session.race)
                         .map_err(|e| e.to_string())?
                 };
-                let cmd = json!({
-                    "op":"story-tick", "time":time as u32,
-                    "racing":racing, "interaction":interaction
-                });
-                let reply = session
+                let opponents = session
                     .engine
-                    .story_fleet_command(id, &cmd.to_string())
-                    .map_err(|e| e.to_string())?;
-
-                let response: Value = serde_json::from_str(&reply).map_err(|e| e.to_string())?;
-                let opponents = response["result"].as_array().ok_or("invalid fleet reply")?;
-                for (distance, o) in self.distances.iter_mut().zip(opponents) {
-                    if let Some(d) = o["route"]["distance"].as_f64() {
-                        *distance = d;
-                    }
+                    .story_fleet_command(
+                        id,
+                        ScenarioRequest::story_tick(time as u32, racing, interaction),
+                    )
+                    .map_err(|e| e.to_string())?
+                    .into_observations()?;
+                for (distance, o) in self.distances.iter_mut().zip(&opponents) {
+                    *distance = o.route.distance;
                 }
                 // The stage checks the local crossing after the entire fleet.
                 // A simultaneous finish supersedes the provisional NPC win,
                 // never an earlier verdict or an expired mission deadline.
                 if !obs.finished {
                     for (i, o) in opponents.iter().enumerate() {
-                        if o["route"]["lap"]
-                            .as_f64()
-                            .is_some_and(|lap| lap > self.laps as f64)
-                        {
+                        if o.route.lap > self.laps as f64 {
                             self.rider_results
                                 .push((i as u32 + 1, FinishOutcome::BeatTarget));
                             end = Some((false, "opponentFinished"));
@@ -345,15 +338,14 @@ impl Mission {
                     items.step(
                         session,
                         id,
-                        opponents,
+                        &opponents,
                         eligible,
                         self.report.items.as_mut().unwrap(),
                     )?;
                 }
                 self.report.lead_m = opponents
                     .iter()
-                    .filter_map(|o| o["route"]["distance"].as_f64())
-                    .map(|d| (obs.continuous_distance - d) / 8.)
+                    .map(|o| (obs.continuous_distance - o.route.distance) / 8.)
                     .reduce(f64::min);
             }
         }
@@ -1013,4 +1005,18 @@ fn route_progress<E: RaceEngine>(
         .ghost_route_owner_sample(route, clock)
         .map_err(|e| e.to_string())?;
     Ok(progress)
+}
+
+#[cfg(test)]
+fn first_npc(
+    s: &mut crate::HeadlessSession,
+    cmd: ScenarioRequest<'static>,
+) -> Result<ScenarioObservation, String> {
+    s.engine
+        .story_fleet_command(s.story_fleet.unwrap(), cmd)
+        .map_err(|e| e.to_string())?
+        .into_observations()?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "Missing story NPC".into())
 }

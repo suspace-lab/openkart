@@ -113,7 +113,7 @@
 
 ## B5.1　独立 AI 车队模式退役
 
-[剧情加载](../crates/race-host/src/story.rs)通过 `story_fleet_create` 创建 `scenario-fleet`。普通剧情 NPC 和 Ex 共用 [ScenarioFleet](../crates/rules/src/scenario_ai/mod.rs)。桌面和无窗口比赛由 `Mission::update` 发出 [story-tick](../crates/rules/src/scenario_ai/command.rs)。Ex 继续复用 [Driver](../crates/rules/src/ai/mod.rs) 的路面检测、距离计算和路径推进。
+[剧情加载](../crates/race-host/src/story.rs)通过 `story_fleet_create` 创建 `scenario-fleet`。普通剧情 NPC 和 Ex 共用 [ScenarioFleet](../crates/rules/src/scenario_ai/mod.rs)。桌面和无窗口比赛由 `Mission::update` 发出 [ScenarioRequest::story_tick](../crates/rules/src/scenario_ai/mod.rs)。Ex 继续复用 [Driver](../crates/rules/src/ai/mod.rs) 的路面检测、距离计算和路径推进。
 
 - [模式注册表](../crates/race-engine/src/race/modes/mod.rs)已移除 `ai-fleet`。只有 `scenario-fleet` 可在创建模式时传入打包路线，沿用 `decode_paths`。直接调用和[帧内调用](../crates/race-engine/src/race/modes/context.rs)均已删除独立车队的 `schedule`、`hook`、`observe`、`finishes` 分发。
 - 当时另有赛事实例绑定入口 `race_ai_bind`，已在 B5.3 移除。
@@ -195,7 +195,7 @@
 
 ## B5.7.3　剧情车车接触
 
-[桌面](../crates/race-host/src/desktop.rs)和[无窗口比赛](../crates/race-host/src/lib.rs)先推进玩家，再调用 [Mission::update](../crates/race-host/src/story.rs)。每个模拟修订只处理一次。剧情时间以发车为零点。`story-tick` 依次调用 [drive_all、update_courses、finish_step](../crates/rules/src/scenario_ai/mod.rs)，先更新所有车辆，再更新路线，最后处理车辆接触并登记赛道障碍。分阶段回调共用这三个函数，课程判胜仍在回调中执行。已移除剧情车队的 `diagnostic-hook` 命令。
+[桌面](../crates/race-host/src/desktop.rs)和[无窗口比赛](../crates/race-host/src/lib.rs)先推进玩家，再调用 [Mission::update](../crates/race-host/src/story.rs)。每个模拟修订只处理一次。剧情时间以发车为零点。[`StoryTick`](../crates/rules/src/scenario_ai/command.rs) 依次调用 [drive_all、update_courses、finish_step](../crates/rules/src/scenario_ai/mod.rs)，先更新所有车辆，再更新路线，最后处理车辆接触并登记赛道障碍。分阶段回调共用这三个函数，课程判胜仍在回调中执行。已移除剧情车队的 `diagnostic-hook` 命令。
 
 | 对象 | 规则 |
 | --- | --- |
@@ -226,3 +226,13 @@
 剧情车队移除仅供测试使用的 `pose`、`observe-pose`、`sample`、`route-tag` 命令，以及固定输出的 `lateral`、`suppressTurnStatus`、`easedFactor`。保留实际参与运算的 `lateralDecay` 和 `accelerationEasedFactor`。其他模式的同名接口不受影响。
 
 [车辆存储](../crates/rules/src/ai/storage.rs)移除仅由测试读取的逐车修订计数和整队写回。保留世界、实体有效性、重复借用检查及关卡指定顺序。[回归](../crates/rules/src/scenario_ai/context_tests.rs)覆盖碰撞前后位置、加速到期、取消加速、停车状态、朝向、道具减速恢复和路线标签。
+
+## B5.7.5　剧情比赛直接传递车辆数据
+
+[Mission::update](../crates/race-host/src/story.rs) 每步只取一次车队观测。桌面和无窗口比赛通过 [story_fleet_command](../crates/race-host/src/host/engine.rs) 传递 `ScenarioRequest`。[引擎](../crates/race-engine/src/race/modes/mod.rs) 调用同一车队的 `apply_in_world`，即使命令失败也会把车队放回原处。
+
+- 过线、领先距离和[道具判定](../crates/race-host/src/story/items.rs)共用本步的 [ScenarioObservation](../crates/rules/src/scenario_ai/view.rs)。车辆位置、朝向、路线和 Ex 标记直接来自观测。道具定位和受击动作共用 `kart_anchor`，保留各自的直立处理。
+- NPC 加速、磁铁拉力和[命中反应](../crates/race-host/src/story/items/motion.rs)在取完观测后送回同一车队。NPC 使用发车后的比赛时间，玩家继续走本地驾驶接口。道具不触发额外的车队推进。
+- 车队创建时仍读取关卡配置。通用模式命令仍可解析 JSON，两种输入共用[规则分发](../crates/rules/src/scenario_ai/command.rs)。正式比赛不再逐帧编码、解析整队数据或 NPC 道具指令。
+
+[引擎回归](../crates/race-engine/src/race/modes/mod.rs)检查重复时间、无效车位、加速和通用观测的一致性。[剧情实包回归](../crates/race-host/src/story/outcomes.rs)检查比赛结果和车辆接触。[道具测试](../crates/race-host/src/story/items/stage_tests.rs)和[受击测试](../crates/race-host/src/story/items/motion.rs)直接使用比赛返回的车辆数据。

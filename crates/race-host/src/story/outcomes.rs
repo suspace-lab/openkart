@@ -526,30 +526,28 @@ fn story_p3563_vehicle_contacts_reach_player_physics() -> Result<(), String> {
             s.advance(f64::from(tick * TICK_MS), &[])?;
             m.update(&mut s)?;
         }
-        let fleet = s.story_fleet.unwrap();
-        let observe = |s: &mut HeadlessSession| -> Result<Value, String> {
-            let reply = s
-                .engine
-                .story_fleet_command(fleet, r#"{"op":"observe"}"#)
-                .map_err(|e| e.to_string())?;
-            Ok(serde_json::from_str::<Value>(&reply).unwrap()["result"][0].clone())
-        };
+        let observe = |s: &mut HeadlessSession| first_npc(s, ScenarioRequest::observe());
         let npc = observe(&mut s)?;
-        assert!(npc["contactAt"].is_null(), "{id} already in contact");
-        let pos = &npc["position"];
+        assert!(npc.contact_at.is_none(), "{id} already in contact");
         // Set up a closing pair after the player step, before Mission::update.
         // The NPC follows the real course and the impulse must reach the live kart.
         s.advance(f64::from(251 * TICK_MS), &[])?;
-        let ahead = |axis: &str| {
-            pos[axis].as_f64().unwrap()
-                + npc["velocity"][axis].as_f64().unwrap() * f64::from(TICK_MS) / 1000.
-        };
-        let body = [ahead("x") - 1., ahead("z"), -ahead("y"), 80., 0., 0.];
+        let ahead = |p: f64, v: f64| p + v * f64::from(TICK_MS) / 1000.;
+        let p = npc.position;
+        let v = npc.velocity;
+        let body = [
+            ahead(p.x, v.x) - 1.,
+            ahead(p.z, v.z),
+            -ahead(p.y, v.y),
+            80.,
+            0.,
+            0.,
+        ];
         s.engine
             .simulation_write(s.session, 1, 0, 0, 0, &body)
             .map_err(|e| e.to_string())?;
         m.update(&mut s)?;
-        assert_eq!(observe(&mut s)?["contactAt"], 0, "{id}");
+        assert_eq!(observe(&mut s)?.contact_at, Some(0), "{id}");
         let read =
             |s: &mut HeadlessSession| s.engine.simulation_read(s.session, 1, 0, 0, 3, 3).unwrap();
         let velocity = read(&mut s);
@@ -559,8 +557,8 @@ fn story_p3563_vehicle_contacts_reach_player_physics() -> Result<(), String> {
         s.advance(f64::from(252 * TICK_MS), &[])?;
         m.update(&mut s)?;
         assert_eq!(
-            observe(&mut s)?["contactAt"],
-            s.last.elapsed_ms as u32,
+            observe(&mut s)?.contact_at,
+            Some(s.last.elapsed_ms as u32),
             "{id}"
         );
     }

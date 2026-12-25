@@ -262,8 +262,12 @@ impl HeadlessRaceHost {
     ) -> Result<u32, RuntimeError> {
         crate::race_modes::create_packed(&mut self.world, "scenario-fleet", source, routes)
     }
-    pub fn story_fleet_command(&mut self, id: u32, cmd: &str) -> Result<String, RuntimeError> {
-        crate::race_modes::command(&mut self.world, id, cmd)
+    pub fn story_fleet_command(
+        &mut self,
+        id: u32,
+        cmd: openkart_rules::scenario_ai::ScenarioRequest<'static>,
+    ) -> Result<openkart_rules::scenario_ai::ScenarioResponse, RuntimeError> {
+        crate::race_modes::scenario_command(&mut self.world, id, cmd)
     }
     pub fn story_route_drop(&mut self, pose: u32, route: u32) -> Result<(), RuntimeError> {
         self.ghost_route_owner_remove(route);

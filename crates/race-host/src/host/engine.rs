@@ -180,7 +180,11 @@ race_engine! {
     ) -> Result<(), RuntimeError>;
     fn driving_events(&mut self, session: u32) -> Result<(bool, u32), RuntimeError>;
     fn story_fleet_create(&mut self, source: &str, routes: &[f64]) -> Result<u32, RuntimeError>;
-    fn story_fleet_command(&mut self, id: u32, cmd: &str) -> Result<String, RuntimeError>;
+    fn story_fleet_command(
+        &mut self,
+        id: u32,
+        cmd: openkart_rules::scenario_ai::ScenarioRequest<'static>,
+    ) -> Result<openkart_rules::scenario_ai::ScenarioResponse, RuntimeError>;
     fn story_interaction(&mut self,session:u32,race:u32)->Result<(bool, bool),RuntimeError>;
     fn story_item_destination(&mut self, session: u32, race: u32, actor: u32,ahead:f64) -> Result<[f64; 3], RuntimeError>;
     fn story_fleet_drop(&mut self, id: u32) -> Result<(), RuntimeError>;

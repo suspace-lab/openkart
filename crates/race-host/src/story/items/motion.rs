@@ -2,7 +2,8 @@
 use super::*;
 use crate::item_motion::Reactions;
 use openkart_race_engine::resources::ResourceAsset;
-use openkart_simulation::race_driver::{Driver, ItemReaction, WaterEscape};
+use openkart_rules::scenario_ai::Effect;
+use openkart_simulation::race_driver::{ItemReaction, WaterEscape};
 
 fn install<E: RaceEngine>(
     s: &mut NativeSession<E>,
@@ -36,7 +37,7 @@ impl Reactions {
         fleet: u32,
         c: &mut Cast,
         now: u32,
-        others: &[Value],
+        others: &[ScenarioObservation],
     ) -> Result<(), String> {
         let life = c.end.saturating_sub(now);
         if life == 0 {
@@ -49,10 +50,10 @@ impl Reactions {
             if params.contact_drag(c.item) {
                 // Ex drivers continue along their path. Keep the item cue but
                 // never install the player's stationary spin on the kart.
-                let op = json!({"op":"contact-drag","index":index,"until":c.end});
+                let op = ScenarioRequest::contact_drag(index, c.end);
                 return s
                     .engine
-                    .story_fleet_command(fleet, &op.to_string())
+                    .story_fleet_command(fleet, op)
                     .map(|_| ())
                     .map_err(|e| e.to_string());
             }
@@ -82,13 +83,12 @@ impl Reactions {
             let actor = others.get(index).ok_or("Unknown story item recipient")?;
             // NPCs use race time. Only the local driver needs its deadline
             // translated to the simulation clock (including the countdown).
+            let item = u32::from(c.item.slot_id());
             let op = match command {
-                ItemReaction::LockdownDrag(None) => {
-                    json!({"op":"clear-item","index":index,"item":u32::from(c.item.slot_id())})
-                }
-                ItemReaction::ClearUfo => json!({"op":"clear-item","index":index,"item":3}),
+                ItemReaction::LockdownDrag(None) => ScenarioRequest::clear_item(index, item),
+                ItemReaction::ClearUfo => ScenarioRequest::clear_item(index, 3),
                 ItemReaction::ForceZone { life_ms, .. } => {
-                    json!({"op":"force-zone","index":index,"life":life_ms,"at":now})
+                    ScenarioRequest::force_zone(index, now, life_ms)
                 }
                 // Reverse only changes player input. Route drivers have none.
                 ItemReaction::Reverse { .. } => return Ok(()),
@@ -96,34 +96,39 @@ impl Reactions {
                 | ItemReaction::LockdownDrag(Some(_))
                 | ItemReaction::Drag { .. }
                 | ItemReaction::Shrink { .. } => {
-                    json!({"op":"item","index":index, "item":u32::from(c.item.slot_id()),"at":now,"until":c.end,
-                    "phase":c.phase,"eventId": c.id })
+                    ScenarioRequest::item(index, item, now, c.end, c.phase == "area", c.id)
                 }
                 ItemReaction::Hit {
                     motion: Some((scene, node)),
                     spin,
                     ..
                 } => {
-                    if actor["itemActive"] == false {
+                    if !actor.item_active {
                         c.end = now;
                         return Ok(());
                     }
-                    let basis = std::array::from_fn(|i| vec3(&actor["rotation"][i]));
-                    let anchor =
-                        Driver::kart_anchor_from_client(vec3(&actor["position"]), basis, !spin);
+                    let anchor = actor.kart_anchor(!spin);
                     c.impact_anchor = Some(anchor);
-                    json!({"op":"affect","index":index,"effect":{
-                        "at":c.impact,"until":c.end,"scene":scene,"node":node,
-                        "banana":spin,"anchor":anchor,"fall":true
-                    }})
+                    ScenarioRequest::affect(
+                        index,
+                        Effect {
+                            at: c.impact,
+                            until: c.end,
+                            scene,
+                            node,
+                            banana: spin,
+                            anchor,
+                            fall: true,
+                        },
+                    )
                 }
                 ItemReaction::Hit { motion: None, .. } => {
-                    json!({"op":"stop","index":index,"item":u32::from(c.item.slot_id()),"at":now,"until":c.end})
+                    ScenarioRequest::stop(index, item, now, c.end)
                 }
                 _ => return Err("Invalid story hit reaction".into()),
             };
             s.engine
-                .story_fleet_command(fleet, &op.to_string())
+                .story_fleet_command(fleet, op)
                 .map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -341,10 +346,7 @@ mod tests {
             panic!("missing {item:?} impact")
         };
         let c = game.casts.swap_remove(*index);
-        assert_eq!(
-            (c.item, c.target, c.phase),
-            (item, 1, "hit")
-        );
+        assert_eq!((c.item, c.target, c.phase), (item, 1, "hit"));
         assert!(c.end > now);
         Ok(c)
     }
@@ -363,30 +365,21 @@ mod tests {
                 let now = s.last.elapsed_ms as u32;
                 if let Some(item) = attack {
                     let mut c = devil_hit(&bank.rules, item, now)?;
+                    let npc = first_npc(&mut s, ScenarioRequest::observe())?;
                     bank.motion.0.get_mut(c.item.name()).unwrap().hit(
                         &mut s,
                         id,
                         &mut c,
                         now,
-                        &[json!({})],
+                        &[npc],
                     )?;
                 }
                 for (step, delta) in (16..=window).step_by(16).enumerate() {
-                    let raw = s
-                        .engine
-                        .story_fleet_command(
-                            id,
-                            &json!({"op":"story-tick","time":now+delta}).to_string(),
-                        )
-                        .map_err(|e| e.to_string())?;
-                    let reply: Value = serde_json::from_str(&raw).unwrap();
-                    let npc = &reply["result"][0];
-                    let sample = (
-                        npc["route"]["distance"].as_f64().unwrap(),
-                        npc["position"].clone(),
-                        npc["rotation"].clone(),
-                        npc["speed"].as_f64().unwrap(),
-                    );
+                    let npc = first_npc(
+                        &mut s,
+                        ScenarioRequest::story_tick(now + delta, false, false),
+                    )?;
+                    let sample = (npc.route.distance, npc.position, npc.rotation, npc.speed);
                     if attack.is_none() {
                         baseline.push(sample);
                     } else {
@@ -399,23 +392,14 @@ mod tests {
         Ok(())
     }
 
-    fn first_npc(s: &mut crate::HeadlessSession, cmd: Value) -> Result<Value, String> {
-        let raw = s
-            .engine
-            .story_fleet_command(s.story_fleet.unwrap(), &cmd.to_string())
-            .map_err(|e| e.to_string())?;
-        let reply: Value = serde_json::from_str(&raw).unwrap();
-        Ok(reply["result"][0].clone())
-    }
-
     // Script contacts using real definitions, then translate them to mission time.
     fn scripted_hit(
         bank: &mut RaceItems,
         s: &mut crate::HeadlessSession,
         item: Item,
         now: u32,
-        npc: &Value,
-    ) -> Result<Value, String> {
+        npc: &ScenarioObservation,
+    ) -> Result<ScenarioObservation, String> {
         let mut cars = [racer(0, 0.), racer(1, 20.), racer(2, 40.)];
         cars[1].parameters = npc_parameters(npc);
         if item == Item::Ufo {
@@ -471,7 +455,7 @@ mod tests {
             now,
             std::slice::from_ref(npc),
         )?;
-        first_npc(s, json!({"op":"story-tick","time":now+16}))
+        first_npc(s, ScenarioRequest::story_tick(now + 16, false, false))
     }
 
     #[test]
@@ -490,12 +474,12 @@ mod tests {
             let mut s = running_mission("Castle_Episode1:5:0")?;
             let mut now = s.last.elapsed_ms as u32;
             // Reach the authored cruise speed before applying the hit.
-            let mut npc = first_npc(&mut s, json!({"op":"observe"}))?;
+            let mut npc = first_npc(&mut s, ScenarioRequest::observe())?;
             let mut cruising = false;
             for _ in 0..320 {
                 now += 16;
-                let next = first_npc(&mut s, json!({"op":"story-tick","time":now}))?;
-                cruising = next["speed"] == npc["speed"] && next["speed"].as_f64().unwrap() > 0.;
+                let next = first_npc(&mut s, ScenarioRequest::story_tick(now, false, false))?;
+                cruising = next.speed == npc.speed && next.speed > 0.;
                 npc = next;
                 if cruising {
                     break;
@@ -503,13 +487,9 @@ mod tests {
             }
             assert!(cruising, "NPC did not reach cruise speed");
             let after = scripted_hit(&mut bank, &mut s, item, now, &npc)?;
-            assert_eq!(after["itemActive"], true);
-            assert_ne!(after["position"], npc["position"]);
-            assert_eq!(
-                after["speed"].as_f64().unwrap(),
-                npc["speed"].as_f64().unwrap() * 0.5,
-                "{item:?}"
-            );
+            assert!(after.item_active);
+            assert_ne!(after.position, npc.position);
+            assert_eq!(after.speed, npc.speed * 0.5, "{item:?}");
         }
         Ok(())
     }
@@ -545,8 +525,8 @@ mod tests {
         ] {
             let mut s = running_mission("Castle_Episode1:5:0")?;
             let now = s.last.elapsed_ms as u32;
-            let npc = first_npc(&mut s, json!({"op":"observe"}))?;
-            assert_ne!(npc["ex"], true);
+            let npc = first_npc(&mut s, ScenarioRequest::observe())?;
+            assert!(!npc.ex);
             if let Some((item, phase)) = attack {
                 // The area UFO follows the leader. Rockets aim at the nearer kart.
                 let mut cars = [
@@ -581,20 +561,20 @@ mod tests {
                 let mut c = npc_impact(&game, &actions, phase, at, now);
                 assert_eq!(c.item, item);
                 let fleet = s.story_fleet.unwrap();
-                bank.motion
-                    .0
-                    .get_mut(c.item.name())
-                    .unwrap()
-                    .hit(&mut s, fleet, &mut c, now, &[npc])?;
+                bank.motion.0.get_mut(c.item.name()).unwrap().hit(
+                    &mut s,
+                    fleet,
+                    &mut c,
+                    now,
+                    &[npc],
+                )?;
             }
             for (step, delta) in (16..=3040).step_by(16).enumerate() {
-                let o = first_npc(&mut s, json!({"op":"story-tick","time":now+delta}))?;
-                let sample = (
-                    o["position"].clone(),
-                    o["velocity"].clone(),
-                    o["speed"].clone(),
-                    o["route"]["distance"].clone(),
-                );
+                let o = first_npc(
+                    &mut s,
+                    ScenarioRequest::story_tick(now + delta, false, false),
+                )?;
+                let sample = (o.position, o.velocity, o.speed, o.route.distance);
                 if attack.is_none() {
                     baseline.push(sample);
                 } else {
@@ -619,9 +599,9 @@ mod tests {
         {
             let mut s = running_mission_at("chapter_tomb:10:0", start)?;
             let now = s.last.elapsed_ms as u32;
-            let mut npc = first_npc(&mut s, json!({"op":"observe"}))?;
-            assert_eq!(npc["ex"], true);
-            let speed = npc["speed"].as_f64().unwrap();
+            let mut npc = first_npc(&mut s, ScenarioRequest::observe())?;
+            assert!(npc.ex);
+            let speed = npc.speed;
             assert!(speed > 0.);
             let mut cars = [racer(0, 0.), racer(1, 22.), racer(2, 20.)];
             cars[1].parameters = npc_parameters(&npc);
@@ -657,21 +637,23 @@ mod tests {
                     now + delta,
                     std::slice::from_ref(&npc),
                 )?;
-                let before = npc["position"].clone();
-                npc = first_npc(&mut s, json!({"op":"story-tick","time":now+delta+16}))?;
-                assert_ne!(npc["position"], before);
-                assert_eq!(npc["state"]["accelerationEasedFactor"], 1.);
+                let before = npc.position;
+                npc = first_npc(
+                    &mut s,
+                    ScenarioRequest::story_tick(now + delta + 16, false, false),
+                )?;
+                assert_ne!(npc.position, before);
+                assert_eq!(npc.acceleration_eased_factor().unwrap(), 1.);
                 if delta == 0 {
-                    assert_eq!(npc["speed"], speed);
-                    first_npc(
-                        &mut s,
-                        json!({"op":"boost","index":0,"time":now+16,"life":500}),
-                    )?;
-                    npc = first_npc(&mut s, json!({"op":"story-tick","time":now+32}))?;
-                    assert_eq!(npc["speed"], speed);
+                    assert_eq!(npc.speed, speed);
+                    s.engine
+                        .story_fleet_command(fleet, ScenarioRequest::boost(0, now + 16, 500))
+                        .map_err(|e| e.to_string())?;
+                    npc = first_npc(&mut s, ScenarioRequest::story_tick(now + 32, false, false))?;
+                    assert_eq!(npc.speed, speed);
                 } else {
-                    assert_eq!(npc["state"]["boosting"], true);
-                    let after = npc["speed"].as_f64().unwrap();
+                    assert!(npc.boosting());
+                    let after = npc.speed;
                     if start == START {
                         assert_eq!(speed, 81.);
                         assert_eq!(after, speed);
@@ -694,11 +676,11 @@ mod tests {
         let mut s = running_mission("chapter_tomb:10:0")?;
         let mut bank = scripted_items(3, false, &[Item::Oil, Item::Snowman])?;
         let now = s.last.elapsed_ms as u32;
-        let npc = first_npc(&mut s, json!({"op":"observe"}))?;
+        let npc = first_npc(&mut s, ScenarioRequest::observe())?;
         let slowed = scripted_hit(&mut bank, &mut s, Item::Oil, now, &npc)?;
-        assert_eq!(slowed["state"]["accelerationEasedFactor"], 0.5);
+        assert_eq!(slowed.acceleration_eased_factor().unwrap(), 0.5);
         let shrunk = scripted_hit(&mut bank, &mut s, Item::Snowman, now + 16, &slowed)?;
-        assert_eq!(shrunk["state"]["accelerationEasedFactor"], 0.25);
+        assert_eq!(shrunk.acceleration_eased_factor().unwrap(), 0.25);
         Ok(())
     }
 
@@ -711,19 +693,15 @@ mod tests {
             for item in items {
                 let mut s = running_mission(level)?;
                 let now = s.last.elapsed_ms as u32;
-                let npc = first_npc(&mut s, json!({"op":"observe"}))?;
-                assert_eq!(npc["ex"] == true, ex);
+                let npc = first_npc(&mut s, ScenarioRequest::observe())?;
+                assert_eq!(npc.ex, ex);
                 let after = scripted_hit(&mut bank, &mut s, item, now, &npc)?;
                 let moving = ex || item == Item::Oil;
-                assert_eq!(after["itemActive"], moving, "{level} {item:?}");
-                assert_eq!(
-                    after["speed"].as_f64().unwrap() > 0.,
-                    moving,
-                    "{level} {item:?}"
-                );
+                assert_eq!(after.item_active, moving, "{level} {item:?}");
+                assert_eq!(after.speed > 0., moving, "{level} {item:?}");
                 if ex {
-                    assert_eq!(after["state"]["accelerationEasedFactor"], 0.5, "{item:?}");
-                    assert_ne!(after["position"], npc["position"]);
+                    assert_eq!(after.acceleration_eased_factor().unwrap(), 0.5, "{item:?}");
+                    assert_ne!(after.position, npc.position);
                 }
             }
         }
@@ -752,25 +730,21 @@ mod tests {
         let mut samples = [0.; 2];
         let mut deadline = 0;
         let mut received_emp = false;
+        let mut o = first_npc(&mut s, ScenarioRequest::observe())?;
         for delta in (0..=1920).step_by(16) {
             let time = now + delta;
             if delta != 0 {
                 s.advance(f64::from(START + delta), &[])?;
                 assert_eq!(s.last.elapsed_ms as u32, time);
-                let raw = s
-                    .engine
-                    .story_fleet_command(id, &json!({"op":"story-tick","time":time}).to_string())
-                    .map_err(|e| e.to_string())?;
-                let reply: Value = serde_json::from_str(&raw).unwrap();
-                let o = &reply["result"][0];
+                o = first_npc(&mut s, ScenarioRequest::story_tick(time, false, false))?;
                 if time < deadline {
-                    assert_eq!(o["ex"], true);
-                    assert_eq!(o["state"]["accelerationEasedFactor"], 0.5);
+                    assert!(o.ex);
+                    assert_eq!(o.acceleration_eased_factor().unwrap(), 0.5);
                 } else if deadline != 0 {
-                    assert!(o["state"]["accelerationEasedFactor"].as_f64().unwrap() > 0.5);
+                    assert!(o.acceleration_eased_factor().unwrap() > 0.5);
                 }
                 if let Some(i) = [2504, 3432].iter().position(|&n| n == time) {
-                    samples[i] = o["route"]["distance"].as_f64().unwrap();
+                    samples[i] = o.route.distance;
                 }
             }
             if delta == 16 && emp {
@@ -805,11 +779,13 @@ mod tests {
                     deadline = time + 1000;
                     assert_eq!(c.end, deadline);
                 }
-                bank.motion
-                    .0
-                    .get_mut(c.item.name())
-                    .unwrap()
-                    .hit(&mut s, id, c, time, &[json!({})])?;
+                bank.motion.0.get_mut(c.item.name()).unwrap().hit(
+                    &mut s,
+                    id,
+                    c,
+                    time,
+                    std::slice::from_ref(&o),
+                )?;
             }
         }
         assert_eq!(received_emp, emp);

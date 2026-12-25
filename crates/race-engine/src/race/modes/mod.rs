@@ -472,6 +472,18 @@ pub(crate) fn put_scenario(world: &mut World, id: u32, fleet: crate::scenario_ai
         .states
         .insert(id, Mode::Scenario(fleet));
 }
+pub(crate) fn scenario_command(
+    world: &mut World,
+    id: u32,
+    request: crate::scenario_ai::ScenarioRequest<'_>,
+) -> Result<crate::scenario_ai::ScenarioResponse, RuntimeError> {
+    world.init_resource::<ModeOwners>();
+    let mut fleet = take_scenario(world, id)?;
+    let result = fleet.apply_in_world(world, request).map_err(err);
+    put_scenario(world, id, fleet);
+    result
+}
+
 pub(crate) fn scenario_info(
     world: &mut World,
     id: u32,
@@ -678,10 +690,37 @@ mod packed_route_admission_tests {
             Some(Mode::Scenario(_))
         ));
         assert_eq!(stats(&world), [1., 0., 1.]);
-        invoke(&mut world, id, &json!({"op":"initialize"})).unwrap();
-        let (_, rows) = invoke(&mut world, id, &json!({"op":"observe"})).unwrap();
-        assert_eq!(rows.as_array().unwrap().len(), 1);
-        assert_eq!(rows[0]["ex"], true);
+        use crate::scenario_ai::ScenarioRequest;
+        let tick = || ScenarioRequest::story_tick(16, false, false);
+        let rows = scenario_command(&mut world, id, tick())
+            .unwrap()
+            .into_observations()
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].ex);
+        // A rejected item must leave the same live fleet available for the next tick.
+        let rejected = scenario_command(&mut world, id, ScenarioRequest::boost(1, 16, 250));
+        assert_eq!(
+            rejected.err().unwrap().to_string(),
+            "Foreign scenario actor"
+        );
+        let same_time = scenario_command(&mut world, id, tick())
+            .unwrap()
+            .into_observations()
+            .unwrap();
+        assert!(same_time == rows);
+        scenario_command(&mut world, id, ScenarioRequest::boost(0, 16, 250)).unwrap();
+        let next = scenario_command(
+            &mut world,
+            id,
+            ScenarioRequest::story_tick(32, false, false),
+        )
+        .unwrap()
+        .into_observations()
+        .unwrap();
+        assert!(next[0].boosting());
+        let (_, wire) = invoke(&mut world, id, &json!({"op":"observe"})).unwrap();
+        assert_eq!(wire, json!(next));
         drop_owner(&mut world, id);
         assert!(world.resource::<ModeOwners>().states.is_empty());
     }
