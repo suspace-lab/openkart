@@ -3,10 +3,7 @@
 mod actor;
 mod collision;
 mod command;
-use crate::ai::{
-    self as shared, axis, basis, f, AiQueries, Driver as PathDriver, Environment, Hit, Initial,
-    Parameters, Path, V,
-};
+use crate::ai::{self as shared, axis, basis, f, Driver as PathDriver, Environment, Path, V};
 pub use collision::*;
 use openkart_simulation::app_runtime as core;
 use serde::{Deserialize, Serialize};
@@ -514,7 +511,7 @@ impl ScenarioParams<'_, '_> {
         let interaction = driver.interaction;
         fleet.hook_with(
             &mut self.actors,
-            &world_with(&config, driver.kernel()),
+            &mut world_with(&config, driver.kernel()),
             stage,
             now,
             base,
@@ -528,14 +525,14 @@ impl ScenarioParams<'_, '_> {
         fleet: &ScenarioFleet,
         kernel: &mut K,
     ) -> Result<ScenarioInfo> {
-        fleet.info_with(&mut self.actors, &world_with(&fleet.config, kernel))
+        fleet.info_with(&mut self.actors, &mut world_with(&fleet.config, kernel))
     }
     pub fn observe<K: core::Kernel>(
         &mut self,
         fleet: &ScenarioFleet,
         kernel: &mut K,
     ) -> Result<Vec<ScenarioObservation>> {
-        fleet.observe_with(&mut self.actors, &world_with(&fleet.config, kernel))
+        fleet.observe_with(&mut self.actors, &mut world_with(&fleet.config, kernel))
     }
     pub fn restart<K: core::Kernel>(
         &mut self,
@@ -546,7 +543,7 @@ impl ScenarioParams<'_, '_> {
         if !fleet.ready || actors.len() != fleet.config.drivers.len() {
             return Err("Scenario actors require cold initialization");
         }
-        let starts = fleet.starting_actors(&world_with(&fleet.config, &mut *kernel))?;
+        let starts = fleet.starting_actors(&mut world_with(&fleet.config, &mut *kernel))?;
         for (actor, start) in actors.iter_mut().zip(starts) {
             **actor = start;
         }
@@ -572,7 +569,7 @@ impl ScenarioParams<'_, '_> {
         command: ScenarioCommand<'_>,
     ) -> Result<ScenarioReply> {
         let config = fleet.config.clone();
-        fleet.command_with(&mut self.actors, &world_with(&config, kernel), command)
+        fleet.command_with(&mut self.actors, &mut world_with(&config, kernel), command)
     }
 }
 
@@ -586,56 +583,12 @@ fn with_scenario_kernel<T>(
     run(&mut params, &mut kernel)
 }
 
-// Retain authored moving/static ordering, nearest fraction ties, source normals
-// and shared scratch. Batched queries can change collision/ground selection;
-// validate dynamic ray/OBB behavior and isolated CPU tails first.
-struct ScenarioWorld<'a, K: core::Kernel> {
-    base: Environment<'a, K>,
-}
-impl<K: core::Kernel> ScenarioWorld<'_, K> {
-    fn course_ray(&self, origin: V, direction: V) -> Result<Option<Hit>> {
-        let mut selected = self.base.static_ray(origin, direction)?;
-        for id in self.base.moving {
-            if let Some(hit) = self.base.dynamic_ray(*id, origin, direction)? {
-                if selected.as_ref().is_none_or(|s| hit.fraction <= s.fraction) {
-                    selected = Some(hit)
-                }
-            }
-        }
-        for id in self.base.obstacles {
-            if let Some(hit) = self.base.dynamic_ray(*id, origin, direction)? {
-                if selected.as_ref().is_none_or(|s| hit.fraction < s.fraction) {
-                    selected = Some(hit);
-                }
-            }
-        }
-        Ok(selected)
-    }
-}
-impl<K: core::Kernel> AiQueries for ScenarioWorld<'_, K> {
-    type Kernel = K;
-    fn with_kernel<R>(&self, run: impl FnOnce(&mut K) -> Result<R>) -> Result<R> {
-        self.base.with_kernel(run)
-    }
-
-    fn ray(&self, p: V, h: f64, d: f64, _world: bool) -> Result<Option<Hit>> {
-        self.course_ray(
-            p.add(V::new(0., 0., h)).course(),
-            V::new(0., 0., d).course(),
-        )
-    }
-    fn contacts(&self, driver: &PathDriver, p: V, m: &[f64; 9]) -> Result<(Vec<V>, Vec<(V, V)>)> {
-        self.base.contacts(driver, p, m)
-    }
-}
-fn world_with<K: core::Kernel>(config: &Configuration, kernel: K) -> ScenarioWorld<'_, K> {
-    ScenarioWorld {
-        base: Environment {
-            kernel: std::cell::RefCell::new(kernel),
-            moving: &config.moving_roads,
-            obstacles: &config.obstacles,
-            surfaces: &config.road_surfaces,
-        },
+fn world_with<K: core::Kernel>(config: &Configuration, kernel: K) -> Environment<'_, K> {
+    Environment {
+        kernel,
+        moving: &config.moving_roads,
+        obstacles: &config.obstacles,
+        surfaces: &config.road_surfaces,
     }
 }
 fn slot(index: usize) -> f64 {
@@ -736,7 +689,7 @@ impl ScenarioFleet {
             return Ok(());
         }
         let rows = core::with_kernel(world, |kernel| {
-            self.admission_rows(&world_with(&self.config, kernel))
+            self.admission_rows(&mut world_with(&self.config, kernel))
         })?;
         for actor in rows {
             self.actors.push_in(world, actor);
@@ -747,16 +700,16 @@ impl ScenarioFleet {
 
     fn admission_rows<K: core::Kernel>(
         &self,
-        queries: &ScenarioWorld<'_, K>,
+        queries: &mut Environment<'_, K>,
     ) -> Result<Vec<Actor>> {
-        queries.with_kernel(|k| {
-            k.route(|phase| phase.validate_surface_bindings(&self.config.surfaces))
-        })?;
-        queries.base.validate_bindings()?;
+        queries
+            .kernel
+            .route(|phase| phase.validate_surface_bindings(&self.config.surfaces))?;
+        queries.validate_bindings()?;
         self.starting_actors(queries)
     }
 
-    fn starting_actors<K: core::Kernel>(&self, w: &ScenarioWorld<'_, K>) -> Result<Vec<Actor>> {
+    fn starting_actors<K: core::Kernel>(&self, w: &mut Environment<'_, K>) -> Result<Vec<Actor>> {
         let start = &self.config.start;
         let forward = start.forward.ai();
         let up = start.up.ai();
@@ -778,29 +731,17 @@ impl ScenarioFleet {
                 grid.ai()
             };
             let actor = index as u32 + 1;
-            w.with_kernel(|k| {
-                k.route(|phase| phase.initialize(actor, position.course().values()))
-            })?;
-            let mut shared = PathDriver::shared(Initial {
+            w.kernel
+                .route(|phase| phase.initialize(actor, position.course().values()))?;
+            let path = index % self.config.paths.len().max(1);
+            let shared = PathDriver::new(
                 actor,
-                parameters: Parameters {
-                    acceleration: source.accel,
-                    base_speed: source.speed,
-                    corner_low: f(0.7),
-                    collide_factor: 1.,
-                },
+                path,
                 position,
                 matrix,
-                up: V::new(0., 0., 1.),
-                path_number: if self.config.paths.is_empty() {
-                    0
-                } else {
-                    index % self.config.paths.len()
-                },
-                half_width: source.half_width,
-                half_length: source.half_length,
-            });
-            shared.state.previous_position = position;
+                source.half_width,
+                source.half_length,
+            );
             let ex_observed = source.ex.then(|| shared.state.clone());
             actors.push(Actor {
                 source,
@@ -866,7 +807,7 @@ impl ScenarioFleet {
     fn hook_with<K: core::Kernel>(
         &mut self,
         access: &mut shared::storage::ActorParams<'_, '_, Actor>,
-        w: &ScenarioWorld<'_, K>,
+        w: &mut Environment<'_, K>,
         stage: u32,
         now: u32,
         base: u32,
@@ -935,7 +876,7 @@ impl ScenarioFleet {
                     }
                 }
                 for actor in actors.iter_mut() {
-                    actor.shared.register_with(&self.config.obstacles, w)?;
+                    actor.shared.register_obstacles(w)?;
                     actor.previous = actor.shared.state.position.course();
                 }
             }
@@ -1009,7 +950,7 @@ impl ScenarioFleet {
     fn info_with(
         &self,
         access: &mut shared::storage::ActorParams<'_, '_, Actor>,
-        w: &impl AiQueries,
+        w: &mut Environment<'_, impl core::Kernel>,
     ) -> Result<ScenarioInfo> {
         let actors = access.phase(&self.actors)?;
         let finished = actors
@@ -1069,7 +1010,7 @@ impl ScenarioFleet {
     fn observe_with(
         &self,
         access: &mut shared::storage::ActorParams<'_, '_, Actor>,
-        w: &impl AiQueries,
+        w: &mut Environment<'_, impl core::Kernel>,
     ) -> Result<Vec<ScenarioObservation>> {
         let actors = access.phase(&self.actors)?;
         let mut rows = vec![];
@@ -1171,7 +1112,7 @@ impl ScenarioFleet {
     fn item_road_tag<K: core::Kernel>(
         &self,
         access: &mut shared::storage::ActorParams<'_, '_, Actor>,
-        world: &ScenarioWorld<'_, K>,
+        world: &mut Environment<'_, K>,
         index: Result<usize>,
     ) -> Result<String> {
         let actors = access.phase(&self.actors)?;
@@ -1182,7 +1123,7 @@ impl ScenarioFleet {
     fn item_placements<K: core::Kernel>(
         &self,
         access: &mut shared::storage::ActorParams<'_, '_, Actor>,
-        world: &ScenarioWorld<'_, K>,
+        world: &mut Environment<'_, K>,
         index: usize,
         kind: PlacementKind,
     ) -> Result<ItemPlacements> {
@@ -1191,9 +1132,7 @@ impl ScenarioFleet {
         let actor = actors.get(index).ok_or("Foreign mine actor")?;
         let state = &actor.shared.state;
         let road_ray = |origin: [f64; 3], direction: [f64; 3]| {
-            let hit = world
-                .base
-                .ray(V::read(&origin).ai(), 0., direction[1], false)?;
+            let hit = world.item_road_ray(V::read(&origin).ai(), direction[1])?;
             Ok(hit.map(|hit| std::array::from_fn(|i| f(origin[i] + direction[i] * hit.fraction))))
         };
         let position = state.position.course().values();
@@ -1229,7 +1168,7 @@ impl ScenarioFleet {
     fn claim_trap<K: core::Kernel>(
         &mut self,
         access: &mut shared::storage::ActorParams<'_, '_, Actor>,
-        world: &ScenarioWorld<'_, K>,
+        world: &mut Environment<'_, K>,
         index: usize,
         active: bool,
     ) -> Result<Option<TrapClaim>> {
@@ -1259,7 +1198,11 @@ impl ScenarioFleet {
         }))
     }
 }
-fn route_tag(config: &Configuration, a: &PathDriver, w: &impl AiQueries) -> Result<String> {
+fn route_tag(
+    config: &Configuration,
+    a: &PathDriver,
+    w: &mut Environment<'_, impl core::Kernel>,
+) -> Result<String> {
     let r = a.route_with(w)?;
     let index = w.route_section(r[0] as u32)?;
     config
@@ -1275,7 +1218,7 @@ fn peer(
     bi: usize,
     now: u32,
     laps: u32,
-    w: &impl AiQueries,
+    w: &mut Environment<'_, impl core::Kernel>,
 ) -> Result<bool> {
     if a.effect.is_some()
         || b.effect.is_some()

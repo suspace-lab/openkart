@@ -8,7 +8,7 @@ fn run_hook(fleet: &mut ScenarioFleet, stage: u32, now: u32, base: u32, phase: u
         with_scenario_kernel(world, |params, kernel| {
             fleet.hook_with(
                 &mut params.actors,
-                &world_with(&config, kernel),
+                &mut world_with(&config, kernel),
                 stage,
                 now,
                 base,
@@ -362,6 +362,57 @@ fn item_route_samples_use_native_coordinates() {
 }
 
 #[test]
+fn ex_path_observation_precedes_scenario_contact_offset() {
+    let mut app = World::new();
+    let mut seed = setup(&mut app);
+    core::in_world(&mut app, || {
+        let mut config = (*seed.config).clone();
+        seed.reset().unwrap();
+        config.drivers[0].ex = true;
+        config.paths = vec![Path {
+            points: (0..40)
+                .map(|i| shared::Point {
+                    position: V::new(0., (15. - i as f64) * 5., 0.),
+                    direction: V::new(0., -1., 0.),
+                })
+                .collect(),
+            lap_markers: vec![0, 39],
+        }];
+        let mut fleet = ScenarioFleet::new(config).unwrap();
+        fleet.initialize().unwrap();
+        run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
+        {
+            let mut actors = fleet.actors.phase().unwrap();
+            let actor = &mut actors[0];
+            actor.start_boost(100, 3000);
+            actor.contact = Some(100);
+            actor.contact_direction = V::new(1., 0., 0.);
+            actor.contact_strength = 150.;
+        }
+        run_hook(&mut fleet, 0, 350, 100, 2).unwrap();
+        let row = &json!(fleet.observe().unwrap())[0];
+        assert_eq!(row["speed"], 0.75);
+        assert_eq!(row["boostAt"], 100);
+        assert_eq!(row["contactAt"], 100);
+        assert_eq!(row["position"], json!(V::new(0.25, -0.1875, 0.)));
+        let state = &row["state"];
+        assert_eq!(state["position"], json!(V::new(0., -0.1875, 0.)));
+        assert_eq!(state["pathIndex"], 15);
+        assert_eq!(state["cornerFactor"], f(0.7));
+        assert_eq!(state["contacting"], false);
+        assert_eq!(state["contactDirection"], json!(V::default()));
+        assert_eq!(state["contactDeadline"], 0);
+        assert_eq!(state["contactStrength"], 0.);
+        assert_eq!(state["boosting"], false);
+        assert_eq!(state["suppressTurnStatus"], false);
+        assert_eq!(state["lateral"], 0.);
+        assert_eq!(state["easedFactor"], 1.);
+        assert_eq!(state["turnCounter"], 0);
+        assert_eq!(state["turning"], false);
+    });
+}
+
+#[test]
 fn ground_items_prefer_a_moving_road_even_below_the_driving_surface() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
@@ -384,7 +435,7 @@ fn ground_items_prefer_a_moving_road_even_below_the_driving_surface() {
         assert!((point[2].as_f64().unwrap() + 1.).abs() < 1e-5, "{point}");
     });
     core::with_kernel(&mut app, |kernel| {
-        let world = world_with(&fleet.config, kernel);
+        let mut world = world_with(&fleet.config, kernel);
         let hit = world
             .course_ray(V::new(0., 1., 0.), V::new(0., -4., 0.))?
             .unwrap();
@@ -1022,7 +1073,7 @@ fn run_fixture(native: bool) -> Results {
                 let (mut params, mut kernel) = access.get_mut(&mut app);
                 let result = fleet.hook_with(
                     &mut params.actors,
-                    &world_with(&config, &mut kernel),
+                    &mut world_with(&config, &mut kernel),
                     stage,
                     now,
                     100,

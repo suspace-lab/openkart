@@ -44,7 +44,7 @@
 | 普通剧情 NPC | [剧情车队](../crates/rules/src/scenario_ai/mod.rs) 持有 PathDriver，[Actor::drive](../crates/rules/src/scenario_ai/actor.rs) 走 move_route | 加速上限为路线限速或基础速度的 1.5 倍，强制停车按 4 倍基础减速度处理。保留限速变化、路线标记和课程队友触发条件 |
 | Ex 剧情 NPC | 同一 Actor::drive 的 Ex 分支 | 调用[共享驾驶算法](../crates/rules/src/ai/mod.rs)的 surface、distance、move_path。加速上限为 2 倍，强制停车使用基础减速度。保留道具速度修正和剧情观测状态 |
 
-[剧情驾驶](../crates/rules/src/scenario_ai/mod.rs)与道具落点都要查询路面。车辆使用 `ScenarioWorld::course_ray`，先查静态路面，移动道路更近或等距时替换，障碍物只在严格更近时替换。落地道具和地雷经 `item_placements` 调用 `Environment::ray`，有移动道路命中就优先使用，忽略障碍物。两种选法仍有生产调用，不能随旧车队一起删。
+[剧情驾驶](../crates/rules/src/scenario_ai/mod.rs)与道具落点都要查询路面。车辆使用[环境查询](../crates/rules/src/ai/environment.rs)中的 `Environment::course_ray`，先查静态路面，移动道路更近或等距时替换，障碍物只在严格更近时替换。落地道具和地雷经 `item_placements` 调用 `Environment::item_road_ray`，有移动道路命中就优先使用，忽略障碍物。两种选法仍有生产调用，不能随旧车队一起删。
 
 ## B1　旧驾驶入口退役
 
@@ -138,3 +138,16 @@
 | [多人](../crates/race-engine/src/race/multiplayer/mod.rs) | 保留远端车辆配对、起跑前锁定时钟和[回放车队磁铁候选](../crates/race-engine/src/replay/fleet.rs)。多人快照移除原本为空的 `mode.ai`，[诊断](../crates/race-engine/src/session_api/diagnostics.rs)移除 `aiActors`，保留 `scenarioActors` |
 
 [路线测试](../crates/rules/src/ai/mod.rs)直接覆盖 `decode_paths`。路面与[两项存储测试](../crates/rules/src/ai/storage.rs)保留，周期追赶测试归档。[新增回归](../crates/rules/src/scenario_ai/context_tests.rs)固定了移动道路低于静态道路时的道具落点和车辆路面选择。
+
+## B5.4　剧情驾驶与环境查询
+
+[剧情车队](../crates/rules/src/scenario_ai/mod.rs)按车位和路径编号构造 `Driver`。每个阶段直接借用当前模拟内核，车辆与道具共用一个 [Environment](../crates/rules/src/ai/environment.rs)。原有 `AiQueries`、`ScenarioWorld`、`Initial` 和 `Parameters` 已移除。
+
+| 行为 | 现在由谁负责 |
+| --- | --- |
+| 路面选择 | `driving_ray` 将车辆坐标转为赛道射线，`course_ray` 按距离选路。`item_road_ray` 只用于落地道具和地雷。二者共用移动道路检测，保留各自的优先级、查询顺序和坐标舍入 |
+| Ex 路径推进 | [Actor::drive](../crates/rules/src/scenario_ai/actor.rs)从车手配置传入基础速度、加速度，保留道具减速及强制停车时的速度恢复。[Driver::distance 和 move_path](../crates/rules/src/ai/mod.rs)处理坡度、位移和朝向。[转向](../crates/rules/src/ai/path.rs)仍采用 0.7 的弯速系数下限 |
+| 碰撞 | `resolve` 处理路面和障碍物。剧情车辆间的推移仍由 `Actor::offset` 计算。Ex 先记录路径状态，再叠加推移，观测里的路径位置和车辆位置可能不同 |
+| 观测 | [ScenarioState](../crates/rules/src/scenario_ai/view.rs)保留原有字段值。旧车队的接触标记和加速标记等恒定值只在输出时写入。剧情加速、接触时间仍看车手的 `boostAt`、`contactAt` |
+
+[回归测试](../crates/rules/src/scenario_ai/context_tests.rs)覆盖静态路面更近时的车辆和道具选择，以及 Ex 加速中受推前后的观测。环境测试覆盖静态、移动道路和障碍物等距时的选择。路径测试覆盖连续转向采样。已删除的分支及原代码位置见[退役记录](ai-fleet-retirement.zh-CN.md)。

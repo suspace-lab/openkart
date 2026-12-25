@@ -5,7 +5,7 @@ impl ScenarioFleet {
     pub(super) fn command_with<K: core::Kernel>(
         &mut self,
         access: &mut shared::storage::ActorParams<'_, '_, Actor>,
-        w: &ScenarioWorld<'_, K>,
+        w: &mut Environment<'_, K>,
         command: ScenarioCommand<'_>,
     ) -> Result<ScenarioReply> {
         if command.initializes_actors() {
@@ -89,7 +89,7 @@ impl ScenarioFleet {
                     a.course(&self.config, time, w)?
                 }
                 for a in actors.iter_mut() {
-                    a.shared.register_with(&self.config.obstacles, w)?;
+                    a.shared.register_obstacles(w)?;
                     a.previous = a.shared.state.position.course();
                 }
                 drop(actors);
@@ -118,7 +118,7 @@ impl ScenarioFleet {
                     }
                     2 => {
                         for a in actors.iter_mut() {
-                            a.shared.register_with(&self.config.obstacles, w)?;
+                            a.shared.register_obstacles(w)?;
                             a.previous = a.shared.state.position.course();
                         }
                     }

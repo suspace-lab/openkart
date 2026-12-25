@@ -46,11 +46,10 @@ pub(super) fn advance(
     mut index: usize,
     forward: V,
     distance: f64,
-    contacting: bool,
 ) -> Advancement {
     let points = &path.points;
     let distance = f(distance);
-    let mut lateral = f(state.lateral);
+    let mut lateral = 0.;
     let mut from = state.position;
     let mut position = from;
     let mut direction = forward;
@@ -76,12 +75,10 @@ pub(super) fn advance(
             {
                 lateral = f(-lateral);
             }
-            if !contacting {
-                if lateral > f(0.1) {
-                    lateral = f(lateral - state.lateral_decay).max(f(0.1));
-                } else if lateral < f(-0.1) {
-                    lateral = f(lateral + state.lateral_decay).min(f(-0.1));
-                }
+            if lateral > f(0.1) {
+                lateral = f(lateral - state.lateral_decay).max(f(0.1));
+            } else if lateral < f(-0.1) {
+                lateral = f(lateral + state.lateral_decay).min(f(-0.1));
             }
         }
     }
@@ -118,15 +115,7 @@ pub(super) fn advance(
     }
 }
 impl State {
-    pub(super) fn steer(
-        &mut self,
-        path: &Path,
-        index: usize,
-        forward: V,
-        dt: f64,
-        now: u32,
-        corner_low: f64,
-    ) {
+    pub(super) fn steer(&mut self, path: &Path, index: usize, forward: V, dt: f64, now: u32) {
         if !self.grounded {
             self.corner_factor = 1.;
             return;
@@ -169,27 +158,13 @@ impl State {
                 turn = 7;
             }
         }
-        if !self.turning && (1..=4).contains(&turn) {
+        // The timestamp tracks the latest qualifying sample, not elapsed turn time.
+        if (1..=4).contains(&turn) {
             self.turn_started_at = now;
             self.left = turn == 1 || turn == 3;
-            self.turning = true;
-        }
-        if self.turning {
-            let elapsed = now.wrapping_sub(self.turn_started_at);
-            if elapsed > 3000 && elapsed < 3700 {
-                self.turn_counter = 0;
-                if self.status != 15 && !self.suppress_turn_status {
-                    self.status = 2;
-                }
-            } else {
-                if self.status == 2 {
-                    self.status = 0;
-                }
-                self.turning = false;
-            }
         }
         self.turn = turn;
-        let ahead = advance(path, self, index, forward, 20., false);
+        let ahead = advance(path, self, index, forward, 20.);
         let delta = ahead.position.sub(self.position);
         let horizontal = V::new(delta.x, delta.y, 0.).unit();
         let alignment = f(horizontal.dot(forward).abs());
@@ -203,12 +178,11 @@ impl State {
         };
         let mut factor = f(self.corner_factor);
         if alignment < f(0.985) {
-            factor = f(factor
-                - f(f(f(f(1. - alignment) * dt) * 6.) * f(if self.turning { 1.2 } else { 1. })));
+            factor = f(factor - f(f(f(1. - alignment) * dt) * 6.));
         } else if factor < 1. {
             factor = f(f(dt * f(0.3)) + factor);
         }
-        self.corner_factor = f(corner_low).max(factor.min(1.));
+        self.corner_factor = f(0.7).max(factor.min(1.));
     }
 }
 pub(super) fn orient(
@@ -238,25 +212,13 @@ pub(super) fn orient(
 pub struct Collision {
     pub displacement: V,
     pub hard: bool,
-    pub contacting: bool,
-    pub deadline: u32,
     pub speed: f64,
     pub lateral_decay: f64,
 }
-pub fn resolve(
-    s: &State,
-    velocity: V,
-    forward: V,
-    contacting: bool,
-    deadline: u32,
-    roads: &[V],
-    obstacles: &[(V, V)],
-) -> Collision {
+pub fn resolve(s: &State, velocity: V, forward: V, roads: &[V], obstacles: &[(V, V)]) -> Collision {
     let mut out = Collision {
         displacement: V::default(),
         hard: false,
-        contacting,
-        deadline,
         speed: s.speed,
         lateral_decay: s.lateral_decay,
     };
@@ -268,8 +230,6 @@ pub fn resolve(
         if !(normal.dot(velocity) < 0. && normal.z < f(0.65)) {
             continue;
         }
-        out.contacting = false;
-        out.deadline = 0;
         let mut direction = *normal;
         if out.displacement.y > direction.y || out.displacement.zero() {
             direction.y = 0.;
@@ -294,8 +254,6 @@ pub fn resolve(
             velocity.sub(motion.scale(f(1.618)))
         };
         if normal.dot(relative) < 0. && normal.z < f(0.65) {
-            out.contacting = false;
-            out.deadline = 0;
             normal.z = 0.;
             out.displacement = normal.scale(f(0.1));
             if normal.dot(forward) < -0.7 || s.force_stop {
@@ -370,5 +328,37 @@ impl State {
             [m[3], m[4], m[5]],
             [m[6], m[7], m[8]],
         ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_turn_samples_refresh_the_timestamp_without_changing_status() {
+        let forward = V::new(0., -1., 0.);
+        let path = Path {
+            points: (0..40)
+                .map(|i| Point {
+                    position: V::new(0., (15. - i as f64) * 6., 0.),
+                    direction: match i {
+                        21 => V::new(0.5, -0.75_f64.sqrt(), 0.),
+                        33 => V::new(1., 0., 0.),
+                        _ => forward,
+                    },
+                })
+                .collect(),
+            lap_markers: vec![0, 39],
+        };
+        let mut state = Driver::new(1, 0, V::default(), [0.; 9], 1., 1.).state;
+        state.direction = forward;
+        for now in [100, 3400] {
+            state.steer(&path, 15, forward, 0.1, now);
+            assert_eq!(state.turn, 1);
+            assert!(state.left);
+            assert_eq!(state.turn_started_at, now);
+            assert_eq!(state.status, 0);
+        }
     }
 }

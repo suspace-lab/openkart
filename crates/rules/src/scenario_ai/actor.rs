@@ -179,7 +179,7 @@ impl Actor {
     pub(super) fn update<K: core::Kernel>(
         &mut self,
         config: &Configuration,
-        w: &ScenarioWorld<'_, K>,
+        w: &mut Environment<'_, K>,
         index: usize,
         now: u32,
         base: u32,
@@ -194,7 +194,7 @@ impl Actor {
             return Ok(());
         }
         if self.update_affect(now, |scene, node, elapsed| {
-            w.scene_sample_authored_motion(scene, node, elapsed)
+            w.kernel.scene_sample_authored_motion(scene, node, elapsed)
         })? {
             return Ok(());
         }
@@ -214,7 +214,7 @@ impl Actor {
         self.drive(config, w, index, dt, now, pull)?;
         if !self.shared.state.force_stop {
             let at = *self.stuck.get_or_insert(now);
-            if w.ray(self.shared.state.position, 1., -12., false)?
+            if w.driving_ray(self.shared.state.position, 1., -12.)?
                 .is_none()
                 && self.shared.state.speed < 3.
                 || now as f64 - at as f64 > 3000.
@@ -233,7 +233,7 @@ impl Actor {
     fn drive<K: core::Kernel>(
         &mut self,
         config: &Configuration,
-        w: &ScenarioWorld<'_, K>,
+        w: &mut Environment<'_, K>,
         index: usize,
         dt: f64,
         now: u32,
@@ -268,10 +268,10 @@ impl Actor {
         let base_delta = f(self.source.accel * dt);
         let speed_delta = self.force_zone_speed_delta(dt, now) + pull;
         if self.source.ex {
-            let hit = w.ray(self.shared.state.position, 1., -12., false)?;
+            let hit = w.driving_ray(self.shared.state.position, 1., -12.)?;
             self.shared.state.grounded = hit.is_some();
             self.shared
-                .surface(now, hit.as_ref().map(|h| h.surface.as_str()), w)?;
+                .surface(now, hit.as_ref().map(|h| h.surface), w)?;
             let tag = route_tag(config, &self.shared, w)?;
             if tag.contains("rail") {
                 self.shared.state.surface_factor = 2.;
@@ -293,11 +293,12 @@ impl Actor {
                 observed.status = self.shared.state.status;
                 observed.surface_deadline = self.shared.state.surface_deadline;
                 observed.surface_factor = self.shared.state.surface_factor;
-                observed.boosting = self.shared.state.boosting;
             }
             let before = self.shared.state.speed;
             self.shared.state.acceleration_eased_factor = self.item_factor;
-            let distance = self.shared.distance(dt);
+            let distance = self
+                .shared
+                .distance(dt, self.source.speed, self.source.accel);
             if let Some(observed) = &mut self.ex_observed {
                 observed.slope_accumulator = self.shared.state.slope_accumulator;
             }
@@ -347,7 +348,7 @@ impl Actor {
     }
     fn move_route<K: core::Kernel>(
         &mut self,
-        w: &ScenarioWorld<'_, K>,
+        w: &mut Environment<'_, K>,
         index: usize,
         distance: f64,
         dt: f64,
@@ -394,8 +395,6 @@ impl Actor {
             &self.shared.state,
             self.shared.state.velocity,
             direction,
-            false,
-            0,
             &roads,
             &obstacles,
         );
@@ -410,7 +409,7 @@ impl Actor {
         &mut self,
         config: &Configuration,
         now: u32,
-        w: &impl AiQueries,
+        w: &mut Environment<'_, impl core::Kernel>,
     ) -> Result<()> {
         let current = self.shared.state.position.course();
         let job = w.route_begin(self.shared.actor, self.previous.values(), current.values())?;
@@ -444,7 +443,7 @@ impl Actor {
     fn relocate<K: core::Kernel>(
         &mut self,
         config: &Configuration,
-        w: &ScenarioWorld<'_, K>,
+        w: &mut Environment<'_, K>,
     ) -> Result<()> {
         if self.source.ex {
             self.shared
@@ -470,12 +469,12 @@ impl Actor {
         now: u32,
         laps: u32,
         interaction: bool,
-        w: &impl AiQueries,
+        w: &mut Environment<'_, impl core::Kernel>,
     ) -> Result<bool> {
         if self.effect.is_some() || !interaction || self.shared.route_with(w)?[1] > laps as f64 {
             return Ok(false);
         }
-        let body = w.physics(|phase| Ok(phase.body()))?;
+        let body = w.kernel.physics(|phase| Ok(phase.body()))?;
         let local = PairBody {
             position: V::read(&body.position).ai(),
             matrix: basis(
@@ -493,7 +492,7 @@ impl Actor {
             return Ok(false);
         }
         let (linear, angular, strength) = pair_response(&local, &remote);
-        w.physics(|phase| {
+        w.kernel.physics(|phase| {
             phase.apply_pair_impulse(
                 linear.course().values(),
                 angular.course().values(),

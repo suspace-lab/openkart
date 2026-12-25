@@ -1,15 +1,13 @@
 //! Shared path driving, road queries and actor storage for scenario karts.
+mod environment;
 mod path;
-#[cfg(test)]
-use bevy_ecs::world::World;
-use core::Kernel as _;
+pub(crate) use environment::Environment;
 use openkart_replay::ghost::inferred_presentation_steer;
 use openkart_simulation::app_runtime as core;
 use path::*;
 pub use path::{boxes_overlap, resolve};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 pub mod storage;
 type Result<T, E = &'static str> = std::result::Result<T, E>;
@@ -103,14 +101,7 @@ pub struct Path {
     pub points: Vec<Point>,
     pub lap_markers: Vec<usize>,
 }
-pub struct Parameters {
-    pub acceleration: f64,
-    pub base_speed: f64,
-    pub corner_low: f64,
-    pub collide_factor: f64,
-}
-#[derive(Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, PartialEq)]
 pub struct State {
     pub position: V,
     pub previous_position: V,
@@ -123,36 +114,16 @@ pub struct State {
     pub grounded: bool,
     pub corner_factor: f64,
     pub steering: f64,
-    pub lateral: f64,
     pub lateral_decay: f64,
-    pub contacting: bool,
-    pub contact_deadline: u32,
-    pub contact_direction: V,
-    pub contact_strength: f64,
     pub force_stop: bool,
-    pub suppress_turn_status: bool,
     pub turn: u32,
-    pub turning: bool,
     pub left: bool,
     pub turn_started_at: u32,
-    pub turn_counter: u32,
     pub status: u32,
     pub surface_deadline: u32,
     pub surface_factor: f64,
-    pub boosting: bool,
     pub slope_accumulator: f64,
-    pub eased_factor: f64,
     pub acceleration_eased_factor: f64,
-}
-pub struct Initial {
-    pub actor: u32,
-    pub parameters: Parameters,
-    pub position: V,
-    pub matrix: [f64; 9],
-    pub up: V,
-    pub path_number: usize,
-    pub half_width: f64,
-    pub half_length: f64,
 }
 /// Decode bounded metadata separately from immutable numeric route storage.
 pub fn decode_paths(value: &mut Value, words: &[f64]) -> Result<Vec<Path>> {
@@ -231,315 +202,29 @@ mod packed_path_tests {
 
 pub struct Driver {
     pub actor: u32,
-    pub parameters: Parameters,
     pub state: State,
     pub path: usize,
     pub half_width: f64,
     pub half_length: f64,
     pub obstacles: BTreeSet<u32>,
 }
-// Deferred optimization (ai-shared-query): keep authored order, dynamic tie policy and
-// shared query scratch. Candidate batched rays/borrowed contacts require dynamic
-// timing/contact comparisons and isolated CPU tails before adoption.
-// Deferred optimization (ai-query-mutability): this phase-local RefCell holds an explicit
-// borrowed Kernel, never a World pointer or second authority. It preserves the
-// shared &self query contract and callback order. Passing mutable query
-// references throughout could remove its checks; validate all route
-// continuation/error and nested scene/ground ordering before changing it.
-pub struct Environment<'a, K: core::Kernel> {
-    pub kernel: RefCell<K>,
-    pub moving: &'a [u32],
-    pub obstacles: &'a [u32],
-    pub surfaces: &'a [String],
-}
-#[derive(Clone)]
-pub struct Hit {
-    pub normal: V,
-    pub surface: String,
-    pub fraction: f64,
-}
-pub trait AiQueries {
-    type Kernel: core::Kernel;
-    fn with_kernel<R>(&self, run: impl FnOnce(&mut Self::Kernel) -> Result<R>) -> Result<R>;
-    fn route_state(&self, actor: u32) -> Result<[f64; 9]> {
-        self.with_kernel(|k| k.route(|r| r.state(actor)))
-    }
-    fn route_relocate(&self, actor: u32) -> Result<[f64; 9]> {
-        self.with_kernel(|k| k.route(|r| r.relocate(actor)))
-    }
-    fn route_section(&self, section: u32) -> Result<usize> {
-        self.with_kernel(|k| k.route(|r| r.section_surface(section)))
-    }
-    fn route_begin(
-        &self,
-        actor: u32,
-        previous: [f64; 3],
-        current: [f64; 3],
-    ) -> Result<core::route::RouteJob> {
-        self.with_kernel(|k| k.route(|r| r.begin_segment(actor, previous, current)))
-    }
-    fn route_step(&self, job: core::route::RouteJob) -> Result<core::route::RouteStep> {
-        self.with_kernel(|k| k.route(|r| r.step(job)))
-    }
-    fn route_cancel(&self, job: core::route::RouteJob) -> Result<()> {
-        self.with_kernel(|k| {
-            k.route(|r| {
-                r.cancel(job);
-                Ok(())
-            })
-        })
-    }
-    fn route_sample(&self, actor: u32, distance: f64, status: u32) -> Result<Option<[f64; 9]>> {
-        self.with_kernel(|k| k.route(|r| r.sample_ahead(actor, distance, status)))
-    }
-    fn physics<R>(
-        &self,
-        run: impl FnOnce(&mut core::physics::PhysicsPhase<'_>) -> Result<R>,
-    ) -> Result<R> {
-        self.with_kernel(|k| k.physics(run))
-    }
-    fn obstacle_bounds(&self, id: u32) -> Result<(f64, [f64; 3])> {
-        self.with_kernel(|k| k.obstacle_bounds(id))
-    }
-    fn scene_sample_authored_motion(&self, scene: u32, node: u32, age: f64) -> Result<[f64; 16]> {
-        self.with_kernel(|k| k.scene_sample_authored_motion(scene, node, age))
-    }
 
-    fn ray(&self, position: V, height: f64, depth: f64, world: bool) -> Result<Option<Hit>>;
-    fn ground(&self, position: V) -> Result<V> {
-        Ok(self
-            .ray(position, 1., -1., false)?
-            .map_or(V::default(), |h| h.normal))
-    }
-    fn contacts(
-        &self,
-        driver: &Driver,
-        position: V,
-        matrix: &[f64; 9],
-    ) -> Result<(Vec<V>, Vec<(V, V)>)>;
-}
-impl<K: core::Kernel> AiQueries for Environment<'_, K> {
-    type Kernel = K;
-    fn with_kernel<R>(&self, run: impl FnOnce(&mut K) -> Result<R>) -> Result<R> {
-        let mut kernel = self
-            .kernel
-            .try_borrow_mut()
-            .map_err(|_| "Reentrant AI kernel query")?;
-        run(&mut *kernel)
-    }
-
-    fn ray(&self, p: V, h: f64, d: f64, w: bool) -> Result<Option<Hit>> {
-        Environment::ray(self, p, h, d, w)
-    }
-    fn contacts(&self, d: &Driver, p: V, m: &[f64; 9]) -> Result<(Vec<V>, Vec<(V, V)>)> {
-        Environment::contacts(self, d, p, m)
-    }
-}
-impl<'a, K: core::Kernel> Environment<'a, K> {
-    pub fn validate_bindings(&self) -> Result<()> {
-        self.physics(|p| p.validate_road_bindings(self.surfaces, self.moving))
-    }
-    fn project_hit(&self, hit: core::physics::RayHit, moving: bool) -> Result<Hit> {
-        let road = if moving {
-            self.physics(|p| p.moving_road_descriptor(hit.triangle))?
-        } else {
-            hit.road
-        };
-        let surface = self
-            .surfaces
-            .get(road)
-            .cloned()
-            .ok_or("Native AI road surface binding missing")?;
-        Ok(Hit {
-            normal: V::read(&hit.normal).ai(),
-            surface,
-            fraction: hit.fraction,
-        })
-    }
-    pub fn static_ray(&self, origin: V, direction: V) -> Result<Option<Hit>> {
-        self.with_kernel(|k| k.static_ray(origin.values(), direction.values()))?
-            .map(|hit| self.project_hit(hit, false))
-            .transpose()
-    }
-    pub fn dynamic_ray(&self, id: u32, origin: V, direction: V) -> Result<Option<Hit>> {
-        self.with_kernel(|k| k.dynamic_ray(id, origin.values(), direction.values()))?
-            .map(|hit| self.project_hit(hit, self.moving.contains(&id)))
-            .transpose()
-    }
-
-    pub fn ray(&self, position: V, height: f64, depth: f64, world: bool) -> Result<Option<Hit>> {
-        let origin = position.add(V::new(0., 0., height)).course();
-        let direction = V::new(0., 0., depth).course();
-        self.course_ray(origin, direction, world)
-    }
-    fn course_ray(&self, origin: V, direction: V, world: bool) -> Result<Option<Hit>> {
-        let mut moving = None;
-        for id in self.moving {
-            if let Some(hit) = self.dynamic_ray(*id, origin, direction)? {
-                if moving
-                    .as_ref()
-                    .is_none_or(|h: &Hit| hit.fraction <= h.fraction)
-                {
-                    moving = Some(hit);
-                }
-            }
-        }
-        let mut selected = if moving.is_some() {
-            moving
-        } else {
-            self.static_ray(origin, direction)?
-        };
-        if world {
-            for id in self.obstacles {
-                if let Some(hit) = self.dynamic_ray(*id, origin, direction)? {
-                    if selected.as_ref().is_none_or(|h| hit.fraction < h.fraction) {
-                        selected = Some(hit);
-                    }
-                }
-            }
-        }
-        Ok(selected)
-    }
-    pub fn box_values(&self, driver: &Driver, position: V, matrix: &[f64; 9]) -> [f64; 15] {
-        let center = position.add(axis(matrix, 2)).course();
-        let mut out = [0.; 15];
-        out[..3].copy_from_slice(&center.values());
-        for i in 0..3 {
-            out[3 + i * 3..6 + i * 3].copy_from_slice(&axis(matrix, i).course().values());
-        }
-        out[12..15].copy_from_slice(&[f(driver.half_width), f(driver.half_length * 2.), 0.5]);
-        out
-    }
-    pub fn dynamic_contacts(&self, id: u32, box_values: &[f64; 15]) -> Result<Vec<(V, V)>> {
-        Ok(self
-            .with_kernel(|k| k.dynamic_contacts(id, box_values))?
-            .into_iter()
-            .map(|contact| {
-                (
-                    V::read(&contact.normal).ai(),
-                    V::read(&contact.velocity).ai(),
-                )
-            })
-            .collect())
-    }
-    pub fn contacts(
-        &self,
-        driver: &Driver,
-        position: V,
-        matrix: &[f64; 9],
-    ) -> Result<(Vec<V>, Vec<(V, V)>)> {
-        let query = self.box_values(driver, position, matrix);
-        let mut roads = vec![];
-        for id in self.moving {
-            roads.extend(self.dynamic_contacts(*id, &query)?.into_iter().map(|c| c.0));
-        }
-        roads.extend(
-            self.with_kernel(|k| k.static_contacts(&query))?
-                .into_iter()
-                .map(|normal| V::read(&normal).ai()),
-        );
-        let mut obstacles = vec![];
-        for id in &driver.obstacles {
-            obstacles.extend(self.dynamic_contacts(*id, &query)?);
-        }
-        Ok((roads, obstacles))
-    }
-}
-#[cfg(test)]
-mod road_binding_tests {
-    use super::*;
-    use bevy_ecs::system::SystemState;
-    fn assert_hits<K: core::Kernel>(kernel: K) {
-        let surfaces = vec![String::new(), "JM000".into(), "DJ000".into()];
-        let env = Environment {
-            kernel: RefCell::new(kernel),
-            moving: &[0],
-            obstacles: &[1],
-            surfaces: &surfaces,
-        };
-        env.validate_bindings().unwrap();
-        let origin = V::new(0., 1., 0.);
-        let direction = V::new(0., -2., 0.);
-        let stationary = env.static_ray(origin, direction).unwrap().unwrap();
-        assert_eq!(stationary.surface, "JM000");
-        assert_eq!(stationary.fraction, 0.5);
-        let moving = env.dynamic_ray(0, origin, direction).unwrap().unwrap();
-        assert_eq!(moving.surface, "DJ000");
-        assert_eq!(moving.fraction, 0.25);
-        assert_eq!(
-            env.course_ray(origin, direction, false)
-                .unwrap()
-                .unwrap()
-                .surface,
-            "DJ000"
-        );
-        let obstacle = env.course_ray(origin, direction, true).unwrap().unwrap();
-        assert_eq!(obstacle.surface, "");
-        assert_eq!(obstacle.fraction, 0.125);
-    }
-    #[test]
-    fn kernel_preserves_static_moving_and_obstacle_surface_identity() {
-        let mut world = World::new();
-        core::in_world(&mut world, || {
-            core::prepare();
-            assert_eq!(core::batch(&[1], &[1., 4.]).unwrap(), vec![0.]);
-            core::buffer(
-                0,
-                0,
-                0,
-                0,
-                12,
-                Some(&[-100., 0., -100., 0., 0., 100., 100., 0., -100., 0., 1., 0.]),
-            )
-            .unwrap();
-            assert_eq!(core::batch(&[43], &[]).unwrap(), vec![0.]);
-            assert_eq!(core::batch(&[46], &[2., 3., 0.]).unwrap(), vec![0.]);
-            core::buffer(2, 1, 0, 0, 8, Some(&[1., 0., 1., 0., 2., 0., 1., 0.])).unwrap();
-            core::buffer(2, 0, 0, 40, 1, Some(&[1.])).unwrap();
-            core::buffer(7, 0, 0, 0, 2, Some(&[1., 1.])).unwrap();
-            assert_eq!(core::batch(&[6], &[2.]).unwrap(), vec![0.]);
-            for (id, height) in [(0, 0.5), (1, 0.75)] {
-                core::buffer(
-                    5,
-                    1,
-                    id,
-                    0,
-                    18,
-                    Some(&[
-                        -100., height, -100., 0., height, 100., 100., height, -100., 0., 1., 0.,
-                        0., 0., 0., 0., 0., 0.,
-                    ]),
-                )
-                .unwrap();
-            }
-        });
-        let mut params = SystemState::<core::KernelParams>::new(&mut world);
-        let mut kernel = params.get_mut(&mut world);
-        assert_hits(&mut kernel);
-        let empty: Vec<String> = vec![];
-        let unbound = Environment {
-            kernel: RefCell::new(kernel),
-            moving: &[],
-            obstacles: &[],
-            surfaces: &empty,
-        };
-        assert!(unbound.validate_bindings().is_err());
-        assert!(matches!(
-            unbound.static_ray(V::new(0., 1., 0.), V::new(0., -2., 0.)),
-            Err("Native AI road surface binding missing")
-        ));
-    }
-}
 impl Driver {
-    pub fn shared(d: Initial) -> Self {
+    pub(crate) fn new(
+        actor: u32,
+        path: usize,
+        position: V,
+        matrix: [f64; 9],
+        half_width: f64,
+        half_length: f64,
+    ) -> Self {
         Self {
-            actor: d.actor,
-            parameters: d.parameters,
+            actor,
             state: State {
-                position: d.position,
-                previous_position: V::default(),
-                matrix: d.matrix,
-                up: d.up,
+                position,
+                previous_position: position,
+                matrix,
+                up: UP,
                 velocity: V::default(),
                 direction: V::default(),
                 path_index: 0,
@@ -547,48 +232,37 @@ impl Driver {
                 grounded: true,
                 corner_factor: 1.,
                 steering: 0.,
-                lateral: 0.,
                 lateral_decay: f(0.05),
-                contacting: false,
-                contact_deadline: 0,
-                contact_direction: V::default(),
-                contact_strength: 0.,
                 force_stop: false,
-                suppress_turn_status: false,
                 turn: 0,
-                turning: false,
                 left: false,
                 turn_started_at: 0,
-                turn_counter: 0,
                 status: 0,
                 surface_deadline: 0,
                 surface_factor: 1.,
-                boosting: false,
                 slope_accumulator: 6.,
-                eased_factor: 1.,
                 acceleration_eased_factor: 1.,
             },
-            path: d.path_number,
-            half_width: d.half_width,
-            half_length: d.half_length,
+            path,
+            half_width,
+            half_length,
             obstacles: BTreeSet::new(),
         }
     }
 
-    pub fn route_with(&self, queries: &impl AiQueries) -> Result<[f64; 9]> {
+    pub(crate) fn route_with(
+        &self,
+        queries: &mut Environment<'_, impl core::Kernel>,
+    ) -> Result<[f64; 9]> {
         queries.route_state(self.actor)
     }
-    pub fn distance(&mut self, dt: f64) -> f64 {
+    pub(crate) fn distance(&mut self, dt: f64, base_speed: f64, acceleration: f64) -> f64 {
         let s = &mut self.state;
-        let p = &self.parameters;
-        let base = f(f(p.base_speed) * f(s.corner_factor));
+        let base = f(f(base_speed) * f(s.corner_factor));
         let factors = [
             s.corner_factor,
             s.surface_factor,
-            s.eased_factor,
             s.acceleration_eased_factor,
-            1.,
-            1.,
         ];
         let product = |value: f64| factors.iter().fold(value, |a, b| f(a * f(*b)));
         if s.direction.zero() {
@@ -608,16 +282,14 @@ impl Driver {
             s.slope_accumulator =
                 f(s.slope_accumulator - f(f(dt * incline) * if s.grounded { 15. } else { 30. }));
             s.speed = f(s.speed
-                - f(
-                    f(f(p.acceleration) * dt) * f(vertical + f(if s.grounded { 0.1 } else { 0.2 }))
-                ));
+                - f(f(f(acceleration) * dt) * f(vertical + f(if s.grounded { 0.1 } else { 0.2 }))));
             if f(base / 2.) > s.speed {
                 s.speed = f(base / 2.);
             }
         } else {
             s.slope_accumulator = f(f(f(dt * incline) * 100.) + s.slope_accumulator);
             if s.grounded {
-                s.speed = f(f(f(f(f(p.acceleration) * 1.) * dt) * 0.5) + s.speed);
+                s.speed = f(f(f(f(acceleration) * dt) * 0.5) + s.speed);
             }
             if s.speed > f(base * 2.) {
                 s.speed = f(base * 2.);
@@ -626,11 +298,11 @@ impl Driver {
         s.slope_accumulator = s.slope_accumulator.clamp(50., 200.);
         f(f(f(dt * s.speed) * product(1.)) + slope).max(f(f(product(s.speed) * dt) * f(0.2)))
     }
-    pub fn surface(
+    pub(crate) fn surface(
         &mut self,
         now: u32,
         surface: Option<&str>,
-        world: &impl AiQueries,
+        world: &mut Environment<'_, impl core::Kernel>,
     ) -> Result<()> {
         let s = &mut self.state;
         if s.grounded && s.surface_deadline == 0 {
@@ -639,7 +311,6 @@ impl Driver {
                     s.status = 14;
                     s.surface_deadline = now.wrapping_add(1500);
                     s.surface_factor = 1.5;
-                    s.boosting = false;
                 }
                 if s.status != 13
                     && tag.len() == 5
@@ -649,13 +320,11 @@ impl Driver {
                     s.status = 13;
                     s.surface_deadline = now.wrapping_add(1500);
                     s.surface_factor = 1.5;
-                    s.boosting = false;
                 }
                 if s.status != 15 && tag.starts_with("DJ") {
                     s.status = 15;
                     s.surface_deadline = now.wrapping_add(3000);
                     s.surface_factor = 2.;
-                    s.boosting = false;
                 }
             }
         }
@@ -666,7 +335,7 @@ impl Driver {
         if s.status == 15
             && remaining < 2500
             && s.surface_factor != 1.
-            && world.ray(s.position, 1., -3.5, true)?.is_some()
+            && world.driving_ray(s.position, 1., -3.5)?.is_some()
         {
             s.surface_factor = 1.;
         }
@@ -677,10 +346,10 @@ impl Driver {
         }
         Ok(())
     }
-    pub fn move_path(
+    pub(crate) fn move_path(
         &mut self,
         path: &Path,
-        world: &impl AiQueries,
+        world: &mut Environment<'_, impl core::Kernel>,
         distance: f64,
         dt: f64,
         now: u32,
@@ -689,24 +358,10 @@ impl Driver {
         let dt = f(dt);
         let forward = axis(&self.state.matrix, 1).scale(-1.);
         let index = nearby(path, self.state.position, self.state.path_index).max(15);
-        let route = advance(
-            path,
-            &self.state,
-            index,
-            forward,
-            distance,
-            self.state.contacting,
-        );
+        let route = advance(path, &self.state, index, forward, distance);
         let mut state = self.state.clone();
         state.direction = route.direction;
-        state.steer(
-            path,
-            route.index,
-            forward,
-            dt,
-            now,
-            self.parameters.corner_low,
-        );
+        state.steer(path, route.index, forward, dt, now);
         let mut position = route.position;
         let mut matrix = state.matrix;
         let mut up = state.up;
@@ -726,62 +381,15 @@ impl Driver {
                 .unit_copy()
                 .scale(f(distance / dt))
         };
-        let speed = velocity.length();
-        let mut active = state.contacting;
-        let mut deadline = state.contact_deadline;
-        let mut displacement = V::default();
-        if speed >= 0. && speed <= 100. {
-            if active {
-                if deadline == 0 {
-                    deadline = now.wrapping_add(1500);
-                }
-                if deadline < now {
-                    deadline = 0;
-                    active = false;
-                }
-            }
-            if active && deadline != 0 {
-                let remaining = f(deadline.wrapping_sub(now) as f64);
-                let strength = f(
-                    f(f(state.contact_strength) * f(self.parameters.collide_factor))
-                        * f(f(remaining * f(1.3)) / 750.),
-                );
-                displacement = state.contact_direction.scale(strength).scale(dt);
-            }
-        }
-        let pushed = displacement.length() > 0.;
-        if pushed {
-            let displaced = position.add(displacement);
-            orient(
-                displaced.sub(state.previous_position),
-                &mut up,
-                &mut matrix,
-                distance,
-                true,
-                world.ground(displaced)?,
-            );
-        }
         let (roads, obstacles) = world.contacts(self, position, &matrix)?;
         let collision = resolve(
             &state,
             velocity,
             axis(&matrix, 1).scale(-1.),
-            active,
-            deadline,
             &roads,
             &obstacles,
         );
-        if pushed {
-            if collision.hard {
-                position = state.previous_position;
-                displacement = collision.displacement;
-            } else {
-                position = position.add(position.sub(state.previous_position).scale(f(0.3)));
-                displacement = displacement.add(collision.displacement);
-            }
-        } else {
-            displacement = collision.displacement;
-        }
+        let displacement = collision.displacement;
         position = position.add(displacement);
         if !displacement.zero() && position != state.previous_position {
             orient(
@@ -800,16 +408,14 @@ impl Driver {
         state.path_index = route.index;
         state.direction = axis(&matrix, 1);
         state.speed = collision.speed;
-        state.contacting = collision.contacting;
-        state.contact_deadline = collision.deadline;
         state.lateral_decay = collision.lateral_decay;
         self.state = state;
         Ok(())
     }
-    pub fn relocate_selected(
+    pub(crate) fn relocate_selected(
         &mut self,
         path: &Path,
-        world: &impl AiQueries,
+        world: &mut Environment<'_, impl core::Kernel>,
         total_laps: u32,
     ) -> Result<()> {
         let frame = world.route_relocate(self.actor)?;
@@ -870,7 +476,7 @@ impl Driver {
                 index = 0;
                 break;
             }
-            if world.ray(point, 1., -6., true)?.is_some() {
+            if world.driving_ray(point, 1., -6.)?.is_some() {
                 break;
             }
             index -= 1;
@@ -882,9 +488,12 @@ impl Driver {
         self.state.velocity = V::default();
         Ok(())
     }
-    pub fn register_with(&mut self, ids: &[u32], queries: &impl AiQueries) -> Result<()> {
-        for id in ids {
-            let (radius, center) = queries.obstacle_bounds(*id)?;
+    pub(crate) fn register_obstacles(
+        &mut self,
+        queries: &mut Environment<'_, impl core::Kernel>,
+    ) -> Result<()> {
+        for id in queries.obstacles {
+            let (radius, center) = queries.kernel.obstacle_bounds(*id)?;
             let center = V::read(&center).ai();
             let range = f(f(radius * 4.) + 2.);
             let delta = self.state.position.sub(center);

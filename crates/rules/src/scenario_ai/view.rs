@@ -196,25 +196,27 @@ impl Serialize for ScenarioState {
             fields.serialize_entry("grounded", &state.grounded)?;
             fields.serialize_entry("cornerFactor", &state.corner_factor)?;
             fields.serialize_entry("steering", &state.steering)?;
-            fields.serialize_entry("lateral", &state.lateral)?;
+            // Keep the Ex observation layout. Scenario boosts and vehicle contacts
+            // belong to the actor and never set the old fleet's path flags.
+            fields.serialize_entry("lateral", &0.0f64)?;
             fields.serialize_entry("lateralDecay", &state.lateral_decay)?;
-            fields.serialize_entry("contacting", &state.contacting)?;
-            fields.serialize_entry("contactDeadline", &state.contact_deadline)?;
-            fields.serialize_entry("contactDirection", &state.contact_direction)?;
-            fields.serialize_entry("contactStrength", &state.contact_strength)?;
+            fields.serialize_entry("contacting", &false)?;
+            fields.serialize_entry("contactDeadline", &0u32)?;
+            fields.serialize_entry("contactDirection", &V::default())?;
+            fields.serialize_entry("contactStrength", &0.0f64)?;
             fields.serialize_entry("forceStop", &state.force_stop)?;
-            fields.serialize_entry("suppressTurnStatus", &state.suppress_turn_status)?;
+            fields.serialize_entry("suppressTurnStatus", &false)?;
             fields.serialize_entry("turn", &state.turn)?;
-            fields.serialize_entry("turning", &state.turning)?;
+            fields.serialize_entry("turning", &false)?;
             fields.serialize_entry("left", &state.left)?;
             fields.serialize_entry("turnStartedAt", &state.turn_started_at)?;
-            fields.serialize_entry("turnCounter", &state.turn_counter)?;
+            fields.serialize_entry("turnCounter", &0u32)?;
             fields.serialize_entry("status", &state.status)?;
             fields.serialize_entry("surfaceDeadline", &state.surface_deadline)?;
             fields.serialize_entry("surfaceFactor", &state.surface_factor)?;
-            fields.serialize_entry("boosting", &state.boosting)?;
+            fields.serialize_entry("boosting", &false)?;
             fields.serialize_entry("slopeAccumulator", &state.slope_accumulator)?;
-            fields.serialize_entry("easedFactor", &state.eased_factor)?;
+            fields.serialize_entry("easedFactor", &1.0f64)?;
             fields.serialize_entry("accelerationEasedFactor", &state.acceleration_eased_factor)?;
         }
         if let Some(basis) = self.affect_basis {
