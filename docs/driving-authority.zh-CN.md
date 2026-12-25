@@ -333,7 +333,13 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 
 - 正式剧情由 [Mission::update](../crates/race-host/src/story.rs)判胜。旧 [Story](../crates/race-engine/src/race/lifecycle_rules/story.rs) 的生命周期绑定在仓库内仅由测试建立。两者已共享检查点和淘汰赛规则。
 - 驾照按 `objective.criterion` 选择目标。旧测试轮换 11 个未生效的 `examId`，实际只覆盖无目标时离开赛道。车队课程仍按 `config.exam` 选择规则。
-- [驾照测试](../crates/race-engine/src/race/lifecycle_rules/story.rs)将 10 种目标与 10 组输入交叉验证，只有匹配的 10 组成功。每种目标再测达标、过线和离开赛道同帧时失败。无目标、碰撞上限和连续导弹提前完成另测。这些是判定用例，未验证每门课程的自然事件采集。
-- P3563 [实包回归](../crates/race-host/src/story/outcomes.rs)覆盖 7 个剧情关卡和同帧完赛，不计入驾照覆盖。[结果发布测试](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/sideband_tests.rs)保留重开、单次事件和多人结果。
+- [驾照判胜测试](../crates/rules/src/lesson/course/tests.rs)将 10 种目标与 10 组输入交叉验证，只有匹配的 10 组成功。每种目标再测达标、过线和离开赛道同帧时失败。无目标、碰撞上限和连续导弹提前完成另测。这些是判定用例，未验证每门课程的自然事件采集。
+- P3563 [实包回归](../crates/race-host/src/story/outcomes.rs)在 B6.1 抽测 7 个剧情关卡，B6.2 跑完 42 个默认关卡。两轮均另测同帧完赛，不计入驾照覆盖。[结果发布测试](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/sideband_tests.rs)保留重开、单次事件和多人结果。
 
-后续 B6.2 先提取纯判胜和对应测试，保留教学、事件采集和结果发布。B6.3 单独核对同距离排名和追逐条件。
+## B6.2　课程判胜移入规则核心
+
+- [LicenseObjective::completed](../crates/rules/src/lesson.rs)判断单项目标。[CourseFrame::decide](../crates/rules/src/lesson/course.rs)统一处理离开赛道、教学优先、提前成功、碰撞、超时、关联阶段和过线。判定只使用当前帧，返回继续、推进教学或完赛。
+- [旧课程阶段](../crates/race-engine/src/race/lifecycle_rules/story/phases.rs)传入发车时刻与比赛计时起点，执行教学和完赛动作，继续负责圈数、提示和结果发布。正式剧情仍由 `Mission::update` 判胜。
+- [规则测试](../crates/rules/src/lesson/course/tests.rs)直接验证目标、同帧优先级及计时边界。[引擎测试](../crates/race-engine/src/race/lifecycle_rules/story.rs)保留输入解码、车辆加速器记录、驾照专属标志、回放偏移及结算动作。详见[课程保留清单](course-rules.zh-CN.md)。
+
+B6.3 单独核对同距离排名和追逐条件。

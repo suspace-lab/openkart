@@ -799,48 +799,8 @@ mod observation_tests {
 mod license_contact_tests {
     use super::*;
 
-    // Each attempt starts one second before the crossing. Test the configured
-    // criterion and its actual input, independently of any course catalogue.
-    fn assert_crossing(
-        config: &Value,
-        flags: &Value,
-        left_course: bool,
-        crashes: u32,
-        passed: bool,
-    ) {
-        let mut world = World::new();
-        let mut story = Story::from_wire("license-lifecycle", config).unwrap();
-        story.life.state[0] = 2.;
-        story.life.state[2] = 1000.;
-        let actions = story
-            .command(
-                &mut crate::race_modes::LegacyModeContext(&mut world),
-                &json!({
-                    "op":"racing", "time":2000, "flags":flags,
-                    "frame":{
-                        "routeProgress":2, "finishThreshold":1, "currentLap":2, "totalLaps":1,
-                        "crashCount":crashes, "observation":{"leftCourse":left_course}
-                    }
-                }),
-            )
-            .unwrap();
-        let case = format!("{config}, {flags}, left_course={left_course}, crashes={crashes}");
-        assert_eq!(story.passed, Some(passed), "{case}");
-        assert_eq!(
-            actions,
-            json!([
-                {"kind":"finish","elapsedMs":1000},
-                {"kind":"switch-surround-camera"},
-                {"kind":"play-result-bgm","beatTarget":passed}
-            ]),
-            "{case}"
-        );
-    }
-
     #[test]
-    fn license_crossing_requires_the_configured_objective_and_staying_on_course() {
-        // Each positive input satisfies exactly one criterion. For example,
-        // striking a target need not set the damage flag, and a hit is distinct.
+    fn license_objectives_decode_their_corresponding_wire_flags() {
         let cases = [
             (
                 "damage-targets",
@@ -856,48 +816,35 @@ mod license_contact_tests {
             ("item-change", json!({"itemChanged":true})),
             ("goals", json!({"goalsMet":true})),
         ];
-        for (criterion, met) in &cases {
-            let config = json!({"timeLimit":10000,"objective":{"criterion":criterion}});
-            for (input, flags) in &cases {
-                assert_crossing(&config, flags, false, 0, input == criterion);
-            }
-            assert_crossing(&config, met, true, 0, false);
+        for (criterion, flags) in cases {
+            let config = json!({"objective":{"criterion":criterion}});
+            let init = StoryInit::read("license-lifecycle", &config).unwrap();
+            let objective = init.objective.unwrap();
+            let decoded = StoryFlags::from_wire(&flags);
+            assert!(
+                objective.completed(decoded.objective_observation()),
+                "{criterion}"
+            );
         }
     }
 
     #[test]
-    fn target_objectives_require_a_nonempty_complete_set() {
-        for criterion in ["damage-targets", "struck-targets"] {
-            let config = json!({"timeLimit":10000,"objective":{"criterion":criterion}});
-            for targets in [
-                json!([]),
-                json!([{"damage":true,"hit":true,"struck":true},{"damage":true}]),
-            ] {
-                assert_crossing(&config, &json!({"targets":targets}), false, 0, false);
-            }
-        }
-    }
-
-    #[test]
-    fn license_without_an_objective_checks_course_and_crash_limit_separately() {
-        let config = json!({"timeLimit":10000,"collisionLimit":2});
-        assert_crossing(&config, &json!({}), false, 1, true);
-        assert_crossing(&config, &json!({}), false, 2, false);
-        assert_crossing(&config, &json!({}), true, 0, false);
-    }
-
-    #[test]
-    fn continuous_rocket_exam_finishes_on_targets_without_magnet_or_finish_line() {
-        for (now, left_course, passed) in [
-            (2000, false, true),
-            (28000, false, true),
-            (28001, false, false),
-            (2000, true, false),
+    fn racing_routes_license_inputs_and_applies_the_selected_finish_clock() {
+        // Only the license reads leftCourse. An ordinary finish counts the
+        // replay offset, while departure and immediate success use launch time.
+        for (kind, left_course, early, passed, elapsed) in [
+            ("license-lifecycle", true, true, false, 1000),
+            ("license-lifecycle", false, true, true, 1000),
+            ("license-lifecycle", false, false, true, 1350),
+            ("story-lifecycle", true, false, true, 1350),
         ] {
             let mut world = World::new();
             let mut story = Story::from_wire(
-                "license-lifecycle",
-                &json!({"objective":{"criterion":"damage-targets","finishEarly":true},"timeLimit":27000}),
+                kind,
+                &json!({
+                    "timeLimit":10000,"offset":350,
+                    "objective":{"criterion":"goals","finishEarly":early}
+                }),
             )
             .unwrap();
             story.life.state[0] = 2.;
@@ -905,19 +852,22 @@ mod license_contact_tests {
             let actions = story
                 .command(
                     &mut crate::race_modes::LegacyModeContext(&mut world),
-                    &json!({"op":"racing","time":now,
-                        "frame":{"routeProgress":0,"finishThreshold":1,"observation":{"leftCourse":left_course}},
-                        "flags":{"targets":[{"damage":true,"hit":true}],"itemUses":[]}
+                    &json!({
+                        "op":"racing","time":2000,"flags":{"goalsMet":true},
+                        "frame":{"routeProgress":2,"finishThreshold":1,
+                            "observation":{"leftCourse":left_course}}
                     }),
                 )
                 .unwrap();
+            assert_eq!(story.passed, Some(passed));
             assert_eq!(
-                story.passed,
-                Some(passed),
-                "{now}, left_course={left_course}"
+                actions,
+                json!([
+                    {"kind":"finish","elapsedMs":elapsed},
+                    {"kind":"switch-surround-camera"},
+                    {"kind":"play-result-bgm","beatTarget":passed}
+                ])
             );
-            assert_eq!(actions[0]["kind"], "finish");
-            assert_eq!(actions[0]["elapsedMs"], now - 1000);
         }
     }
 
@@ -955,43 +905,6 @@ mod license_contact_tests {
                         pursuit: None,
                     },
                     false,
-                )
-                .unwrap();
-            assert_eq!(story.passed, passed);
-        }
-    }
-
-    #[test]
-    fn school_slot_change_requires_confirmed_reorder_and_timely_finish() {
-        for (reordered, now, progress, passed) in [
-            (false, 6400, 2., Some(false)),
-            (true, 6400, 1., None),
-            (true, 6400, 2., Some(true)),
-            (true, 6401, 2., Some(false)),
-        ] {
-            let mut world = World::new();
-            let mut story = Story::from_wire(
-                "license-lifecycle",
-                &json!({"objective":{"criterion":"slot-reorder"},"timeLimit":5400}),
-            )
-            .unwrap();
-            story.life.state[0] = 2.;
-            story.life.state[2] = 1000.;
-            let flags = StoryFlags::from_wire(&json!({"slotsReordered":reordered,"itemUses":[5]}));
-            story
-                .racing(
-                    &mut crate::race_modes::LegacyModeContext(&mut world),
-                    now,
-                    &StoryFrame {
-                        raw_now: f64::from(now),
-                        progress,
-                        lap: progress,
-                        threshold: 1.,
-                        laps: 1.,
-                        crash_count: None,
-                    },
-                    &LessonObservation::from_driver(false, true, false, 8., 0.),
-                    &flags,
                 )
                 .unwrap();
             assert_eq!(story.passed, passed);

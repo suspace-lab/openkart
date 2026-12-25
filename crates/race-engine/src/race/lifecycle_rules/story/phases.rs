@@ -1,5 +1,6 @@
 //! Story driving, finish, and settlement transitions.
 use super::*;
+use openkart_rules::lesson::course::{CourseDecision, CourseFrame};
 
 impl Story {
     pub(in crate::race::lifecycle_rules) fn racing<C: crate::race_modes::ModeContext>(
@@ -10,82 +11,67 @@ impl Story {
         observation: &LessonObservation,
         flags: &StoryFlags,
     ) -> Result<Vec<StoryAction>, RuntimeError> {
+        let license = self.kind == StoryKind::License;
         let lesson = self.config.lesson as u32;
-        // Failure must precede the lesson, targets, team winner and route
-        // finish. The resident driver supplies this before automatic reset.
-        if self.kind == StoryKind::License && observation.left_course {
-            return Ok(self.finish(now, now.wrapping_sub(tick(self.life.state[2])), false));
-        }
-        if self.kind == StoryKind::License && lesson != 0 {
-            let (state, planned) = world.advance_lesson(lesson, now, observation)?;
-            self.lesson_state = Some(state);
-            let mut actions = vec![];
-            for action in planned {
-                match action {
-                    LessonAction::ObjectiveComplete => actions.extend(self.finish(
-                        now,
-                        now.wrapping_sub(tick(self.life.state[2])),
-                        true,
-                    )),
-                    LessonAction::DriveCamera => actions.push(StoryAction::SwitchDriveCamera),
-                    _ => actions.push(StoryAction::lesson(action)),
-                }
-            }
-            return Ok(actions);
-        }
-        let meets_objective = self
-            .objective
-            .as_ref()
-            .is_none_or(|objective| objective.completed(flags.objective_observation()));
-        let signed_elapsed = now as f64 - self.life.state[2];
-        if self
-            .objective
-            .as_ref()
-            .is_some_and(|objective| objective.finish_early)
-            && meets_objective
-            && signed_elapsed <= self.limit()
-        {
-            return Ok(self.finish(now, now.wrapping_sub(tick(self.life.state[2])), true));
-        }
-        let elapsed = now.wrapping_sub(self.elapsed_at());
-        let crash = self.config.collision_limit;
-        if crash != 0. {
-            let count = frame
-                .crash_count
-                .ok_or_else(|| err("Missing authoritative story crash count"))?;
-            if count < 0. || count.fract() != 0. || count > 9007199254740991. {
-                return Err(err("Invalid authoritative story crash count"));
-            }
-        }
-        let failed = crash > 0. && frame.crash_count.unwrap_or(0.) >= crash
-            || flags.checkpoint_failed
-            || flags.knockout_failed
-            || flags.pursuit_failed
-            || flags.ai_failed
-            || !self.config.has_pursuit && self.limit() > 0. && elapsed as f64 > self.limit();
-        let actions = if failed
-            || flags.checkpoint_complete
-            || flags.knockout_complete
-            || flags.pursuit_complete
-            || frame.progress > frame.threshold
-        {
-            self.finish(now, elapsed, !failed && meets_objective)
-        } else {
-            let completed = self.base(7, &[now as f64, frame.lap])?.0 != 0.;
-            let mut out = vec![];
-            if completed {
-                if frame.lap == frame.laps {
-                    if self.life.state[10] == 0. {
-                        self.life.state[10] = 1.;
-                        out.push(StoryAction::FinalLap);
-                    }
-                } else if frame.lap > 1. {
-                    out.push(StoryAction::Lap { value: frame.lap });
-                }
-            }
-            out
+        let course = CourseFrame {
+            // Only licenses consume the pre-reset departure and lesson inputs.
+            left_course: license && observation.left_course,
+            has_lesson: license && lesson != 0,
+            now_ms: now,
+            start_ms: self.life.state[2],
+            elapsed_origin_ms: self.elapsed_at(),
+            limit_ms: self.limit(),
+            collision_limit: self.config.collision_limit,
+            crash_count: frame.crash_count,
+            has_pursuit: self.config.has_pursuit,
+            checkpoint_failed: flags.checkpoint_failed,
+            checkpoint_complete: flags.checkpoint_complete,
+            knockout_failed: flags.knockout_failed,
+            knockout_complete: flags.knockout_complete,
+            pursuit_failed: flags.pursuit_failed,
+            pursuit_complete: flags.pursuit_complete,
+            ai_failed: flags.ai_failed,
+            progress: frame.progress,
+            threshold: frame.threshold,
         };
-        Ok(actions)
+        match course
+            .decide(self.objective.as_ref(), flags.objective_observation())
+            .map_err(err)?
+        {
+            CourseDecision::Finish { passed, elapsed_ms } => {
+                Ok(self.finish(now, elapsed_ms, passed))
+            }
+            CourseDecision::AdvanceLesson { elapsed_ms } => {
+                let (state, planned) = world.advance_lesson(lesson, now, observation)?;
+                self.lesson_state = Some(state);
+                let mut actions = vec![];
+                for action in planned {
+                    match action {
+                        LessonAction::ObjectiveComplete => {
+                            actions.extend(self.finish(now, elapsed_ms, true))
+                        }
+                        LessonAction::DriveCamera => actions.push(StoryAction::SwitchDriveCamera),
+                        _ => actions.push(StoryAction::lesson(action)),
+                    }
+                }
+                Ok(actions)
+            }
+            CourseDecision::Continue => {
+                let completed = self.base(7, &[now as f64, frame.lap])?.0 != 0.;
+                let mut out = vec![];
+                if completed {
+                    if frame.lap == frame.laps {
+                        if self.life.state[10] == 0. {
+                            self.life.state[10] = 1.;
+                            out.push(StoryAction::FinalLap);
+                        }
+                    } else if frame.lap > 1. {
+                        out.push(StoryAction::Lap { value: frame.lap });
+                    }
+                }
+                Ok(out)
+            }
+        }
     }
     pub(in crate::race::lifecycle_rules) fn accepted(
         &mut self,

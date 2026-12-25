@@ -2,6 +2,8 @@ use crate::wire::{boolean_or_nonzero, err, number_or_zero, text_or_empty, tick};
 use serde::Serialize;
 use serde_json::Value;
 
+pub mod course;
+
 /// A target's result as read by the lesson objective.
 #[derive(Clone, Copy, Default, PartialEq, Serialize)]
 pub struct TargetFlags {
@@ -44,6 +46,7 @@ pub struct LicenseObjective {
     pub finish_early: bool,
 }
 
+#[derive(Clone, Copy, Default)]
 pub struct LicenseObjectiveObservation<'a> {
     pub targets: &'a [TargetFlags],
     pub magnet_used: bool,
