@@ -1,4 +1,7 @@
-use super::{distance_m, Event, Frame, Mode, Mode::*, Pursuit, Verdict};
+use super::{
+    distance_m, local_rank, Event, Frame, Mode, Mode::*, Progress, Pursuit, Reason, Reason::*,
+    Verdict,
+};
 
 fn race(mode: Mode) -> Pursuit {
     Pursuit::new(mode, 20, 0, 60_000)
@@ -16,9 +19,9 @@ fn frame(meters: f32) -> Frame {
     }
 }
 
-fn finish(passed: bool, local_ms: u32, since_base_ms: i64) -> Event {
+fn finish(reason: Reason, local_ms: u32, since_base_ms: i64) -> Event {
     Event::Finish(Verdict {
-        passed,
+        reason,
         local_ms,
         since_base_ms,
     })
@@ -33,7 +36,7 @@ fn check_distance(position: [f32; 3], expected_m: f32, beyond: bool) {
         let event = game.advance(sample);
         assert_eq!(game.failure_latched, mode == Tracing && beyond);
         if mode == Escape && beyond {
-            assert_eq!(event, finish(true, 3000, 3000));
+            assert_eq!(event, finish(Escaped, 3000, 3000));
         } else {
             assert_eq!(event, Event::None);
         }
@@ -77,7 +80,7 @@ fn only_an_empty_slot_skips_post_world_checks() {
         assert_eq!(
             event,
             if mode == Escape {
-                finish(true, 3016, 3016)
+                finish(Escaped, 3016, 3016)
             } else {
                 Event::None
             }
@@ -92,7 +95,7 @@ fn tracing_first_place_needs_no_history_and_skips_distance() {
     let mut sample = frame(21.);
     sample.rank_before = 0;
     sample.rank_after = 1;
-    assert_eq!(game.advance(sample), finish(true, 3000, 3000));
+    assert_eq!(game.advance(sample), finish(Overtook, 3000, 3000));
     assert!(!game.failure_latched);
 }
 
@@ -104,7 +107,7 @@ fn tracing_reads_the_refreshed_lead_on_the_next_step() {
     assert!(!game.failure_latched);
     sample.rank_before = sample.rank_after;
     sample.local_ms += 1;
-    assert_eq!(game.advance(sample), finish(true, 3001, 3001));
+    assert_eq!(game.advance(sample), finish(Overtook, 3001, 3001));
 }
 
 #[test]
@@ -115,7 +118,7 @@ fn tracing_lost_contact_overrides_a_new_lead_even_after_recovery() {
     let mut sample = frame(20.);
     sample.rank_before = 0;
     sample.local_ms += 37;
-    assert_eq!(game.advance(sample), finish(false, 3037, 3037));
+    assert_eq!(game.advance(sample), finish(LostContact, 3037, 3037));
 }
 
 #[test]
@@ -134,7 +137,7 @@ fn escape_losing_the_lead_only_counts_strictly_after_the_shared_start() {
         assert_eq!(
             event,
             if local_ms > 2000 {
-                finish(false, 2010, 10)
+                finish(Caught, 2010, 10)
             } else {
                 Event::None
             }
@@ -148,7 +151,7 @@ fn escape_wins_even_when_the_refreshed_rank_latches_failure() {
     let mut sample = frame(21.);
     sample.rank_before = 0;
     sample.rank_after = 1;
-    assert_eq!(game.advance(sample), finish(true, 3000, 3000));
+    assert_eq!(game.advance(sample), finish(Escaped, 3000, 3000));
     assert!(game.failure_latched);
     sample.local_ms += 1;
     assert_eq!(game.advance(sample), Event::None);
@@ -156,7 +159,7 @@ fn escape_wins_even_when_the_refreshed_rank_latches_failure() {
     assert_eq!(
         game.advance(sample),
         Event::Publish(Verdict {
-            passed: true,
+            reason: Escaped,
             local_ms: 3000,
             since_base_ms: 3000
         })
@@ -172,7 +175,7 @@ fn escape_cannot_win_after_a_previous_loss_of_rank() {
     assert!(game.failure_latched);
     let mut recovered = frame(21.);
     recovered.local_ms += 1;
-    assert_eq!(game.advance(recovered), finish(false, 3001, 3001));
+    assert_eq!(game.advance(recovered), finish(Caught, 3001, 3001));
 }
 
 #[test]
@@ -184,11 +187,11 @@ fn crossing_precedes_distance_and_rank_but_not_timeout_or_pending_failure() {
         sample.rank_after = 1;
         sample.local_finished = true;
         let mut game = race(mode);
-        assert_eq!(game.advance(sample), finish(true, 3000, 3000));
+        assert_eq!(game.advance(sample), finish(FinishLine, 3000, 3000));
         assert!(!game.failure_latched);
 
         let mut late = Pursuit::new(mode, 20, 0, 2999);
-        assert_eq!(late.advance(sample), finish(false, 3000, 3000));
+        assert_eq!(late.advance(sample), finish(Timeout, 3000, 3000));
         let mut pending = race(mode);
         let previous = Frame {
             local_finished: false,
@@ -197,7 +200,14 @@ fn crossing_precedes_distance_and_rank_but_not_timeout_or_pending_failure() {
         };
         assert_eq!(pending.advance(previous), Event::None);
         assert!(pending.failure_latched);
-        assert_eq!(pending.advance(sample), finish(false, 3000, 3000));
+        assert_eq!(
+            pending.advance(sample),
+            finish(
+                if mode == Tracing { LostContact } else { Caught },
+                3000,
+                3000
+            )
+        );
     }
 }
 
@@ -210,7 +220,15 @@ fn tracing_deadline_includes_the_recording_head_start() {
         sample.local_ms = local_ms;
         assert_eq!(
             game.advance(sample),
-            finish(local_ms <= 105410, local_ms, i64::from(local_ms) + 1000)
+            finish(
+                if local_ms <= 105410 {
+                    Overtook
+                } else {
+                    Timeout
+                },
+                local_ms,
+                i64::from(local_ms) + 1000
+            )
         );
     }
 }
@@ -223,7 +241,11 @@ fn escape_deadline_allows_the_local_head_start() {
         sample.local_ms = local_ms;
         assert_eq!(
             game.advance(sample),
-            finish(local_ms <= 103780, local_ms, i64::from(local_ms) - 2000)
+            finish(
+                if local_ms <= 103780 { Escaped } else { Timeout },
+                local_ms,
+                i64::from(local_ms) - 2000
+            )
         );
     }
 }
@@ -234,7 +256,7 @@ fn both_results_publish_once_strictly_after_five_seconds() {
         let mut game = Pursuit::new(Escape, 20, -2000, if passed { 2000 } else { 999 });
         let mut sample = frame(21.);
         let verdict = Verdict {
-            passed,
+            reason: if passed { Escaped } else { Timeout },
             local_ms: 3000,
             since_base_ms: 1000,
         };
@@ -262,13 +284,61 @@ fn launch_runs_only_post_world_checks_and_retry_clears_the_result() {
     assert!(game.failure_latched);
     sample.just_started = false;
     sample.local_ms = 1;
-    assert_eq!(game.advance(sample), finish(false, 1, 1001));
+    assert_eq!(game.advance(sample), finish(LostContact, 1, 1001));
     sample.local_ms = 5002;
     assert!(matches!(game.advance(sample), Event::Publish(_)));
     game.reset();
     assert!(!game.failure_latched);
     sample.local_ms = 1;
-    assert_eq!(game.advance(sample), finish(true, 1, 1001));
+    assert_eq!(game.advance(sample), finish(Overtook, 1, 1001));
     sample.local_ms = 5002;
     assert!(matches!(game.advance(sample), Event::Publish(_)));
+}
+
+#[test]
+fn active_rank_uses_raw_lap_then_sequence_then_single_precision_progress() {
+    let grid = Progress {
+        lap: 0,
+        sequence: 19,
+        local_distance: 80.,
+    };
+    let first = Progress {
+        lap: 1,
+        sequence: 0,
+        local_distance: 0.,
+    };
+    assert_eq!(local_rank(grid, first), 1);
+    assert_eq!(local_rank(first, grid), 0);
+    assert_eq!(
+        local_rank(
+            grid,
+            Progress {
+                sequence: 18,
+                local_distance: 300.,
+                ..grid
+            }
+        ),
+        0
+    );
+    assert_eq!(
+        local_rank(
+            grid,
+            Progress {
+                local_distance: 80_f32.next_up(),
+                ..grid
+            }
+        ),
+        1
+    );
+    assert_eq!(local_rank(grid, grid), 0);
+    assert_eq!(
+        local_rank(
+            first,
+            Progress {
+                local_distance: -0.,
+                ..first
+            }
+        ),
+        0
+    );
 }

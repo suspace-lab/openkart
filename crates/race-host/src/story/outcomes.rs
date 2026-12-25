@@ -238,24 +238,23 @@ fn challenge(
             frame(m, s, 1)?;
         }
         "Tracing" | "Escape" => {
-            let delay = m.opponent_delay_ms + 120;
-            let [x, y, z] = m
-                .sampler
-                .as_mut()
-                .unwrap()
-                .sample(s.last.elapsed_ms + f64::from(delay))?
-                .position;
+            let pursuit = m.pursuit.as_mut().unwrap();
+            let [x, y, z] = pursuit.sampler.sample(s.last.elapsed_ms + 16.)?.position;
             s.last.position = [x, z, -y];
             if kind == "Tracing" {
+                // Take first by route progress, even with a negative display lead.
                 s.last.continuous_distance = -1000.;
-                frame(m, s, delay)?;
+                s.last.route_lap = 1;
+                s.last.local_distance = 10000.;
+                frame(m, s, 16)?;
                 assert!(m.report.lead_m.unwrap() < 0.);
-                s.last.continuous_distance = 1000.;
+                assert_eq!(m.report.passed, None);
                 frame(m, s, 16)?;
             } else {
-                s.last.continuous_distance = 1000.;
-                s.last.position[0] += 8. * (m.max_distance.unwrap() + 1.);
-                frame(m, s, delay)?;
+                // Distance is live before the recording starts moving.
+                assert!(s.last.elapsed_ms + 16. < f64::from(-pursuit.rules.start_offset_ms()));
+                s.last.position[0] += 8. * (f64::from(pursuit.rules.max_distance_m()) + 1.);
+                frame(m, s, 16)?;
             }
         }
         "ItemAttack" | "ItemAttackCheckPoint" => attack(m, s)?,
@@ -561,6 +560,76 @@ fn story_p3563_vehicle_contacts_reach_player_physics() -> Result<(), String> {
             Some(s.last.elapsed_ms as u32),
             "{id}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the P3563 CN client pack"]
+fn story_p3563_pursuit_launch_and_delayed_failure() -> Result<(), String> {
+    let root = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    for (id, reason) in [
+        ("chapter1:8:0", "overtook"),
+        ("chapter1:8:0", "lostContact"),
+        ("chapter4:6:0", "escaped"),
+        ("chapter4:6:0", "caught"),
+    ] {
+        let mut race = load(pack, &catalog, id, None)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        for tick in 0..225 {
+            s.advance(f64::from(tick * TICK_MS), &[])?;
+            if s.last.phase == 2 {
+                break;
+            }
+            assert!(!m.update(&mut s)?);
+            assert!(m.report.distance_m.is_none() && s.story_routes.is_empty());
+        }
+        assert_eq!(s.last.phase, 2);
+        assert_eq!((s.last.route_lap, s.last.lap), (0, 1));
+        assert_eq!(m.report.opponents, 1);
+        // Script GO at exactly zero, with no preceding observation of a deficit.
+        s.last.elapsed_ms = 0.;
+        let sampler = &mut m.pursuit.as_mut().unwrap().sampler;
+        let [x, y, z] = sampler.sample(0.)?.position;
+        s.last.position = [x, z, -y];
+        if matches!(reason, "escaped" | "lostContact") {
+            s.last.position[0] += 21. * 8.;
+        }
+        s.last.route_lap = 1;
+        s.last.continuous_distance = -1000.;
+        assert_eq!(m.update(&mut s)?, reason == "escaped");
+        assert_eq!(s.story_routes.len(), 1);
+        assert!(m.report.distance_m.is_some());
+        assert!(!m.update(&mut s)?);
+        if reason != "escaped" {
+            assert_eq!(m.report.passed, None);
+            s.last.position = [x, z, -y];
+            s.last.route_lap = 0;
+            s.last.local_distance = -1000.;
+            if reason == "caught" {
+                // Losing first at the shared start is safe. One ms later
+                // it sticks, even if the driver recovers on the next step.
+                s.last.continuous_distance = 1000.;
+                frame(m, &mut s, 2000)?;
+                frame(m, &mut s, 1)?;
+                assert_eq!(m.report.passed, None);
+                s.last.route_lap = 1;
+            }
+            frame(m, &mut s, 1)?;
+        }
+        assert_eq!(m.report.reason, Some(reason));
+        assert_eq!(
+            m.report.passed,
+            Some(matches!(reason, "overtook" | "escaped"))
+        );
+        assert_eq!(m.report.finish_ms, Some(s.last.elapsed_ms as u32));
+        s.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
     }
     Ok(())
 }

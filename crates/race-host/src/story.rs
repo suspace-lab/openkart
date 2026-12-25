@@ -16,6 +16,7 @@ pub(crate) mod pilot;
 pub use audit::audit;
 #[cfg(test)]
 mod outcomes;
+mod pursuit;
 mod zone;
 #[cfg(feature = "desktop")]
 pub(crate) const CHECKPOINT_CUE: (u32, u32) = (u32::MAX, u32::MAX);
@@ -126,7 +127,6 @@ pub struct Mission {
     check_wrong_way: bool,
     bound: bool,
     devil: Option<(u32, u32)>,
-    was_behind: bool,
     zone: Option<zone::Zone>,
     pub(crate) checkpoint: Option<Checkpoint>,
     initial_limit: Option<u32>,
@@ -143,9 +143,7 @@ pub struct Mission {
     pub kart: Option<u16>,
     pub character: Option<u16>,
     pub(crate) opponent: Option<GhostPlayback>,
-    sampler: Option<GhostSampler>,
-    opponent_delay_ms: u32,
-    max_distance: Option<f64>,
+    pursuit: Option<pursuit::StoryPursuit>,
 
     fleet: Option<Value>,
     pub(crate) items: Option<items::StoryItems>,
@@ -190,7 +188,6 @@ impl Mission {
         self.distances.fill(0.);
         self.rider_results.clear();
         self.bound = false;
-        self.was_behind = false;
         if let Some(z) = &mut self.zone {
             z.reset();
             self.report.zone = None;
@@ -211,8 +208,8 @@ impl Mission {
             self.report.items = Some(Default::default());
         }
         self.report.lead_m = None;
-        if let Some(s) = &mut self.sampler {
-            s.reset()?
+        if let Some(pursuit) = &mut self.pursuit {
+            pursuit.reset()?
         }
         Ok(())
     }
@@ -242,9 +239,13 @@ impl Mission {
             session.story_items_active = true;
         }
         let time = obs.results.map_or(obs.elapsed_ms, |r| r.finish_ms);
-        if self.report.passed.is_some()
-            || (time <= 0. && (self.fleet.is_none() || session.story_fleet.is_some()))
-        {
+        if self.report.passed.is_some() {
+            return Ok(false);
+        }
+        if let Some(pursuit) = &mut self.pursuit {
+            return pursuit.update(session, &mut self.report, time);
+        }
+        if time <= 0. && (self.fleet.is_none() || session.story_fleet.is_some()) {
             return Ok(false);
         }
         // Check the previous deadline before a gate can grant additional time.
@@ -417,30 +418,6 @@ impl Mission {
                 .map_err(|e| e.to_string())?
                 .1;
         }
-        if let (Some(max), Some(sampler)) = (self.max_distance, &mut self.sampler) {
-            let progress = route_progress(session, 0, sampler, time)?;
-            let sample = sampler.sample(time)?;
-            let [x, y, z] = sample.position;
-            let delta = [
-                obs.position[0] - x,
-                obs.position[1] - z,
-                obs.position[2] + y,
-            ];
-            // Same scale as lifecycle_rules::challenger::distance.
-            let dist = delta.iter().map(|v| v * v).sum::<f64>().sqrt() / 8.;
-            // The grid separation is visible even during the head start.
-            self.report.distance_m = Some(dist);
-            // A delayed KSV sits on its start grid until the opponent launches.
-            // Comparing ranks before launch can turn a spawn offset into an instant loss.
-            if sample.visible && time >= f64::from(self.opponent_delay_ms) {
-                let lead = obs.continuous_distance - progress[4];
-                self.report.lead_m = Some(lead / 8.);
-                let escape = self.report.kind == "Escape";
-                if let Some(verdict) = pursuit(&mut self.was_behind, escape, lead, dist, max) {
-                    end = Some(verdict);
-                }
-            }
-        }
         let missing_gate = self.checkpoint.as_ref().is_some_and(|cp| !cp.all_passed());
         self.report.resolve(time, obs.finished, missing_gate, end);
         if self.fleet.is_some() && self.report.passed == Some(true) {
@@ -513,9 +490,13 @@ impl Report {
         } else {
             (true, "finishLine")
         };
-        self.passed = Some(result.0);
-        self.reason = Some(result.1);
-        self.finish_ms = Some(time.round() as u32);
+        self.record(result.0, result.1, time.round() as u32);
+    }
+
+    fn record(&mut self, passed: bool, reason: &'static str, time: u32) {
+        self.passed = Some(passed);
+        self.reason = Some(reason);
+        self.finish_ms = Some(time);
     }
 }
 
@@ -601,7 +582,7 @@ impl RacePack {
         };
         let track = token(get("track").ok_or("missing story track")?)?.to_owned();
         let mut opponent = None;
-        let mut opponent_delay_ms = 0;
+        let mut pursuit = None;
         let limit_ms = match kind {
             "TimeAttack"
             | "MaxSpeed"
@@ -639,12 +620,25 @@ impl RacePack {
                     .parse::<i32>()
                     .map_err(|_| "invalid opponent offset")?;
 
-                opponent_delay_ms = offset.saturating_neg().max(0) as u32;
                 ghost.story_offset(offset);
+                let limit = match kind {
+                    "KnockOut" => None,
+                    "Shadow" => Some(opponent_deadline(time, offset)?),
+                    _ => {
+                        use openkart_rules::lifecycle_rules::pursuit::{Mode, Pursuit};
+                        let mode = if kind == "Tracing" {
+                            Mode::Tracing
+                        } else {
+                            Mode::Escape
+                        };
+                        let rules = Pursuit::new(mode, num("distance")?, offset, time);
+                        let limit = rules.limit_ms().map(valid_deadline).transpose()?;
+                        pursuit = Some(pursuit::StoryPursuit::new(rules, ghost.sampler()?));
+                        limit
+                    }
+                };
                 opponent = Some(ghost);
-                (kind != "KnockOut")
-                    .then(|| opponent_deadline(time, offset))
-                    .transpose()?
+                limit
             }
             _ => return Err(format!("{kind} requires a separate story objective")),
         };
@@ -714,11 +708,6 @@ impl RacePack {
         } else {
             None
         };
-        let sampler = opponent
-            .as_ref()
-            .filter(|_| matches!(kind, "Tracing" | "Escape"))
-            .map(|g| g.sampler())
-            .transpose()?;
         let items = if kind == "AiKart" && get("gameType") == Some("item")
             || kind.starts_with("ItemAttack")
         {
@@ -817,11 +806,10 @@ impl RacePack {
             screen_image: get("isShowScreenImg") == Some("true"),
             check_wrong_way,
             devil,
-            was_behind: false,
             test_drive: false,
             test_idle: false,
             pilot_cap,
-            opponent_delay_ms,
+            pursuit,
             bound: false,
             zone: (attr(node, "type") == Some("37")).then(zone::Zone::default),
             checkpoint,
@@ -835,13 +823,7 @@ impl RacePack {
             speed,
             report,
             items,
-            sampler,
             fleet,
-            max_distance: if matches!(kind, "Tracing" | "Escape") {
-                Some(num("distance")? as f64)
-            } else {
-                None
-            },
             track: track_asset(&track),
             laps: num("laps")?,
             kart: fixed("isFixedKart", "fixedKartId")?,
@@ -853,29 +835,14 @@ impl RacePack {
 
 // A recording advanced by two seconds reaches its finish two seconds earlier.
 fn opponent_deadline(duration: u32, offset: i32) -> Result<u32, String> {
-    u32::try_from(i64::from(duration) - i64::from(offset))
+    valid_deadline(i64::from(duration) - i64::from(offset))
+}
+
+fn valid_deadline(time: i64) -> Result<u32, String> {
+    u32::try_from(time)
         .ok()
         .filter(|t| *t > 0)
         .ok_or_else(|| "invalid opponent deadline".into())
-}
-
-fn pursuit(
-    was_behind: &mut bool,
-    escape: bool,
-    lead: f64,
-    distance: f64,
-    max: f64,
-) -> Option<(bool, &'static str)> {
-    *was_behind |= lead < 0.;
-    if escape && lead < 0. {
-        Some((false, "caught"))
-    } else if distance > max {
-        Some((escape, if escape { "escaped" } else { "lostContact" }))
-    } else if !escape && *was_behind && lead > 0. {
-        Some((true, "overtook"))
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -887,33 +854,6 @@ mod tests {
         assert!(opponent_deadline(1000, 1000).is_err());
     }
 
-    #[test]
-    fn tracing_requires_a_pass_and_contact() {
-        let mut behind = false;
-        assert_eq!(super::pursuit(&mut behind, false, 0.002, 0.1, 10.), None);
-        assert_eq!(super::pursuit(&mut behind, false, -1., 10., 10.), None);
-        assert_eq!(
-            super::pursuit(&mut behind, false, 1., 1., 10.),
-            Some((true, "overtook"))
-        );
-        assert_eq!(
-            super::pursuit(&mut behind, false, 1., 11., 10.),
-            Some((false, "lostContact"))
-        );
-    }
-    #[test]
-    fn escape_requires_lead_and_distance() {
-        let mut behind = false;
-        assert_eq!(
-            super::pursuit(&mut behind, true, -1., 11., 10.),
-            Some((false, "caught"))
-        );
-        assert_eq!(super::pursuit(&mut behind, true, 1., 10., 10.), None);
-        assert_eq!(
-            super::pursuit(&mut behind, true, 1., 11., 10.),
-            Some((true, "escaped"))
-        );
-    }
     use super::*;
     #[test]
     fn scenario_paths_reject_traversal() {

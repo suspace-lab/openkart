@@ -57,6 +57,8 @@ pub struct FrameObservation {
     pub results: Option<openkart_race_hud::orchestrator::RaceResults>,
     pub results_complete: bool,
     pub section: u32,
+    /// Route counter before the display clamps the grid to lap one.
+    pub route_lap: i32,
     pub lap: u32,
     pub local_distance: f64,
     pub completed_distance: f64,
@@ -149,6 +151,7 @@ impl Default for FrameObservation {
             results: None,
             results_complete: false,
             section: 0,
+            route_lap: 0,
             lap: 1,
             local_distance: 0.0,
             completed_distance: 0.0,
@@ -1115,7 +1118,7 @@ fn decode_race_reply_with_feedback(
         None
     };
     let finished = phase == 3 || phase == 4 || life[3] > 0.0;
-    let route_lap = (p[9] as u32).max(1);
+    let route_lap = p[9] as i32;
     let life_lap = life[6] as u32;
     Ok(FrameObservation {
         time_ms: p[5],
@@ -1132,7 +1135,8 @@ fn decode_race_reply_with_feedback(
         results: results_from_actions(&reply[46..base]),
         results_complete: life[11] != 0.,
         section: p[8] as u32,
-        lap: life_lap.max(route_lap),
+        route_lap,
+        lap: life_lap.max(route_lap.max(1) as u32),
         local_distance: p[10],
         completed_distance: p[11],
         continuous_distance: p[12],

@@ -435,12 +435,20 @@ fn story_p3563_pack() -> Result<(), String> {
     assert!(story.game.cars[0].slot.is_none());
     assert_eq!(pack.story_mission("chapter_olympos:5")?.report.opponents, 5);
     assert_eq!(
-        pack.story_mission("chapter_northeu:1")?.opponent_delay_ms,
-        1500
+        pack.story_mission("chapter_northeu:1")?
+            .pursuit
+            .unwrap()
+            .rules
+            .start_offset_ms(),
+        -1500
     );
-    assert_eq!(
-        pack.story_mission("Castle_Episode1:1")?.opponent_delay_ms,
-        0
+    assert!(
+        pack.story_mission("Castle_Episode1:1")?
+            .pursuit
+            .unwrap()
+            .rules
+            .start_offset_ms()
+            > 0
     );
     assert_eq!(
         pack.story_mission("Castle_Episode1:2")?.report.limit_ms,

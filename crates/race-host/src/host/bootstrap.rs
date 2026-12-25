@@ -3638,6 +3638,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         scenario_config: if story_track.is_some() {
             json!({
                 "sections": story_sections,
+                "sectionSequences": sections_json.iter().map(|s| &s["sequenceIndex"]).collect::<Vec<_>>(),
                 "surfaces": surfaces,
                 "roadSurfaces": road_keys.iter().map(|key| key.surface).collect::<Vec<_>>(),
                 "movingRoads": moving_road_id.into_iter().collect::<Vec<_>>(),
