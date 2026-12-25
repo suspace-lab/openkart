@@ -22,8 +22,8 @@ mod zone;
 pub(crate) const CHECKPOINT_CUE: (u32, u32) = (u32::MAX, u32::MAX);
 
 use openkart_rules::lifecycle_rules::{
-    checkpoint::{Checkpoint, CheckpointConfig, CheckpointRequest, CheckpointSurface},
-    knockout::{Knockout, KnockoutConfig},
+    checkpoint::{Checkpoint, CheckpointKind, CheckpointSurface},
+    knockout::{Knockout, KnockoutMode},
 };
 use openkart_rules::scenario_ai::{ScenarioObservation, ScenarioRequest};
 use serde::Serialize;
@@ -125,7 +125,6 @@ pub struct Mission {
     #[cfg(feature = "desktop")]
     pub(crate) screen_image: bool,
     check_wrong_way: bool,
-    bound: bool,
     devil: Option<(u32, u32)>,
     zone: Option<zone::Zone>,
     pub(crate) checkpoint: Option<Checkpoint>,
@@ -187,7 +186,6 @@ impl Mission {
         self.last_tick = None;
         self.distances.fill(0.);
         self.rider_results.clear();
-        self.bound = false;
         if let Some(z) = &mut self.zone {
             z.reset();
             self.report.zone = None;
@@ -200,7 +198,7 @@ impl Mission {
             k.reset();
         }
         if let Some(cp) = &mut self.checkpoint {
-            cp.apply(CheckpointRequest::from_wire(&json!({"op":"reset"})))?;
+            cp.reset();
         }
         self.report.collisions = 0;
         if let Some(items) = &mut self.items {
@@ -360,11 +358,9 @@ impl Mission {
         }
         if let Some(cp) = &mut self.checkpoint {
             let sections = &session.scenario_config["sections"];
-            if !self.bound {
-                cp.apply(CheckpointRequest::from_wire(
-                    &json!({"op":"bind","surfaces":sections}),
-                ))?;
-                self.bound = true;
+            if !cp.is_bound() {
+                let tags = sections.as_array().ok_or("Missing checkpoint surfaces")?;
+                cp.bind(tags.iter().filter_map(Value::as_str))?;
             }
             let tag = sections[obs.section as usize].as_str().unwrap_or("");
             if tag.starts_with("checkPoint") {
@@ -375,22 +371,19 @@ impl Mission {
                     speed: Some(obs.speed_kmh),
                     elapsed: Some(time.trunc()),
                 })?;
-                let state = cp.diagnostics();
-                if state.passed as u32 > self.report.checkpoints {
+                if cp.passed() > self.report.checkpoints {
                     // The success sound belongs to the gate crossing, never the timer.
                     #[cfg(feature = "desktop")]
-                    if !state.failed {
+                    if !cp.failed() {
                         session.last.map_audio_cues.push(CHECKPOINT_CUE);
                     }
                     self.report.checkpoint_speed = target.map(|t| [obs.speed_kmh.trunc(), t]);
                 }
-                self.report.checkpoints = state.passed as u32;
-                self.report.limit_ms = self
-                    .initial_limit
-                    .map(|n| n.saturating_add(state.bonus as u32));
-                if state.failed {
+                self.report.checkpoints = cp.passed();
+                self.report.limit_ms = self.initial_limit.map(|n| n.saturating_add(cp.bonus_ms()));
+                if cp.failed() {
                     end = Some((false, "speedBelowTarget"))
-                } else if state.complete {
+                } else if cp.complete() {
                     end = Some((true, "allSpeedGates"))
                 }
             }
@@ -403,11 +396,11 @@ impl Mission {
                 progress.push((route[1], route[4]));
             }
             ko.update_from_progress(&progress)?;
-            let state = ko.diagnostics();
-            self.report.retired = state.retired;
-            if state.failed {
+            self.report.retired.clear();
+            self.report.retired.extend_from_slice(ko.retired());
+            if ko.failed() {
                 end = Some((false, "eliminated"))
-            } else if state.complete {
+            } else if ko.complete() {
                 end = Some((true, "survived"))
             }
         }
@@ -581,6 +574,7 @@ impl RacePack {
             }
         };
         let track = token(get("track").ok_or("missing story track")?)?.to_owned();
+        let laps = num("laps")?;
         let mut opponent = None;
         let mut pursuit = None;
         let limit_ms = match kind {
@@ -663,7 +657,7 @@ impl RacePack {
                 return Err("invalid story fleet size".into());
             }
             let paths = if ex { ai_paths(c, &track)? } else { vec![] };
-            Some(json!({"drivers":drivers,"totalLaps":num("laps")?,"paths":paths}))
+            Some(json!({"drivers":drivers,"totalLaps":laps,"paths":paths}))
         } else {
             None
         };
@@ -673,9 +667,12 @@ impl RacePack {
             for (words, _) in g.drivers() {
                 rivals.push(GhostSampler::new(words, g.time_offset_ms())?)
             }
-            Some(Knockout::new(KnockoutConfig::from_wire(
-                &json!({"kind":get("type").unwrap_or("lap"),"count":rivals.len()+1,"laps":num("laps")?}),
-            )?))
+            let mode = match get("type").unwrap_or("lap") {
+                "lap" => KnockoutMode::Lap,
+                "rank" => KnockoutMode::Rank,
+                _ => return Err("Invalid knockout configuration".into()),
+            };
+            Some(Knockout::new(mode, rivals.len() + 1, laps)?)
         } else {
             None
         };
@@ -683,24 +680,23 @@ impl RacePack {
         let checkpoint = if path == "checkPoint"
             || kind == "ItemAttackCheckPoint" && get("timeValue").is_some()
         {
-            let values = get(if kind == "MaxSpeed" {
-                "speedValue"
-            } else {
-                "timeValue"
-            })
-            .ok_or("checkpoint values missing")?
-            .split(';')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.parse::<u32>().map_err(|_| "invalid checkpoint target"))
-            .collect::<Result<Vec<_>, _>>()?;
-            if kind == "MaxSpeed" {
+            let (mode, key) = match kind {
+                "MaxSpeed" => (CheckpointKind::MaxSpeed, "speedValue"),
+                "TimeAttack" | "ItemAttackCheckPoint" => (CheckpointKind::TimeAttack, "timeValue"),
+                _ => return Err("Invalid checkpoint configuration".into()),
+            };
+            let values = get(key)
+                .ok_or("checkpoint values missing")?
+                .split(';')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.parse::<u32>().map_err(|_| "invalid checkpoint target"))
+                .collect::<Result<Vec<_>, _>>()?;
+            if mode == CheckpointKind::MaxSpeed {
                 pilot_cap =
                     pilot_cap.max(f64::from(*values.iter().max().ok_or("no speed targets")?) + 5.);
             }
-            Some(Checkpoint::new(CheckpointConfig::from_story(
-                &json!({"kind":if kind=="ItemAttackCheckPoint"{"TimeAttack"}else{kind},"laps":num("laps")?,"values":values}),
-            )?))
+            Some(Checkpoint::new(mode, laps, values)?)
         } else {
             None
         };
@@ -806,7 +802,6 @@ impl RacePack {
             test_idle: false,
             pilot_cap,
             pursuit,
-            bound: false,
             zone: (attr(node, "type") == Some("37")).then(zone::Zone::default),
             checkpoint,
             initial_limit: limit_ms,
@@ -821,7 +816,7 @@ impl RacePack {
             items,
             fleet,
             track: track_asset(&track),
-            laps: num("laps")?,
+            laps,
             kart: fixed("isFixedKart", "fixedKartId")?,
             character: fixed("isFixedChar", "fixedCharId")?,
             opponent,

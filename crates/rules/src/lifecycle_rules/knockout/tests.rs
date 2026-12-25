@@ -1,11 +1,23 @@
-use super::{Knockout, KnockoutConfig, KnockoutMode};
+use super::{Knockout, KnockoutMode};
 
 fn race(mode: KnockoutMode, count: usize) -> Knockout {
-    Knockout::new(KnockoutConfig {
-        count,
-        laps: 3.,
-        mode,
-    })
+    Knockout::new(mode, count, 3).unwrap()
+}
+
+#[test]
+fn roster_bounds_and_lap_count_are_validated_at_creation() {
+    for count in [1, 9] {
+        assert!(Knockout::new(KnockoutMode::Lap, count, 1).is_err());
+    }
+    assert!(Knockout::new(KnockoutMode::Rank, 2, 0).is_err());
+    let mut ko = race(KnockoutMode::Rank, 8);
+    ko.update_from_progress(&[(1., 10.); 8]).unwrap();
+    assert!(!ko.complete() && !ko.failed() && ko.retired().is_empty());
+    let mut progress = [(1., 10.); 8];
+    progress[0].1 = 11.;
+    ko.update_from_progress(&progress).unwrap();
+    assert_eq!(ko.retired(), [7, 6, 5, 4, 3, 2, 1]);
+    assert!(ko.complete());
 }
 
 #[test]
@@ -18,7 +30,7 @@ fn rank_ties_favor_recordings_then_the_higher_slot() {
     ko.update_from_progress(&[(1., 101.), (1., 100.), (1., 100.)])
         .unwrap();
     assert!(ko.complete && !ko.failed);
-    assert_eq!(ko.diagnostics().retired, [2, 1]);
+    assert_eq!(ko.retired(), [2, 1]);
 }
 
 #[test]
@@ -26,14 +38,14 @@ fn rank_compacts_active_places_and_ignores_retired_finishers() {
     let mut ko = race(KnockoutMode::Rank, 4);
     ko.update_from_progress(&[(1., 30.), (1., 10.), (1., 40.), (1., 20.)])
         .unwrap();
-    assert_eq!(ko.diagnostics().retired, [3, 1]);
+    assert_eq!(ko.retired(), [3, 1]);
     assert!(!ko.complete && !ko.failed);
 
     // Slot 1 crossed the line and slot 3 is ahead of the remaining opponent.
     // Neither takes a place or triggers the opponent-finished failure.
     ko.update_from_progress(&[(2., 60.), (4., 200.), (2., 40.), (2., 50.)])
         .unwrap();
-    assert_eq!(ko.diagnostics().retired, [3, 1, 2]);
+    assert_eq!(ko.retired(), [3, 1, 2]);
     assert!(ko.complete && !ko.failed);
 }
 

@@ -5,7 +5,7 @@ use super::{
     *,
 };
 use openkart_simulation::race_driver::DriverKernel;
-/// Disjoint references to the resident session fields used by rule phases.
+/// Disjoint references to the resident session fields used by the driver step.
 /// The Driver reference is returned separately, so numerical work never removes
 /// either the lifecycle component or its Driver to satisfy a World borrow.
 pub(super) struct State<'a> {
@@ -76,7 +76,7 @@ pub(super) fn reset<K: core::Kernel>(
     }
     Ok(())
 }
-pub(super) fn view<K: core::Kernel>(
+fn view<K: core::Kernel>(
     life: &mut Clock,
     driver: &mut DriverKernel<'_, K>,
     time: f64,
@@ -130,214 +130,84 @@ impl WorldStep {
     }
 }
 
-/// The race controls the order of the frame. A rule supplies its own clock
-/// projection, judgement, surface listeners and presentation result.
-pub(super) trait RaceRules<K: core::Kernel> {
-    type Error: From<&'static str>;
-    type Events: Default;
-    fn sample(
-        &mut self,
-        life: &mut Lifecycle,
-        kernel: &mut K,
-        input: &InputFrame,
-    ) -> Result<WorldStep, Self::Error>;
-    fn prepare(
-        &mut self,
-        life: &mut State<'_>,
-        driver: &mut DriverKernel<'_, K>,
-        input: &InputFrame,
-        step: &WorldStep,
-        actions: &mut Vec<[f64; 5]>,
-    ) -> Result<PreparedFrame, Self::Error>;
-    fn booster_window(
-        &mut self,
-        life: &mut State<'_>,
-        driver: &mut DriverKernel<'_, K>,
-        time: f64,
-    ) -> Result<bool, Self::Error>;
-    fn segment(
-        &mut self,
-        life: &mut State<'_>,
-        driver: &mut DriverKernel<'_, K>,
-        time: f64,
-        input: &[f64],
-        events: &mut Self::Events,
-    ) -> core::Result<()>;
-    fn judge(
-        &mut self,
-        life: &mut State<'_>,
-        driver: &mut DriverKernel<'_, K>,
-        frame: &PreparedFrame,
-        input: &[f64],
-        events: Self::Events,
-        actions: &mut Vec<[f64; 5]>,
-    ) -> Result<(), Self::Error>;
-    fn result(
-        &mut self,
-        life: &mut State<'_>,
-        driver: &mut DriverKernel<'_, K>,
-        time: f64,
-        actions: &[[f64; 5]],
-    ) -> Result<FrameResult, Self::Error>;
-}
-
-pub(super) struct PreparedFrame {
-    pub(super) raw: f64,
-    pub(super) time: f64,
-    pub(super) before_lap: f64,
-    pub(super) cancel: bool,
-    pub(super) timed: bool,
-}
-
-impl PreparedFrame {
-    pub(super) fn start<K: core::Kernel>(
-        driver: &mut DriverKernel<'_, K>,
-        input: &InputFrame,
-        time: f64,
-        timed: bool,
-    ) -> core::Result<()> {
-        driver.events.clear();
-        driver.gauge_full = false;
-        driver.acknowledge(input.acknowledged)?;
-        if !timed {
-            driver.update_moving_roads(time)?;
-        }
-        Ok(())
+/// Apply the grid's single clock sample before processing this driver's edges.
+/// Return the lap observed before movement so a crossing can be judged immediately.
+fn prepare<K: core::Kernel>(
+    clock: &mut Clock,
+    driver: &mut DriverKernel<'_, K>,
+    input: &InputFrame,
+    shared: &WorldStep,
+    timed: bool,
+    actions: &mut Vec<[f64; 5]>,
+) -> core::Result<f64> {
+    clock.origin = shared.origin;
+    let time = shared.effective;
+    driver.events.clear();
+    driver.gauge_full = false;
+    driver.acknowledge(input.acknowledged)?;
+    if !timed {
+        driver.update_moving_roads(time)?;
     }
-    pub(super) fn ready<K: core::Kernel>(
-        &self,
-        clock: &mut Clock,
-        driver: &mut DriverKernel<'_, K>,
-        previous: u32,
-    ) -> core::Result<()> {
-        if self.cancel {
-            cancel(clock, driver, clock.word(0) == 5)?;
+    let (lap, total) = driver.lap_progress()?;
+    let previous_phase;
+    if let Some((prior, state, frame)) = shared.countdown.as_ref() {
+        previous_phase = *prior;
+        clock.state[..3].copy_from_slice(state);
+        emit_actions(clock, driver, frame, actions)?;
+    } else {
+        previous_phase = clock.word(0);
+        let (_, frame) = clock.execute(2, &[shared.raw, lap, lap, total, total])?;
+        emit_actions(clock, driver, &frame, actions)?;
+    }
+    if input.cancel {
+        cancel(clock, driver, clock.word(0) == 5)?;
+    }
+    if timed && previous_phase == 1 && clock.word(0) == 2 {
+        let start = clock.word(2).min(time as u32);
+        if driver.input_interval_start(time as u32)? < start {
+            driver.synchronize_clock(start as f64, true)?;
         }
-        if self.timed && previous == 1 && clock.word(0) == 2 {
-            let start = clock.word(2).min(self.time as u32);
-            if driver.input_interval_start(self.time as u32)? < start {
-                driver.synchronize_clock(start as f64, true)?;
+    }
+    if !timed && !matches!(clock.word(0), 4 | 5) {
+        driver.reset_tick(time)?;
+    }
+    Ok(lap)
+}
+
+fn segment<K: core::Kernel>(
+    life: &mut State<'_>,
+    driver: &mut DriverKernel<'_, K>,
+    time: f64,
+    timed: bool,
+) -> core::Result<()> {
+    if timed {
+        driver.update_moving_roads(time)?;
+        driver.reset_tick(time)?;
+    }
+    life.input.set_item_reversal(driver.item_reversal(time));
+    let controls = life.input.controls();
+    let finished = life.state[3] != 0.;
+    driver.coordinator_with_surfaces(
+        time,
+        &controls,
+        |_, _| Ok(()),
+        |event, driver| {
+            if let Some(warp) = life.warp.as_mut() {
+                warp.surface_native(event, driver, time, finished)?;
             }
-        }
-        if !self.timed && !matches!(clock.word(0), 4 | 5) {
-            driver.reset_tick(self.time)?;
-        }
-        Ok(())
-    }
-}
-
-pub(super) struct TimeTrial;
-impl<K: core::Kernel> RaceRules<K> for TimeTrial {
-    type Error = &'static str;
-    type Events = ();
-    fn sample(
-        &mut self,
-        life: &mut Lifecycle,
-        _: &mut K,
-        input: &InputFrame,
-    ) -> core::Result<WorldStep> {
-        WorldStep::sample(&mut life.clock, input.now)
-    }
-    fn prepare(
-        &mut self,
-        life: &mut State<'_>,
-        driver: &mut DriverKernel<'_, K>,
-        input: &InputFrame,
-        shared: &WorldStep,
-        actions: &mut Vec<[f64; 5]>,
-    ) -> core::Result<PreparedFrame> {
-        let clock = &mut life.clock;
-        clock.origin = shared.origin;
-        let time = shared.effective;
-        let timed = input.has_timed_edges();
-        PreparedFrame::start(driver, input, time, timed)?;
-        let (lap, total) = driver.lap_progress()?;
-        let previous_phase;
-        if let Some((prior, state, frame)) = shared.countdown.as_ref() {
-            previous_phase = *prior;
-            clock.state[..3].copy_from_slice(state);
-            emit_actions(clock, driver, frame, actions)?;
-        } else {
-            previous_phase = clock.word(0);
-            let (_, frame) = clock.execute(2, &[shared.raw, lap, lap, total, total])?;
-            emit_actions(clock, driver, &frame, actions)?;
-        }
-        let frame = PreparedFrame {
-            raw: shared.raw,
-            time,
-            before_lap: lap,
-            cancel: input.cancel,
-            timed,
-        };
-        frame.ready(clock, driver, previous_phase)?;
-        Ok(frame)
-    }
-    fn booster_window(
-        &mut self,
-        life: &mut State<'_>,
-        _: &mut DriverKernel<'_, K>,
-        time: f64,
-    ) -> core::Result<bool> {
-        Ok(life.execute(6, &[time])?.0 != 0.)
-    }
-    fn segment(
-        &mut self,
-        life: &mut State<'_>,
-        driver: &mut DriverKernel<'_, K>,
-        time: f64,
-        input: &[f64],
-        _: &mut (),
-    ) -> core::Result<()> {
-        let finished = life.state[3] != 0.;
-        let warp = &mut life.warp;
-        driver.coordinator_with_surfaces(
-            time,
-            input,
-            |_, _| Ok(()),
-            |event, driver| {
-                if let Some(warp) = warp.as_mut() {
-                    warp.surface_native(event, driver, time, finished)?;
-                }
-                Ok(())
-            },
-        )
-    }
-    fn judge(
-        &mut self,
-        life: &mut State<'_>,
-        driver: &mut DriverKernel<'_, K>,
-        prepared: &PreparedFrame,
-        _: &[f64],
-        _: (),
-        actions: &mut Vec<[f64; 5]>,
-    ) -> core::Result<()> {
-        let (after, total) = driver.lap_progress()?;
-        if after != prepared.before_lap {
-            let (_, frame) = life.execute(2, &[prepared.raw, after, after, total, total])?;
-            emit_actions(life.clock, driver, &frame, actions)?;
-        }
-        Ok(())
-    }
-    fn result(
-        &mut self,
-        life: &mut State<'_>,
-        driver: &mut DriverKernel<'_, K>,
-        time: f64,
-        actions: &[[f64; 5]],
-    ) -> core::Result<FrameResult> {
-        view(life.clock, driver, time, actions)
-    }
+            Ok(())
+        },
+    )
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
-pub(super) fn solo<K: core::Kernel, R: RaceRules<K>>(
+pub(super) fn solo<K: core::Kernel>(
     life: &mut Lifecycle,
     kernel: &mut K,
     input: &InputFrame,
-    mut rules: R,
-) -> Result<FrameResult, R::Error> {
-    let step = rules.sample(life, kernel, input)?;
-    advance(life, kernel, input, &step, &mut rules)
+) -> core::Result<FrameResult> {
+    let step = WorldStep::sample(&mut life.clock, input.now)?;
+    advance(life, kernel, input, &step)
 }
 
 pub(super) fn cancel<K: core::Kernel>(
@@ -349,46 +219,32 @@ pub(super) fn cancel<K: core::Kernel>(
     driver.cancel(flag)
 }
 
-pub(super) fn advance<K: core::Kernel, R: RaceRules<K>>(
+pub(super) fn advance<K: core::Kernel>(
     life: &mut Lifecycle,
     kernel: &mut K,
     input: &InputFrame,
     shared: &WorldStep,
-    rules: &mut R,
-) -> Result<FrameResult, R::Error> {
+) -> core::Result<FrameResult> {
     let (mut life, driver) = split(life)?;
     driver.begin_gate_step();
     let mut driver = driver.with_kernel(kernel);
     let mut actions = Vec::new();
-    let frame = rules.prepare(&mut life, &mut driver, input, shared, &mut actions)?;
-    let time = frame.time;
+    let time = shared.effective;
+    let timed = input.has_timed_edges();
+    let before_lap = prepare(life.clock, &mut driver, input, shared, timed, &mut actions)?;
     if matches!(life.word(0), 4 | 5) {
-        if frame.timed {
+        if timed {
             driver.update_moving_roads(time)?;
         }
         driver.synchronize_clock(time, driver.check_framerate)?;
     } else {
-        let mut timeline = InputTimeline::new(input, &mut driver, time as u32, frame.timed)?;
-        let mut events = R::Events::default();
-        let segment = |rules: &mut R,
-                       life: &mut State<'_>,
-                       driver: &mut DriverKernel<'_, K>,
-                       at: f64,
-                       events: &mut R::Events| {
-            if frame.timed {
-                driver.update_moving_roads(at)?;
-                driver.reset_tick(at)?;
-            }
-            life.input.set_item_reversal(driver.item_reversal(at));
-            let controls = life.input.controls();
-            rules.segment(life, driver, at, &controls, events)
-        };
+        let mut timeline = InputTimeline::new(input, &mut driver, time as u32, timed)?;
         while let Some(scheduled) =
             timeline.next(false, |now| life.edge_time(now, input.now, time as u32))
         {
             let at = scheduled.at;
             if scheduled.advance {
-                segment(rules, &mut life, &mut driver, at as f64, &mut events)?;
+                segment(&mut life, &mut driver, at as f64, timed)?;
                 timeline.record(&driver);
             }
             life.input
@@ -400,7 +256,7 @@ pub(super) fn advance<K: core::Kernel, R: RaceRules<K>>(
                 driver.map_press((scheduled.edge.action as u32).min(2), at as f64);
             }
             for (code, direction, buttons) in applied.commands() {
-                let window = rules.booster_window(&mut life, &mut driver, at as f64)?;
+                let window = life.execute(6, &[at as f64])?.0 != 0.;
                 if driver.driving_command(
                     code,
                     direction,
@@ -413,24 +269,21 @@ pub(super) fn advance<K: core::Kernel, R: RaceRules<K>>(
             }
         }
         life.input.set_item_reversal(driver.item_reversal(time));
-        let racing = life.word(0) == 2 && !frame.cancel;
+        let racing = life.word(0) == 2 && !input.cancel;
         life.input.auto_boost(&mut driver, racing)?;
         let controls = life.input.controls();
         if timeline.needs_tail() {
-            segment(rules, &mut life, &mut driver, time, &mut events)?;
+            segment(&mut life, &mut driver, time, timed)?;
             timeline.record(&driver);
         } else {
             driver.input(&controls)?;
         }
         timeline.publish(&mut driver);
-        rules.judge(
-            &mut life,
-            &mut driver,
-            &frame,
-            &controls,
-            events,
-            &mut actions,
-        )?;
+        let (after, total) = driver.lap_progress()?;
+        if after != before_lap {
+            let (_, frame) = life.execute(2, &[shared.raw, after, after, total, total])?;
+            emit_actions(life.clock, &mut driver, &frame, &mut actions)?;
+        }
         driver.mode_inventory()?;
         if life.word(0) == 2 {
             if driver.automatic_reset()? {
@@ -445,7 +298,7 @@ pub(super) fn advance<K: core::Kernel, R: RaceRules<K>>(
     let finished = life.state[3] != 0.;
     // Time trial feedback consumes the driver's one-shot effects before the
     // recorder and warp tick. A warp can change the final observation.
-    let snapshot = rules.result(&mut life, &mut driver, time, &actions)?;
+    let snapshot = view(life.clock, &mut driver, time, &actions)?;
     if (2..=3).contains(&life.word(0)) {
         if let Some(recorder) = life.recording.as_ref() {
             if finished {
@@ -469,7 +322,7 @@ pub(super) fn advance<K: core::Kernel, R: RaceRules<K>>(
     }
     if let Some(warp) = life.warp.as_mut() {
         warp.tick_native(&mut driver, time, finished)?;
-        return rules.result(&mut life, &mut driver, time, &actions);
+        return view(life.clock, &mut driver, time, &actions);
     }
     Ok(snapshot)
 }
@@ -601,15 +454,7 @@ mod timed_input_tests {
             let mut last = None;
             for words in frames {
                 let frame = InputFrame::decode(words, false).unwrap();
-                last = Some(
-                    solo(
-                        &mut life,
-                        kernel,
-                        &frame,
-                        TimeTrial,
-                    )
-                    .unwrap(),
-                );
+                last = Some(solo(&mut life, kernel, &frame).unwrap());
             }
             Ok(last.unwrap())
         }).unwrap();

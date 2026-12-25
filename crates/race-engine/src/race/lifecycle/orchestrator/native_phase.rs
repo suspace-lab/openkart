@@ -41,11 +41,10 @@ impl SimulationParams<'_, '_> {
             .fields
             .get_mut(entity)
             .map_err(|_| error("Missing race field"))?;
-        let rules = resident::TimeTrial;
         #[cfg(not(target_arch = "wasm32"))]
-        let result = field.drive(&mut life, &mut self.kernel, input, rules);
+        let result = field.drive(&mut life, &mut self.kernel, input);
         #[cfg(target_arch = "wasm32")]
-        let result = resident::solo(&mut life, &mut self.kernel, input, rules);
+        let result = resident::solo(&mut life, &mut self.kernel, input);
         result.map_err(error)
     }
     pub(crate) fn control(
@@ -958,9 +957,7 @@ impl SoloAccess {
             .get_mut(entity)
             .map_err(|_| error("Missing race field"))?;
         field.primary_frame().wrong_way = wrong_way;
-        field
-            .drive(&mut life, &mut kernel, input, resident::TimeTrial)
-            .map_err(error)?;
+        field.drive(&mut life, &mut kernel, input).map_err(error)?;
         Ok(*field.primary_frame())
     }
 }

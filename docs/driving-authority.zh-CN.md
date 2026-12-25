@@ -6,7 +6,7 @@
 
 | 路径 | 入口和状态归属 | 复用边界 |
 | --- | --- | --- |
-| 单人计时和正式剧情 | [SimulationParams::advance](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs) 使用 `TimeTrial`。原生客户端经 [RaceField::drive](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs) 进入 [resident::advance](../crates/race-engine/src/race/lifecycle/orchestrator/resident.rs) | 正式剧情先推进玩家，再由 [Mission::update](../crates/race-host/src/story.rs) 驱动 NPC、处理道具和判胜 |
+| 单人计时和正式剧情 | [SimulationParams::advance](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs) 接收本帧输入。原生客户端经 [RaceField::drive](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs) 进入 [resident::advance](../crates/race-engine/src/race/lifecycle/orchestrator/resident.rs) | 正式剧情先推进玩家，再由 [Mission::update](../crates/race-host/src/story.rs) 驱动 NPC、处理道具和判胜 |
 | 同场多车与房间 | [grid](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs) 收齐同一时刻的车手输入，共享本步时间采样，逐车调用 resident::advance | 每辆车各自持有驾驶和物理状态。同场车辆的配对、道具互动和比赛结果另行处理 |
 | 多人生命周期 | [advance_multiplayer](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs) 经 dispatch_multiplayer_edge 和 [DrivingKernel](../crates/race-engine/src/race/multiplayer/mod.rs) 推进 | 保留排期、提前起跑、终点、特殊能力和同伴快照的处理顺序。与单人共用按键解码及车辆协调器 |
 | 独立数值模拟 | [SimSession::advance_frame](../crates/simulation/src/session.rs) 从 ControlInput 构造车辆输入，自己持有路线和碰撞环境 | 直接调用同一套 outer_frame::advance_in。这里不负责剧情判定或多人状态 |
@@ -133,7 +133,7 @@
 
 | 比赛路径 | 当前行为 |
 | --- | --- |
-| [计时与同场车手](../crates/race-engine/src/race/lifecycle/orchestrator/resident.rs) | `TimeTrial` 直接推进，保留倒计时、起跑解锁、传送与完赛逻辑。训练与检查点不再检查已删除的车队字段 |
+| [计时与同场车手](../crates/race-engine/src/race/lifecycle/orchestrator/resident.rs) | `resident::advance` 直接推进，保留倒计时、起跑解锁、传送与完赛逻辑。训练与检查点不再检查已删除的车队字段 |
 | [正式剧情](../crates/race-host/src/story.rs) | `Mission::update` 驱动车队。桌面表现用同一车队 ID 读取姿态和表现输入 |
 | [课程规则](../crates/rules/src/scenario_ai/course.rs) | 保留课程目标、停车条件和完赛登记。普通剧情按关卡目标独立判胜 |
 | [多人](../crates/race-engine/src/race/multiplayer/mod.rs) | 保留远端车辆配对、起跑前锁定时钟和[回放车队磁铁候选](../crates/race-engine/src/replay/fleet.rs)。多人快照移除原本为空的 `mode.ai`，[诊断](../crates/race-engine/src/session_api/diagnostics.rs)移除 `aiActors`，保留 `scenarioActors` |
@@ -406,5 +406,15 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 基线 `9419bc9`。桌面与无窗口剧情都先走普通车辆推进，再由 [Mission::update](../crates/race-host/src/story.rs)判胜。引擎已移除 `race_rule_configure`、`race_rule_command`、五个旧规则模式、独立课程时钟及其逐帧复制、专用回放查询、旧观察缓存和动作发布。单人比赛不再生成课程附加数据。多人结果、帧确认与重开仍由[正式帧发布](../crates/race-engine/src/race/frame/mod.rs)处理。
 
 - [普通驾驶](../crates/race-engine/src/race/lifecycle/orchestrator/resident.rs)保持原有推进顺序。车辆反馈在录像采样前读取，启用传送时继续在传送更新后读取最终观测。普通比赛完赛需要过线记录。单人内嵌传送和多人传送各自保留。
-- [正式剧情](../crates/race-host/src/story.rs)直接持有检查点和淘汰赛对象。仍通过 `CheckpointRequest` 绑定和重置检查点，用 `KnockoutConfig` 读取配置。引擎中删除的是旧模式封装。
+- [正式剧情](../crates/race-host/src/story.rs)直接持有检查点和淘汰赛对象。B6.4 删除引擎旧模式封装，B6.5 移除两种目标的 JSON 命令和状态补丁。
 - [课程保留清单](course-rules.zh-CN.md)记录未接入正式比赛的驾照目标、教学、金币、靶标和引导规则，以及相关测试的去向。独立课程规则不会写入正式比赛时钟。
+
+## B6.5　车辆推进和剧情目标直接调用
+
+- **车辆推进**　[原生比赛和同场车队](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs)以本车输入时间调用一次 `WorldStep::sample`，同一步所有车辆共享时钟和倒计时动作。[单车入口](../crates/race-engine/src/race/lifecycle/orchestrator/resident.rs)也用同一采样函数。两条路径直接调用 `resident::advance`，不再传入只有一个实现的 `RaceRules`。
+- **帧内顺序**　先读取推进前的圈数，应用倒计时和发车解锁，再按时间处理输入、移动路面、复位和传送。圈数改变后立即检查过线，再更新库存和自动复位。录像采样和传送更新仍按 B6.4 的顺序执行。
+- **关卡装载**　[RacePack::story_mission](../crates/race-host/src/story.rs)解析一次圈数。计时门和道具攻击计时门使用 `CheckpointKind::TimeAttack`，测速门用 `MaxSpeed`。淘汰模式缺省为 `KnockoutMode::Lap`。关卡原始数据、车队配置和比赛报告仍按各自格式读写。
+- **检查点**　[Checkpoint](../crates/rules/src/lifecycle_rules/checkpoint.rs)持有每圈门数，首次判定从赛道标签绑定，重开清空进度和绑定。有效门编号从 1 连续排列，重复标签只计一次。只有最后一个计时门允许零奖励。累计奖励和时限相加均按毫秒饱和，提示、音效和漏门判定继续由实际过门进度触发。
+- **淘汰赛**　[Knockout](../crates/rules/src/lifecycle_rules/knockout.rs)只接收按车位排列的圈数和连续距离。排名模式按 B6.3.1 的规则为仍在比赛的车手排序，直接淘汰本车之后的车手。逐圈模式只检查剩余车手是否越过阈值。比赛报告直接读取淘汰名单。旧版外部名次输入、名次校验和状态快照已移除。
+
+[检查点测试](../crates/rules/src/lifecycle_rules/checkpoint.rs)覆盖未绑定、非法编号、重复标签、重开重绑、跨圈奖励和速度边界。[淘汰赛测试](../crates/rules/src/lifecycle_rules/knockout/tests.rs)覆盖 2 至 8 人的配置边界、满员同距、淘汰顺序和重开。[剧情实包测试](../crates/race-host/src/story/outcomes.rs)检查关卡装载、结果和重开。

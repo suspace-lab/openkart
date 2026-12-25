@@ -1,8 +1,5 @@
-use crate::wire::boolean_or_false;
-use crate::wire::{err, number_or_zero, text_or_empty};
-use serde_json::Value;
-#[derive(PartialEq, Eq)]
-enum CheckpointKind {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointKind {
     TimeAttack,
     MaxSpeed,
 }
@@ -16,15 +13,14 @@ pub enum CheckpointPopup {
 
 pub struct Checkpoint {
     kind: CheckpointKind,
-    values: Vec<f64>,
-    laps: f64,
+    values: Vec<u32>,
+    laps: u32,
     passed: usize,
     lap: f64,
-    next: f64,
+    next: usize,
     failed: bool,
     complete: bool,
-    pub bonus: f64,
-    cues: usize,
+    bonus_ms: u32,
     per_lap: Option<usize>,
     popup: Option<CheckpointPopup>,
 }
@@ -37,103 +33,11 @@ pub struct CheckpointSurface<'a> {
     pub elapsed: Option<f64>,
 }
 
-#[derive(Clone, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CheckpointSnapshot {
-    pub passed: usize,
-    lap: f64,
-    next: f64,
-    pub failed: bool,
-    pub complete: bool,
-    pub bonus: f64,
-    cues: usize,
-    per_lap: Option<usize>,
-    popup: Option<CheckpointPopup>,
-}
-
-pub struct CheckpointConfig {
-    kind: CheckpointKind,
-    values: Vec<f64>,
-    laps: f64,
-}
-
-#[derive(Default)]
-struct CheckpointPatch {
-    lap: Option<f64>,
-    next: Option<f64>,
-    bonus: Option<f64>,
-    passed: Option<usize>,
-    failed: Option<bool>,
-    complete: Option<bool>,
-    cues: Option<usize>,
-    per_lap: Option<Option<usize>>,
-}
-
-enum CheckpointCommand<'a> {
-    Reset,
-    Accepts(&'a str),
-    Bind(Result<usize, &'static str>),
-    Surface(CheckpointSurface<'a>),
-    TakeCues,
-    Target,
-    Unknown,
-}
-
-pub struct CheckpointRequest<'a> {
-    patch: CheckpointPatch,
-    command: CheckpointCommand<'a>,
-}
-
-impl<'a> CheckpointRequest<'a> {
-    pub fn from_wire(cmd: &'a Value) -> Self {
-        let patch = &cmd["patch"];
-        let number = |key| patch.get(key).map(|_| number_or_zero(&patch[key]));
-        let flag = |key| patch.get(key).map(|_| boolean_or_false(&patch[key]));
-        let patch = CheckpointPatch {
-            lap: number("lap"),
-            next: number("next"),
-            bonus: number("bonus"),
-            passed: number("passed").map(|value| value as usize),
-            failed: flag("failed"),
-            complete: flag("complete"),
-            cues: number("cues").map(|value| value as usize),
-            per_lap: patch
-                .get("perLap")
-                .map(|value| value.as_u64().map(|n| n as usize)),
-        };
-        let command = match text_or_empty(&cmd["op"]) {
-            "reset" => CheckpointCommand::Reset,
-            "accepts" => CheckpointCommand::Accepts(text_or_empty(&cmd["surface"])),
-            "bind" => CheckpointCommand::Bind(checkpoint_surface_count(&cmd["surfaces"])),
-            "surface" => CheckpointCommand::Surface(CheckpointSurface {
-                tag: text_or_empty(&cmd["tag"]),
-                lap: number_or_zero(&cmd["lap"]),
-                speed: cmd["speed"].as_f64(),
-                elapsed: cmd["elapsedMs"].as_f64(),
-            }),
-            "cues" => CheckpointCommand::TakeCues,
-            "target" => CheckpointCommand::Target,
-            _ => CheckpointCommand::Unknown,
-        };
-        Self { patch, command }
-    }
-}
-
-#[derive(serde::Serialize)]
-#[serde(untagged)]
-pub enum CheckpointReply {
-    Empty,
-    Accepted(bool),
-    Cues(usize),
-    Target(Option<f64>),
-}
-
-fn checkpoint_surface_count(wire: &Value) -> Result<usize, &'static str> {
-    let surfaces = wire
-        .as_array()
-        .ok_or("Missing checkpoint surfaces")?
-        .iter()
-        .filter_map(Value::as_str)
+fn checkpoint_surface_count<'a>(
+    tags: impl IntoIterator<Item = &'a str>,
+) -> Result<usize, &'static str> {
+    let surfaces = tags
+        .into_iter()
         .filter(|s| {
             s.strip_prefix("checkPoint").is_some_and(|suffix| {
                 !suffix.is_empty() && suffix.bytes().all(|c| c.is_ascii_digit())
@@ -161,51 +65,69 @@ fn checkpoint_index(surface: &str) -> Option<usize> {
     }
     suffix.parse().ok()
 }
-impl CheckpointConfig {
-    pub fn from_wire(v: &Value) -> Result<Self, String> {
-        Self::parse(v, false)
-    }
-    // Some CN routes award no extra time at the final gate.
-    pub fn from_story(v: &Value) -> Result<Self, String> {
-        Self::parse(v, true)
-    }
-    fn parse(v: &Value, story: bool) -> Result<Self, String> {
-        let values = v["values"]
-            .as_array()
-            .filter(|v| !v.is_empty() && v.len() <= 128)
-            .ok_or_else(|| err("Invalid checkpoint values"))?
-            .iter()
-            .enumerate()
-            .map(|(i, vv)| {
-                let final_gate = story
-                    && v["kind"] == "TimeAttack"
-                    && v["values"].as_array().is_some_and(|a| i + 1 == a.len());
-                vv.as_f64()
-                    .filter(|v| {
-                        v.is_finite()
-                            && (*v > 0. || final_gate && *v == 0.)
-                            && v.fract() == 0.
-                            && *v <= 9007199254740991.
-                    })
-                    .ok_or_else(|| err("Invalid checkpoint target"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let laps = number_or_zero(&v["laps"]);
-        let kind = match text_or_empty(&v["kind"]) {
-            "TimeAttack" => CheckpointKind::TimeAttack,
-            "MaxSpeed" => CheckpointKind::MaxSpeed,
-            _ => return Err(err("Invalid checkpoint configuration")),
-        };
-        if laps < 1. || laps.fract() != 0. || laps > 9007199254740991. {
-            return Err(err("Invalid checkpoint configuration"));
-        }
-        Ok(Self { kind, values, laps })
-    }
-}
-
 impl Checkpoint {
-    pub fn popup(&self) -> Option<CheckpointPopup> {
-        self.popup
+    pub fn new(kind: CheckpointKind, laps: u32, values: Vec<u32>) -> Result<Self, String> {
+        if values.is_empty() || values.len() > 128 {
+            return Err("Invalid checkpoint values".into());
+        }
+        // Some story routes award no extra time at the final gate.
+        if values.iter().enumerate().any(|(i, &value)| {
+            value == 0 && (kind != CheckpointKind::TimeAttack || i + 1 != values.len())
+        }) {
+            return Err("Invalid checkpoint target".into());
+        }
+        if laps == 0 {
+            return Err("Invalid checkpoint configuration".into());
+        }
+        Ok(Self {
+            kind,
+            values,
+            laps,
+            passed: 0,
+            lap: 1.,
+            next: 1,
+            failed: false,
+            complete: false,
+            bonus_ms: 0,
+            per_lap: None,
+            popup: None,
+        })
+    }
+
+    pub fn bind<'a>(&mut self, tags: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+        self.per_lap = Some(checkpoint_surface_count(tags)?);
+        Ok(())
+    }
+
+    pub fn is_bound(&self) -> bool {
+        self.per_lap.is_some()
+    }
+
+    pub fn reset(&mut self) {
+        self.passed = 0;
+        self.lap = 1.;
+        self.next = 1;
+        self.failed = false;
+        self.complete = false;
+        self.bonus_ms = 0;
+        self.popup = None;
+        self.per_lap = None;
+    }
+
+    pub fn passed(&self) -> u32 {
+        self.passed as u32
+    }
+
+    pub fn bonus_ms(&self) -> u32 {
+        self.bonus_ms
+    }
+
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    pub fn complete(&self) -> bool {
+        self.complete
     }
 
     pub fn visible_popup(&self, now: f64) -> Option<CheckpointPopup> {
@@ -217,7 +139,7 @@ impl Checkpoint {
 
     pub fn next_speed(&self) -> Option<f64> {
         if self.kind == CheckpointKind::MaxSpeed {
-            self.values.get(self.passed).copied()
+            self.values.get(self.passed).copied().map(f64::from)
         } else {
             None
         }
@@ -234,39 +156,6 @@ impl Checkpoint {
             _ => self.values.len(),
         };
         self.passed == required && !self.failed
-    }
-    pub fn new(config: CheckpointConfig) -> Self {
-        Self {
-            kind: config.kind,
-            values: config.values,
-            laps: config.laps,
-            passed: 0,
-            lap: 1.,
-            next: 1.,
-            failed: false,
-            complete: false,
-            bonus: 0.,
-            cues: 0,
-            per_lap: None,
-            popup: None,
-        }
-    }
-    pub fn diagnostics(&self) -> CheckpointSnapshot {
-        CheckpointSnapshot {
-            passed: self.passed,
-            lap: self.lap,
-            next: self.next,
-            failed: self.failed,
-            complete: self.complete,
-            bonus: self.bonus,
-            cues: self.cues,
-            per_lap: self.per_lap,
-            popup: self.popup,
-        }
-    }
-    fn accepts(&self, surface: &str) -> bool {
-        checkpoint_index(surface)
-            .is_some_and(|index| index >= 1 && index <= self.per_lap.unwrap_or(128))
     }
     pub fn surface(&mut self, input: CheckpointSurface<'_>) -> Result<bool, String> {
         let mut parts = input.tag.split(':');
@@ -288,49 +177,44 @@ impl Checkpoint {
             || self.complete
             || lap.fract() != 0.
             || lap < self.lap
-            || lap > self.laps
+            || lap > f64::from(self.laps)
             || lap > 9007199254740991.
         {
             return Ok(true);
         }
         if self.per_lap.is_none() {
-            return Err(err("Checkpoint course not bound"));
+            return Err("Checkpoint course not bound".into());
         }
         if lap == self.lap + 1. {
             self.lap = lap;
-            self.next = 1.;
+            self.next = 1;
         }
-        if lap != self.lap || index as f64 != self.next || self.passed >= self.values.len() {
+        if lap != self.lap || index != self.next || self.passed >= self.values.len() {
             return Ok(true);
         }
-        let speed = input
-            .speed
-            .ok_or_else(|| err("Checkpoint needs real speed"))?;
-        let elapsed = input
-            .elapsed
-            .ok_or_else(|| err("Checkpoint needs real time"))?;
+        let speed = input.speed.ok_or("Checkpoint needs real speed")?;
+        let elapsed = input.elapsed.ok_or("Checkpoint needs real time")?;
         if !speed.is_finite()
             || elapsed.fract() != 0.
             || elapsed < 0.
             || elapsed > 9007199254740991.
         {
-            return Err(err("Checkpoint needs real speed/time"));
+            return Err("Checkpoint needs real speed/time".into());
         }
         let value = self.values[self.passed];
         let measured = speed.trunc();
         self.passed += 1;
-        self.next += 1.;
-        if self.kind == CheckpointKind::MaxSpeed && measured < value {
+        self.next += 1;
+        if self.kind == CheckpointKind::MaxSpeed && measured < f64::from(value) {
             self.failed = true;
             self.popup = None;
             return Ok(true);
         }
-        self.cues += 1;
         self.popup = Some(match self.kind {
             CheckpointKind::TimeAttack => {
-                self.bonus += value;
+                self.bonus_ms = self.bonus_ms.saturating_add(value);
                 CheckpointPopup::Time {
-                    value: (value / 1000.).floor(),
+                    value: f64::from(value / 1000),
                     at: elapsed,
                 }
             }
@@ -347,74 +231,61 @@ impl Checkpoint {
         });
         Ok(true)
     }
-    pub fn apply(&mut self, request: CheckpointRequest<'_>) -> Result<CheckpointReply, String> {
-        let CheckpointRequest { patch, command } = request;
-        self.lap = patch.lap.unwrap_or(self.lap);
-        self.next = patch.next.unwrap_or(self.next);
-        self.bonus = patch.bonus.unwrap_or(self.bonus);
-        self.passed = patch.passed.unwrap_or(self.passed);
-        self.failed = patch.failed.unwrap_or(self.failed);
-        self.complete = patch.complete.unwrap_or(self.complete);
-        self.cues = patch.cues.unwrap_or(self.cues);
-        self.per_lap = patch.per_lap.unwrap_or(self.per_lap);
-
-        match command {
-            CheckpointCommand::Reset => {
-                self.passed = 0;
-                self.lap = 1.;
-                self.next = 1.;
-                self.failed = false;
-                self.complete = false;
-                self.bonus = 0.;
-                self.popup = None;
-                self.cues = 0;
-                Ok(CheckpointReply::Empty)
-            }
-            CheckpointCommand::Accepts(surface) => {
-                Ok(CheckpointReply::Accepted(self.accepts(surface)))
-            }
-            CheckpointCommand::Bind(count) => {
-                self.per_lap = Some(count.map_err(err)?);
-                Ok(CheckpointReply::Empty)
-            }
-            CheckpointCommand::Surface(surface) => {
-                self.surface(surface).map(CheckpointReply::Accepted)
-            }
-            CheckpointCommand::TakeCues => {
-                Ok(CheckpointReply::Cues(std::mem::take(&mut self.cues)))
-            }
-            CheckpointCommand::Target => Ok(CheckpointReply::Target(
-                self.values
-                    .get(self.passed.min(self.values.len() - 1))
-                    .copied(),
-            )),
-            CheckpointCommand::Unknown => Err(err("Unknown checkpoint operation")),
-        }
-    }
 }
 
 #[test]
 fn zero_bonus_allowed_only_on_final_story_time_gate() {
-    let mut v = serde_json::json!({"kind":"TimeAttack","laps":1,"values":[20,0]});
-    assert!(CheckpointConfig::from_wire(&v).is_err());
-    assert!(CheckpointConfig::from_story(&v).is_ok());
-    v["kind"] = "MaxSpeed".into();
-    assert!(CheckpointConfig::from_story(&v).is_err());
-    v["kind"] = "TimeAttack".into();
-    v["values"] = serde_json::json!([0, 20]);
-    assert!(CheckpointConfig::from_story(&v).is_err());
+    use CheckpointKind::*;
+    assert!(Checkpoint::new(TimeAttack, 1, vec![20, 0]).is_ok());
+    assert!(Checkpoint::new(MaxSpeed, 1, vec![20, 0]).is_err());
+    assert!(Checkpoint::new(TimeAttack, 1, vec![0, 20]).is_err());
+    assert!(Checkpoint::new(TimeAttack, 0, vec![1]).is_err());
+    assert!(Checkpoint::new(TimeAttack, 1, vec![]).is_err());
+    assert!(Checkpoint::new(TimeAttack, 1, vec![1; 129]).is_err());
+}
+
+#[test]
+fn binding_requires_contiguous_numbered_gates_and_retry_clears_progress() {
+    let mut cp = Checkpoint::new(CheckpointKind::TimeAttack, 1, vec![1000]).unwrap();
+    for tags in [
+        vec!["road"],
+        vec!["checkPoint01"],
+        vec!["checkPoint2"],
+        vec!["checkPoint1", "checkPoint3"],
+    ] {
+        assert!(cp.bind(tags).is_err());
+        assert!(!cp.is_bound());
+    }
+    let hit = CheckpointSurface {
+        tag: "checkPoint1",
+        lap: 1.,
+        speed: Some(80.),
+        elapsed: Some(10.),
+    };
+    assert!(cp.surface(hit).is_err());
+    cp.bind(["road", "checkPoint1", "checkPoint1"]).unwrap();
+    cp.surface(hit).unwrap();
+    assert!(cp.all_passed() && cp.visible_popup(10.).is_some());
+    cp.reset();
+    assert!(!cp.is_bound() && !cp.all_passed() && cp.visible_popup(10.).is_none());
+    assert_eq!((cp.passed(), cp.bonus_ms()), (0, 0));
+    cp.bind(["checkPoint1"]).unwrap();
+    cp.surface(hit).unwrap();
+    assert_eq!((cp.passed(), cp.bonus_ms()), (1, 1000));
 }
 
 #[test]
 fn story_time_gates_count_real_crossings_without_inventing_bonuses() -> Result<(), String> {
     // P3563 gold_S01, extra1 step 11 has one more bonus than physical gates.
-    let mut course = Checkpoint::new(CheckpointConfig::from_story(&serde_json::json!({
-        "kind":"TimeAttack", "laps":2, "values":[15000,20000,5000,10000,25000,14000,19000,4000,9000,12000,13000]
-    }))?);
+    let mut course = Checkpoint::new(
+        CheckpointKind::TimeAttack,
+        2,
+        vec![
+            15000, 20000, 5000, 10000, 25000, 14000, 19000, 4000, 9000, 12000, 13000,
+        ],
+    )?;
     let tags: Vec<_> = (1..=5).map(|i| format!("checkPoint{i}")).collect();
-    course.apply(CheckpointRequest::from_wire(
-        &serde_json::json!({"op":"bind","surfaces":tags}),
-    ))?;
+    course.bind(tags.iter().map(String::as_str))?;
     for lap in [1., 2.] {
         for tag in &tags {
             assert!(!course.all_passed());
@@ -429,21 +300,17 @@ fn story_time_gates_count_real_crossings_without_inventing_bonuses() -> Result<(
         }
     }
     assert!(course.all_passed());
-    assert_eq!(course.diagnostics().passed, 10);
-    assert_eq!(course.bonus, 133000.);
-    assert!(!course.diagnostics().complete);
+    assert_eq!(course.passed(), 10);
+    assert_eq!(course.bonus_ms(), 133000);
+    assert!(!course.complete());
     Ok(())
 }
 
 #[test]
 fn final_speed_gate_must_be_fast_enough() -> Result<(), String> {
     for (speed, pass) in [(159.99, false), (160., true)] {
-        let mut c = Checkpoint::new(CheckpointConfig::from_story(&serde_json::json!({
-            "kind":"MaxSpeed","laps":1,"values":[160]
-        }))?);
-        c.apply(CheckpointRequest::from_wire(
-            &serde_json::json!({"op":"bind","surfaces":["checkPoint1"]}),
-        ))?;
+        let mut c = Checkpoint::new(CheckpointKind::MaxSpeed, 1, vec![160])?;
+        c.bind(["checkPoint1"])?;
         c.surface(CheckpointSurface {
             tag: "checkPoint1",
             lap: 1.,
@@ -453,21 +320,21 @@ fn final_speed_gate_must_be_fast_enough() -> Result<(), String> {
         assert_eq!(c.visible_popup(3000.).is_some(), pass);
         assert!(c.visible_popup(3001.).is_none());
         assert_eq!(c.all_passed(), pass);
-        assert_eq!(c.diagnostics().complete, pass);
-        assert_eq!(c.diagnostics().failed, !pass);
+        assert_eq!(c.complete(), pass);
+        assert_eq!(c.failed(), !pass);
     }
     Ok(())
 }
 
 #[test]
 fn story_checkpoints_keep_speed_anchor_but_restart_time() -> Result<(), String> {
-    for kind in ["TimeAttack", "MaxSpeed"] {
-        let mut cp = Checkpoint::new(CheckpointConfig::from_story(
-            &serde_json::json!({"kind":kind,"laps":1,"values":if kind=="TimeAttack" {[1000,2000]}else{[100,110]}}),
-        )?);
-        cp.apply(CheckpointRequest::from_wire(
-            &serde_json::json!({"op":"bind","surfaces":["checkPoint1","checkPoint2"]}),
-        ))?;
+    use CheckpointKind::*;
+    for (kind, values, end) in [
+        (TimeAttack, vec![1000, 2000], 2500.),
+        (MaxSpeed, vec![100, 110], 2100.),
+    ] {
+        let mut cp = Checkpoint::new(kind, 1, values)?;
+        cp.bind(["checkPoint1", "checkPoint2"])?;
         for (tag, at) in [("checkPoint1", 100.), ("checkPoint2", 500.)] {
             cp.surface(CheckpointSurface {
                 tag,
@@ -476,7 +343,6 @@ fn story_checkpoints_keep_speed_anchor_but_restart_time() -> Result<(), String> 
                 elapsed: Some(at),
             })?;
         }
-        let end = if kind == "TimeAttack" { 2500. } else { 2100. };
         assert!(cp.visible_popup(end).is_some());
         assert!(cp.visible_popup(end + 1.).is_none());
     }
@@ -485,16 +351,9 @@ fn story_checkpoints_keep_speed_anchor_but_restart_time() -> Result<(), String> 
 
 #[test]
 fn ordered_contacts_award_each_time_gate_once_across_laps() {
-    let config = CheckpointConfig::from_wire(&serde_json::json!({
-        "kind":"TimeAttack","values":[2000,3000,5000],"laps":2
-    }))
-    .unwrap();
-    let mut checkpoint = Checkpoint::new(config);
-    checkpoint
-        .apply(CheckpointRequest::from_wire(&serde_json::json!({
-            "op":"bind","surfaces":["checkPoint1","checkPoint2"]
-        })))
-        .unwrap();
+    let mut checkpoint =
+        Checkpoint::new(CheckpointKind::TimeAttack, 2, vec![2000, 3000, 5000]).unwrap();
+    checkpoint.bind(["checkPoint1", "checkPoint2"]).unwrap();
     for (tag, lap, sample, accepted, bonus) in [
         ("checkPoint0", 1., None, false, 0),
         ("checkPoint1:in:next:extra", 1., None, false, 0),
@@ -519,6 +378,6 @@ fn ordered_contacts_award_each_time_gate_once_across_laps() {
             })
             .unwrap();
         assert_eq!(actual, accepted, "{tag} at lap {lap}");
-        assert_eq!(checkpoint.bonus, f64::from(bonus), "{tag} at lap {lap}");
+        assert_eq!(checkpoint.bonus_ms(), bonus, "{tag} at lap {lap}");
     }
 }

@@ -518,7 +518,6 @@ impl StaticGrid {
             inputs,
             active,
             resolve,
-            resident::TimeTrial,
             #[cfg(feature = "test-fixtures")]
             &mut self.samples,
             #[cfg(feature = "test-fixtures")]
@@ -709,7 +708,7 @@ impl RaceField {
         }
     }
 
-    fn advance<'a, 'w, 's, R: resident::RaceRules<core::KernelParams<'w, 's>>>(
+    fn advance<'a, 'w, 's>(
         &mut self,
         first: &mut Lifecycle,
         kernel: &mut core::KernelParams<'w, 's>,
@@ -723,10 +722,9 @@ impl RaceField {
             [bool; 8],
             &mut dyn ItemCourse,
         ) -> core::Result<Vec<(usize, ItemReaction)>>,
-        mut rules: R,
         #[cfg(feature = "test-fixtures")] samples: &mut [u32; 3],
         #[cfg(feature = "test-fixtures")] observed_samples: &mut [[u32; 3]; 8],
-    ) -> Result<Option<FrameResult>, R::Error> {
+    ) -> core::Result<Option<FrameResult>> {
         let request = self
             .progress
             .request
@@ -741,7 +739,7 @@ impl RaceField {
         {
             *dst = life.driver.as_ref().ok_or("Missing grid car")?.previous;
         }
-        let sample = rules.sample(first, kernel, primary_input)?;
+        let sample = resident::WorldStep::sample(&mut first.clock, primary_input.now)?;
         if let Some(course) = &mut self.course {
             course.sample(kernel, sample.effective)?;
             #[cfg(feature = "test-fixtures")]
@@ -781,10 +779,7 @@ impl RaceField {
                 let eligible =
                     prior.finish_ms.is_none() && driver.interaction && driver.reset_phase == 0.;
                 let revision = driver.pose_revision;
-                let result = match resident::advance(life, k, input, &sample, &mut rules) {
-                    Ok(result) => result,
-                    Err(error) => return Ok(Err(error)),
-                };
+                let result = resident::advance(life, k, input, &sample)?;
                 let driver = life.driver.as_mut().ok_or("Missing grid car")?;
                 let mut rider = RiderPose::capture(driver, result.time as u32);
                 // A reused driver keeps a lifetime counter to invalidate the local
@@ -826,8 +821,8 @@ impl RaceField {
                         bodies[i] = Some(contact::Snapshot::read(&mut driver.with_kernel(k))?);
                     }
                 }
-                Ok(Ok(frame))
-            })??;
+                Ok(frame)
+            })?;
             if prior.finish_ms.is_none() {
                 let driver = life.driver.as_ref().ok_or("Missing grid car")?;
                 finish::collect(
@@ -986,16 +981,15 @@ impl RaceField {
     // Native hosts supply one local frame plus the frozen inputs of the
     // other participants. The primary retains its original presentation
     // result, including recording, camera, HUD, audio and scripted effects.
-    pub(super) fn drive<'w, 's, R: resident::RaceRules<core::KernelParams<'w, 's>>>(
+    pub(super) fn drive<'w, 's>(
         &mut self,
         first: &mut Lifecycle,
         kernel: &mut core::KernelParams<'w, 's>,
         input: &InputFrame,
-        rules: R,
-    ) -> Result<FrameResult, R::Error> {
+    ) -> core::Result<FrameResult> {
         if self.pending.len() != self.peers.len() || self.pending.iter().any(|v| v.now != input.now)
         {
-            return Err("Missing or stale peer input".into());
+            return Err("Missing or stale peer input");
         }
         let primary = kernel.primary_vehicle()?;
         let mut pending = std::mem::take(&mut self.pending);
@@ -1006,7 +1000,6 @@ impl RaceField {
             std::iter::once(input).chain(pending.iter()),
             [true; 8],
             |_, _, _, _, _| Ok(Vec::new()),
-            rules,
             #[cfg(feature = "test-fixtures")]
             &mut [0; 3],
             #[cfg(feature = "test-fixtures")]
