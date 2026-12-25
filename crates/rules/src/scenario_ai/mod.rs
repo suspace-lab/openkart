@@ -4,9 +4,11 @@ mod actor;
 mod collision;
 mod command;
 mod contact;
+mod course;
 use crate::ai::{self as shared, axis, basis, f, Driver as PathDriver, Environment, Path, V};
 pub use collision::*;
 use contact::Contact;
+pub use course::{ItemPlacements, PlacementKind, TrapClaim};
 use openkart_simulation::app_runtime as core;
 use serde::{Deserialize, Serialize};
 #[cfg(any(test, feature = "test-fixtures"))]
@@ -18,23 +20,6 @@ use view::{ActorBody, ScenarioState};
 pub use view::{RouteObservation, ScenarioInfo, ScenarioObservation};
 type Result<T, E = &'static str> = std::result::Result<T, E>;
 
-#[derive(Clone, Copy)]
-pub enum PlacementKind {
-    Ground,
-    Mines,
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-pub enum ItemPlacements {
-    Ground(Option<[f64; 3]>),
-    Mines([Option<[f64; 3]>; 3]),
-}
-
-#[derive(Serialize)]
-pub struct TrapClaim {
-    pub choices: u32,
-}
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActorSource {
@@ -197,30 +182,12 @@ impl ConfigurationPatch {
     }
 }
 
-enum ReceiveAction {
-    Hit,
-    Blocked,
-    Other,
-}
-
-// Keep decoding failures with each field so admission and validation still
-// report errors in command order.
-enum ScenarioCommand<'a> {
+enum ScenarioCommand {
     Configure(ConfigurationPatch),
     Initialize,
     Reset,
     Info,
     Observe,
-    Receive {
-        action: ReceiveAction,
-        item: Option<u32>,
-        targets: Vec<&'a str>,
-    },
-    ClearedUfo,
-    Finish {
-        now: Result<u32>,
-        local: bool,
-    },
     StoryTick {
         time: u32,
         racing: bool,
@@ -266,15 +233,6 @@ enum ScenarioCommand<'a> {
         at: f64,
         life: f64,
     },
-    Placement {
-        actor: Result<usize>,
-        ground_item: bool,
-    },
-    TrapAssignments(Option<Result<[usize; 4]>>),
-    Trap {
-        actor: Result<usize>,
-        active: bool,
-    },
     Unknown,
 }
 
@@ -284,35 +242,16 @@ enum ScenarioReply {
     Empty,
     Info(ScenarioInfo),
     Observations(Vec<ScenarioObservation>),
-    Placements(ItemPlacements),
-    TrapAssigned(bool),
-    Trap(Option<TrapClaim>),
 }
 
-/// Runtime descriptor decoded before entering a scenario actor scope.
-pub struct ScenarioRequest<'a>(ScenarioCommand<'a>);
+/// Owned request for the resident fleet.
+pub struct ScenarioRequest(ScenarioCommand);
 
-impl<'a> ScenarioRequest<'a> {
-    pub fn from_wire(value: &'a Value) -> Self {
+impl ScenarioRequest {
+    pub fn from_wire(value: &Value) -> Self {
         Self(ScenarioCommand::read(value))
     }
-}
 
-#[derive(Serialize)]
-#[serde(transparent)]
-pub struct ScenarioResponse(ScenarioReply);
-
-impl ScenarioResponse {
-    pub fn into_observations(self) -> Result<Vec<ScenarioObservation>> {
-        match self.0 {
-            ScenarioReply::Observations(rows) => Ok(rows),
-            _ => Err("Expected scenario observations"),
-        }
-    }
-}
-
-// Driving and item reactions enter the fleet only through typed requests.
-impl ScenarioRequest<'static> {
     pub fn story_tick(time: u32, racing: bool, interaction: bool) -> Self {
         Self(ScenarioCommand::StoryTick {
             time,
@@ -377,7 +316,20 @@ impl ScenarioRequest<'static> {
     }
 }
 
-impl<'a> ScenarioCommand<'a> {
+#[derive(Serialize)]
+#[serde(transparent)]
+pub struct ScenarioResponse(ScenarioReply);
+
+impl ScenarioResponse {
+    pub fn into_observations(self) -> Result<Vec<ScenarioObservation>> {
+        match self.0 {
+            ScenarioReply::Observations(rows) => Ok(rows),
+            _ => Err("Expected scenario observations"),
+        }
+    }
+}
+
+impl ScenarioCommand {
     fn initializes_actors(&self) -> bool {
         matches!(
             self,
@@ -393,52 +345,14 @@ impl<'a> ScenarioCommand<'a> {
         )
     }
 
-    fn read(command: &'a Value) -> Self {
+    fn read(command: &Value) -> Self {
         let op = command["op"].as_str().unwrap_or("");
-        let index = |error: &'static str| {
-            crate::json_number::u32(&command["index"])
-                .map(|index| index as usize)
-                .ok_or(error)
-        };
         match op {
             "configure" => Self::Configure(ConfigurationPatch::read(&command["config"])),
             "initialize" => Self::Initialize,
             "reset" => Self::Reset,
             "info" => Self::Info,
             "observe" => Self::Observe,
-            "receive" => Self::Receive {
-                action: match command["action"].as_str() {
-                    Some("hit") => ReceiveAction::Hit,
-                    Some("blocked") => ReceiveAction::Blocked,
-                    _ => ReceiveAction::Other,
-                },
-                item: crate::json_number::u32(&command["item"]),
-                targets: command["targets"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect(),
-            },
-            "cleared-ufo" => Self::ClearedUfo,
-            "finish" => Self::Finish {
-                now: checked_time(command, "time"),
-                local: command["local"] == true,
-            },
-            "mine-placements" | "ground-item-placement" => Self::Placement {
-                actor: index("Invalid mine actor"),
-                ground_item: op == "ground-item-placement",
-            },
-            "trap-assignments" => {
-                Self::TrapAssignments((!command["actors"].is_null()).then(|| {
-                    serde_json::from_value(command["actors"].clone())
-                        .map_err(|_| "Invalid L1 trap assignments")
-                }))
-            }
-            "trap" => Self::Trap {
-                actor: index("Invalid trap actor"),
-                active: command["phase"] == 2,
-            },
             _ => Self::Unknown,
         }
     }
@@ -554,7 +468,7 @@ impl ScenarioParams<'_, '_> {
         &mut self,
         fleet: &mut ScenarioFleet,
         kernel: &mut K,
-        command: ScenarioCommand<'_>,
+        command: ScenarioCommand,
     ) -> Result<ScenarioReply> {
         let config = fleet.config.clone();
         fleet.command_with(&mut self.actors, &mut world_with(&config, kernel), command)
@@ -585,13 +499,6 @@ fn slot(index: usize) -> f64 {
     } else {
         (index >> 1) as f64
     } * f(2.))
-}
-fn checked_time(v: &Value, key: &str) -> Result<u32> {
-    v[key]
-        .as_u64()
-        .filter(|n| *n <= u32::MAX as u64)
-        .map(|n| n as u32)
-        .ok_or("Invalid AI clock")
 }
 const MAX_DRIVERS: usize = 7;
 
@@ -877,21 +784,8 @@ impl ScenarioFleet {
             2 => self.finish_step(&mut actors, w, now, base, phase == 2, interaction)?,
             _ => return Err("Invalid scenario hook"),
         }
-        drop(actors);
-        if stage == 2
-            && phase == 2
-            && (self.config.school_team()
-                || matches!(self.config.exam.as_str(), "33" | "34" | "42" | "school-22"))
-        {
-            let finished = w.route_state(0)?[1] > self.config.total_laps as f64;
-            self.command_with(
-                access,
-                w,
-                ScenarioCommand::Finish {
-                    now: Ok(now),
-                    local: finished,
-                },
-            )?;
+        if stage == 2 && phase == 2 {
+            self.record_course_finishes(&actors, w, now)?;
         }
         Ok(())
     }
@@ -921,60 +815,6 @@ impl ScenarioFleet {
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn info(&self) -> Result<ScenarioInfo> {
         core::with_ecs_world(|world| self.info_in_world(world))
-    }
-    fn info_with(
-        &self,
-        access: &mut shared::storage::ActorParams<'_, '_, Actor>,
-        w: &mut Environment<'_, impl core::Kernel>,
-    ) -> Result<ScenarioInfo> {
-        let actors = access.phase(&self.actors)?;
-        let finished = actors
-            .iter()
-            .map(|a| Ok(a.shared.route_with(w)?[1] > self.config.total_laps as f64))
-            .collect::<Result<Vec<_>>>()?;
-        let goals = match self.config.exam.as_str() {
-            "33" => self.hits.contains("ai-0"),
-            "34" => self.protected && self.cleared_ufo,
-            // Latch local first place independently of the rocket hit events.
-            "school-22" => self.winner.as_deref() == Some("local"),
-            // Only roster entry 1 can set the first-place latch.
-            "school-15" | "school-26" => self.winner.as_deref() == Some("ai-0"),
-            "42" => self
-                .winner
-                .as_deref()
-                .is_some_and(|id| self.team(id) == Some(0)),
-            _ => true,
-        };
-        let failed = match self.config.exam.as_str() {
-            "33" => self.finishes.iter().any(|(id, _)| id == "ai-0") && !self.hits.contains("ai-0"),
-            "school-22" => self.winner.as_deref() == Some("ai-0"),
-            "school-15" | "school-26" => self.winner.as_deref().is_some_and(|id| id != "ai-0"),
-            "42" => self
-                .winner
-                .as_deref()
-                .is_some_and(|id| self.team(id) != Some(0)),
-            _ => finished.iter().any(|v| *v),
-        };
-        Ok(ScenarioInfo {
-            contacts: self.contacts,
-            failed,
-            goals_met: goals,
-            protected: self.protected,
-            cleared_ufo: self.cleared_ufo,
-            winner: self.winner.clone(),
-            finishes: self.finishes.clone(),
-            hits: self.hits.clone(),
-        })
-    }
-    fn team(&self, id: &str) -> Option<u32> {
-        if id == "local" {
-            Some(0)
-        } else {
-            id.strip_prefix("ai-")?
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| self.config.drivers.get(i).map(|d| d.team))
-        }
     }
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn observe(&self) -> Result<Vec<ScenarioObservation>> {
@@ -1034,7 +874,7 @@ impl ScenarioFleet {
     pub fn apply_in_world(
         &mut self,
         world: &mut bevy_ecs::world::World,
-        request: ScenarioRequest<'_>,
+        request: ScenarioRequest,
     ) -> Result<ScenarioResponse> {
         let ScenarioRequest(command) = request;
         if matches!(command, ScenarioCommand::Reset) {
@@ -1087,84 +927,6 @@ impl ScenarioFleet {
         let force = core::force_zone_vector(actor.shared.state.velocity.values());
         actor.force_zone = Some((at, at + life, V::read(&force)));
         Ok(())
-    }
-
-    fn item_placements<K: core::Kernel>(
-        &self,
-        access: &mut shared::storage::ActorParams<'_, '_, Actor>,
-        world: &mut Environment<'_, K>,
-        index: usize,
-        kind: PlacementKind,
-    ) -> Result<ItemPlacements> {
-        use crate::race_items::geometry;
-        let actors = access.phase(&self.actors)?;
-        let actor = actors.get(index).ok_or("Foreign mine actor")?;
-        let state = &actor.shared.state;
-        let road_ray = |origin: [f64; 3], direction: [f64; 3]| {
-            let hit = world.item_road_ray(V::read(&origin).ai(), direction[1])?;
-            Ok(hit.map(|hit| std::array::from_fn(|i| f(origin[i] + direction[i] * hit.fraction))))
-        };
-        let position = state.position.course().values();
-        match kind {
-            PlacementKind::Ground => Ok(ItemPlacements::Ground(
-                geometry::ground_item_point(position, road_ray)?
-                    .map(|point| V::read(&point).ai().values()),
-            )),
-            PlacementKind::Mines => Ok(ItemPlacements::Mines(geometry::mine_placements(
-                position,
-                axis(&state.matrix, 0).course().values(),
-                axis(&state.matrix, 2).course().values(),
-                road_ray,
-            )?)),
-        }
-    }
-
-    fn assign_traps(&mut self, slots: [usize; 4]) -> Result<()> {
-        if slots.iter().any(|&index| {
-            ![1, 2].contains(&index)
-                || self
-                    .config
-                    .drivers
-                    .get(index)
-                    .is_none_or(|actor| actor.team != 1)
-        }) {
-            return Err("Invalid L1 trap actor");
-        }
-        self.trap_actors.get_or_insert(slots);
-        Ok(())
-    }
-
-    fn claim_trap<K: core::Kernel>(
-        &mut self,
-        access: &mut shared::storage::ActorParams<'_, '_, Actor>,
-        world: &mut Environment<'_, K>,
-        index: usize,
-        active: bool,
-    ) -> Result<Option<TrapClaim>> {
-        let actors = access.phase(&self.actors)?;
-        let actor = actors.get(index).ok_or("Foreign trap actor")?;
-        let tag = route_tag(&self.config, &actor.shared, world)?;
-        let Some(ordinal) = tag
-            .strip_prefix("trap")
-            .and_then(|value| value.parse::<usize>().ok())
-            .filter(|ordinal| (1..=4).contains(ordinal))
-        else {
-            return Ok(None);
-        };
-        let Some(slots) = self.trap_actors.as_mut() else {
-            return Ok(None);
-        };
-        if !active
-            || index == 0
-            || actor.shared.route_with(world)?[1] > self.config.total_laps as f64
-            || slots[ordinal - 1] != index
-        {
-            return Ok(None);
-        }
-        slots[ordinal - 1] = 0;
-        Ok(Some(TrapClaim {
-            choices: if ordinal == 4 { 4 } else { 3 },
-        }))
     }
 }
 fn route_tag<'a>(

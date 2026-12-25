@@ -250,4 +250,22 @@
 
 [规则分发](../crates/rules/src/scenario_ai/command.rs)仍检查车位、磁铁拉力、强制移动时长和受击时间。回归覆盖旧命令拒绝、无效输入不打断加速、同一时刻重复推进、接触、受击和恢复。分阶段回调测试直接比较车辆观测、课程结果和表现输入的逐位值。
 
-保留的 12 个 JSON 命令分为三组。初始化与查询包括 `configure`、`initialize`、`reset`、`info`、`observe`。课程判定包括 `receive`、`cleared-ufo`、`finish`。道具落点和陷阱包括 `mine-placements`、`ground-item-placement`、`trap-assignments`、`trap`。关卡加载配置和观测序列化也继续保留。
+## B5.7.6.2　课程判胜、陷阱和投放
+
+[课程规则](../crates/rules/src/scenario_ai/course.rs)集中处理驾照和驾校目标。[分阶段回调](../crates/rules/src/scenario_ai/mod.rs)在比赛中（阶段 2）的第 2 号回调完成接触处理后，直接用本步车辆记录完赛。仅显式绑定 `aiHandle` 的课程走这条路径。仓库内未发现正式剧情绑定它。[Mission::update](../crates/race-host/src/story.rs) 仍独立判定普通剧情胜负。
+
+圈数严格超过目标圈数才算过线。同一时刻先登记玩家，再按车队顺序登记 NPC。每人只记录一次，首位确定后不再更改。`ai-0` 指车队中的第一辆 NPC。
+
+| 课程 | 达标条件 | 失败条件 |
+| --- | --- | --- |
+| 驾照 33 | 道具编号 0、7 或 13 命中 `ai-0` | `ai-0` 已完赛且没有上述命中记录 |
+| 驾照 34 | 为 `ai-0` 挡下编号 13 的道具，并记录飞碟解除 | 任一 NPC 过线。即使已达标也独立检查 |
+| 驾照 42 | 首位属于 0 队，玩家算 0 队 | 首位属于其他队 |
+| 驾校 15、26 | `ai-0` 第一 | 其他人第一 |
+| 驾校 22 | 玩家第一 | `ai-0` 第一 |
+
+- `assign_traps` 首次分配四个陷阱，只允许 1 队的 NPC 索引 1、2。`claim_trap` 只让比赛中尚未过线的指定车辆触发一次。标签 `trap1` 至 `trap3` 返回 3 个选项，`trap4` 返回 4 个。重开课程会清除分配、命中、保护、解除和完赛记录。
+- `item_placements` 从实际车辆读取位置和朝向，通过[路面查询](../crates/rules/src/ai/environment.rs)复用[道具几何](../crates/rules/src/race_items/geometry.rs)。地雷沿横向偏移 +6、0、−6 分别向下投影，单侧落空不影响其他点。地面道具和地雷均返回 Z 轴朝上的坐标。
+- 命中、格挡、解除飞碟、陷阱和投放的类型化接口由[回归用例](../crates/rules/src/scenario_ai/context_tests.rs)直接调用，未新增正式比赛事件来源。课程判胜用例实际推进课程回调。旧车位 JSON 数字拼写用例随协议退役，通用数字校验仍由 [json_number](../crates/rules/src/json_number.rs) 覆盖。
+
+本次移除 `receive`、`cleared-ufo`、`finish`、`mine-placements`、`ground-item-placement`、`trap-assignments`、`trap`。车队 JSON 命令现仅保留 `configure`、`initialize`、`reset`、`info`、`observe`。关卡加载配置和观测序列化继续保留。

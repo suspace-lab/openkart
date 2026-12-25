@@ -3,7 +3,7 @@ use super::*;
 use bevy_ecs::{prelude::World, system::SystemState};
 
 impl ScenarioFleet {
-    fn send(&mut self, request: ScenarioRequest<'_>) -> ScenarioResponse {
+    fn send(&mut self, request: ScenarioRequest) -> ScenarioResponse {
         core::with_ecs_world(|world| self.apply_in_world(world, request)).unwrap()
     }
 
@@ -15,7 +15,7 @@ impl ScenarioFleet {
 }
 
 #[test]
-fn driving_and_item_commands_are_not_admitted_from_json() {
+fn retired_fleet_commands_are_not_admitted_from_json() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     for op in [
@@ -28,6 +28,13 @@ fn driving_and_item_commands_are_not_admitted_from_json() {
         "clear-item",
         "affect",
         "force-zone",
+        "receive",
+        "finish",
+        "cleared-ufo",
+        "trap",
+        "trap-assignments",
+        "mine-placements",
+        "ground-item-placement",
     ] {
         assert_eq!(
             fleet.command_in_world(&mut app, &json!({"op": op})),
@@ -117,6 +124,100 @@ fn run_hook(fleet: &mut ScenarioFleet, stage: u32, now: u32, base: u32, phase: u
     })
 }
 
+fn set_lap(actor: u32, lap: f64) {
+    let mut route = core::route::state(actor).unwrap();
+    route[1] = lap;
+    core::route::replace_state(actor, route).unwrap();
+}
+
+fn course_result(fleet: &mut ScenarioFleet, now: u32) -> ScenarioInfo {
+    run_hook(fleet, 2, now, 0, 2).unwrap();
+    fleet.info().unwrap()
+}
+
+#[test]
+fn license_33_requires_an_eligible_hit_on_the_first_rival() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        std::sync::Arc::make_mut(&mut fleet.config).exam = "33".into();
+        fleet.record_hit(3, &["ai-0"]);
+        fleet.record_hit(7, &["ai-1"]);
+        set_lap(1, 3.);
+        let missed = course_result(&mut fleet, 100);
+        assert!(!missed.goals_met && missed.failed);
+        for item in [0, 7, 13] {
+            fleet.reset().unwrap();
+            fleet.initialize().unwrap();
+            assert!(fleet.info().unwrap().hits.is_empty());
+            fleet.record_hit(item, &["ai-0", "ai-0"]);
+            set_lap(1, 3.);
+            let hit = course_result(&mut fleet, 200);
+            assert!(hit.goals_met && !hit.failed);
+            assert_eq!(hit.hits.len(), 1);
+        }
+    });
+}
+
+#[test]
+fn license_34_requires_protection_and_ufo_clear_in_the_same_attempt() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        std::sync::Arc::make_mut(&mut fleet.config).exam = "34".into();
+        fleet.record_block(7, &["ai-0"]);
+        fleet.record_block(13, &["ai-1"]);
+        fleet.record_ufo_clear();
+        assert!(!fleet.info().unwrap().goals_met);
+        fleet.record_block(13, &["ai-1", "ai-0"]);
+        assert!(fleet.info().unwrap().goals_met);
+        fleet.reset().unwrap();
+        fleet.initialize().unwrap();
+        let fresh = fleet.info().unwrap();
+        assert!(!fresh.protected && !fresh.cleared_ufo);
+        fleet.record_block(13, &["ai-0"]);
+        assert!(!fleet.info().unwrap().goals_met);
+        fleet.record_ufo_clear();
+        set_lap(1, 3.);
+        let late = course_result(&mut fleet, 100);
+        assert!(late.goals_met && late.failed);
+    });
+}
+
+#[test]
+fn license_42_latches_the_winning_team_and_orders_simultaneous_finishes() {
+    let mut app = World::new();
+    let mut fleet = license_trap_fixture(&mut app, "trap1");
+    core::in_world(&mut app, || {
+        set_lap(2, 3.);
+        run_hook(&mut fleet, 2, 50, 0, 1).unwrap();
+        assert!(fleet.info().unwrap().finishes.is_empty());
+        let lost = course_result(&mut fleet, 100);
+        assert_eq!(lost.winner.as_deref(), Some("ai-1"));
+        assert!(lost.failed && !lost.goals_met);
+        set_lap(0, 3.);
+        let later = course_result(&mut fleet, 200);
+        assert_eq!(later.winner, lost.winner);
+        assert_eq!(
+            later.finishes,
+            [("ai-1".into(), 100), ("local".into(), 200)]
+        );
+        for local in [false, true] {
+            fleet.reset().unwrap();
+            fleet.initialize().unwrap();
+            set_lap(0, if local { 3. } else { 2. });
+            set_lap(1, 3.);
+            set_lap(2, 3.);
+            let tie = course_result(&mut fleet, 300);
+            assert_eq!(
+                tie.winner.as_deref(),
+                Some(if local { "local" } else { "ai-0" })
+            );
+            assert!(tie.goals_met && !tie.failed);
+        }
+    });
+}
+
 #[test]
 fn team_school_only_accepts_the_teammate_first() {
     let mut app = World::new();
@@ -131,17 +232,14 @@ fn team_school_only_accepts_the_teammate_first() {
             for (local, winner, id) in [(false, 1, "ai-0"), (false, 2, "ai-1"), (true, 0, "local")]
             {
                 fleet.initialize().unwrap();
+                set_lap(0, if local { 3. } else { 1. });
                 if !local {
-                    let mut route = core::route::state(winner).unwrap();
-                    route[1] = 3.;
-                    core::route::replace_state(winner, route).unwrap();
+                    set_lap(winner, 3.);
                 }
-                let result = fleet
-                    .command(&json!({"op":"finish","time":9000,"local":local}))
-                    .unwrap();
-                assert_eq!(result["winner"], id);
-                assert_eq!(result["goalsMet"], winner == 1);
-                assert_eq!(result["failed"], winner != 1);
+                let result = course_result(&mut fleet, 9000);
+                assert_eq!(result.winner.as_deref(), Some(id));
+                assert_eq!(result.goals_met, winner == 1);
+                assert_eq!(result.failed, winner != 1);
                 fleet.reset().unwrap();
             }
         }
@@ -214,77 +312,89 @@ fn school_rival_uses_authored_grid_and_first_finish() {
         run_hook(&mut fleet, 0, 1016, 8000, 1).unwrap();
         assert!(fleet.observe().unwrap()[0].speed > 0.);
 
-        let win = fleet
-            .command(&json!({"op":"finish","time":9000,"local":true}))
-            .unwrap();
-        assert_eq!(win["winner"], "local");
-        assert_eq!(win["goalsMet"], true);
-        assert_eq!(win["failed"], false);
-        assert_eq!(win["hits"], json!([]));
+        set_lap(0, 3.);
+        let win = course_result(&mut fleet, 9000);
+        assert_eq!(win.winner.as_deref(), Some("local"));
+        assert!(win.goals_met && !win.failed);
+        assert!(win.hits.is_empty());
 
         fleet.reset().unwrap();
         fleet.initialize().unwrap();
-        let mut route = core::route::state(1).unwrap();
-        route[1] = 3.;
-        core::route::replace_state(1, route).unwrap();
-        fleet
-            .command(&json!({"op":"receive","action":"hit","item":7,"targets":["ai-0"]}))
-            .unwrap();
-        let loss = fleet
-            .command(&json!({"op":"finish","time":9000,"local":false}))
-            .unwrap();
-        assert_eq!(loss["winner"], "ai-0");
-        assert_eq!(loss["goalsMet"], false);
-        assert_eq!(loss["failed"], true);
-        assert_eq!(loss["hits"], json!(["ai-0"]));
+        set_lap(0, 1.);
+        set_lap(1, 3.);
+        fleet.record_hit(7, &["ai-0"]);
+        let loss = course_result(&mut fleet, 9000);
+        assert_eq!(loss.winner.as_deref(), Some("ai-0"));
+        assert!(!loss.goals_met && loss.failed);
+        assert_eq!(loss.hits, BTreeSet::from(["ai-0".into()]));
     });
 }
 
+fn trap(fleet: &mut ScenarioFleet, index: usize, phase: u32) -> Result<Option<TrapClaim>> {
+    core::with_ecs_world(|world| {
+        with_scenario_kernel(world, |params, kernel| {
+            params.claim_trap(fleet, kernel, index, phase)
+        })
+    })
+}
+
 #[test]
-fn native_actor_indices_accept_exact_json_numbers_and_reject_fractional_values() {
+fn trap_checks_actor_phase_tag_and_finish_before_consuming_a_slot() {
     let mut app = World::new();
-    let mut fleet = setup(&mut app);
+    let mut fleet = license_trap_fixture(&mut app, "trap4");
     core::in_world(&mut app, || {
-        fleet.send(ScenarioRequest::boost(0, 100, 3000));
-        let integer = fleet
-            .command(&json!({"op":"trap","index":0,"phase":2}))
-            .unwrap();
-        let floating = fleet
-            .command(&json!({"op":"trap","index":0.0,"phase":2}))
-            .unwrap();
-        assert_eq!(integer, floating);
-        for index in [
-            json!(-1),
-            json!(0.5),
-            json!(4294967296u64),
-            json!(null),
-            json!("0"),
-        ] {
-            assert!(fleet
-                .command(&json!({"op":"trap","index":index,"phase":2}))
-                .is_err());
+        assert_eq!(trap(&mut fleet, 3, 2), Err("Foreign trap actor"));
+        assert_eq!(trap(&mut fleet, 1, 2).unwrap(), None);
+        for slots in [[0, 1, 2, 1], [1, 1, 2, 3]] {
+            assert_eq!(fleet.assign_traps(slots), Err("Invalid L1 trap actor"));
         }
+        std::sync::Arc::make_mut(&mut fleet.config).drivers[1].team = 0;
+        assert_eq!(
+            fleet.assign_traps([1, 1, 2, 1]),
+            Err("Invalid L1 trap actor")
+        );
+        std::sync::Arc::make_mut(&mut fleet.config).drivers[1].team = 1;
+        fleet.assign_traps([1, 1, 2, 1]).unwrap();
+        std::sync::Arc::make_mut(&mut fleet.config).surfaces[1] = "event:trap4".into();
+        assert_eq!(trap(&mut fleet, 1, 2).unwrap(), None);
+        std::sync::Arc::make_mut(&mut fleet.config).surfaces[1] = "trap4".into();
+        assert_eq!(trap(&mut fleet, 1, 1).unwrap(), None);
+        set_lap(2, 3.);
+        assert_eq!(trap(&mut fleet, 1, 2).unwrap(), None);
+        set_lap(2, 2.);
+        assert_eq!(
+            trap(&mut fleet, 1, 2).unwrap(),
+            Some(TrapClaim { choices: 4 })
+        );
+        assert_eq!(trap(&mut fleet, 1, 2).unwrap(), None);
     });
 }
+
 #[test]
 fn assigned_trap_only_fires_for_its_enemy_once_until_reset() {
     let mut app = World::new();
     let mut fleet = license_trap_fixture(&mut app, "trap1");
     core::in_world(&mut app, || {
-        let trap = |index| json!({"op":"trap","index":index,"phase":2});
-        let assign = |index| json!({"op":"trap-assignments","actors":[index,1,2,1]});
-        fleet.command(&assign(2)).unwrap();
-        assert_eq!(fleet.command(&trap(1)).unwrap(), Value::Null);
-        assert_eq!(fleet.command(&trap(2)).unwrap(), json!({"choices":3}));
-        fleet.command(&assign(2)).unwrap();
-        assert_eq!(fleet.command(&trap(2)).unwrap(), Value::Null);
+        fleet.assign_traps([2, 1, 2, 1]).unwrap();
+        fleet.assign_traps([1, 1, 2, 1]).unwrap();
+        assert_eq!(trap(&mut fleet, 1, 2).unwrap(), None);
+        assert_eq!(
+            trap(&mut fleet, 2, 2).unwrap(),
+            Some(TrapClaim { choices: 3 })
+        );
+        fleet.assign_traps([2, 1, 2, 1]).unwrap();
+        assert_eq!(trap(&mut fleet, 2, 2).unwrap(), None);
         fleet.reset().unwrap();
         fleet.initialize().unwrap();
-        fleet.command(&assign(1)).unwrap();
-        assert_eq!(fleet.command(&trap(2)).unwrap(), Value::Null);
-        assert_eq!(fleet.command(&trap(1)).unwrap(), json!({"choices":3}));
+        fleet.assign_traps([1, 1, 2, 1]).unwrap();
+        assert_eq!(trap(&mut fleet, 2, 2).unwrap(), None);
+        assert_eq!(
+            trap(&mut fleet, 1, 2).unwrap(),
+            Some(TrapClaim { choices: 3 })
+        );
     });
 }
+
 #[test]
 fn fallback_stop_ends_at_deadline_and_yields_to_active_speed_effects() {
     let mut app = World::new();
@@ -888,6 +998,15 @@ fn ex_path_observation_precedes_scenario_contact_offset() {
     });
 }
 
+fn placements(fleet: &ScenarioFleet, kind: PlacementKind) -> ItemPlacements {
+    core::with_ecs_world(|world| {
+        with_scenario_kernel(world, |params, kernel| {
+            params.item_placements(fleet, kernel, 0, kind)
+        })
+    })
+    .unwrap()
+}
+
 #[test]
 fn items_and_drivers_prefer_the_lower_moving_road() {
     let mut app = World::new();
@@ -904,11 +1023,11 @@ fn items_and_drivers_prefer_the_lower_moving_road() {
         ];
         core::buffer(5, 1, 0, 0, road.len(), Some(&road)).unwrap();
         std::sync::Arc::make_mut(&mut fleet.config).moving_roads = vec![0];
-        let point = fleet
-            .command(&json!({"op":"ground-item-placement","index":0}))
-            .unwrap();
+        let ItemPlacements::Ground(Some(point)) = placements(&fleet, PlacementKind::Ground) else {
+            panic!("Missing ground placement");
+        };
         // Ground placements are returned in AI coordinates (Z up).
-        assert!((point[2].as_f64().unwrap() + 1.).abs() < 1e-5, "{point}");
+        assert!((point[2] + 1.).abs() < 1e-5, "{point:?}");
         fleet.reset().unwrap();
         fleet.initialize().unwrap();
         run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
@@ -936,12 +1055,13 @@ fn items_and_drivers_prefer_the_lower_moving_road() {
 #[test]
 fn scenario_mines_project_three_lateral_points_onto_the_road() {
     let mut app = World::new();
-    let mut fleet = setup(&mut app);
+    let fleet = setup(&mut app);
     core::in_world(&mut app, || {
-        let command = json!({"op":"mine-placements","index":0});
-        let read = |fleet: &mut ScenarioFleet| -> [Option<[f64; 3]>; 3] {
-            let wire = fleet.command(&command).unwrap();
-            serde_json::from_value(wire).unwrap()
+        let read = || {
+            let ItemPlacements::Mines(points) = placements(&fleet, PlacementKind::Mines) else {
+                panic!("Missing mine placements");
+            };
+            points
         };
         let assert_points = |actual: [Option<[f64; 3]>; 3], expected: [Option<f64>; 3]| {
             for (point, x) in actual.into_iter().zip(expected) {
@@ -951,14 +1071,19 @@ fn scenario_mines_project_three_lateral_points_onto_the_road() {
                 }
             }
         };
-        assert_points(read(&mut fleet), [Some(6.), Some(0.), Some(-6.)]);
-        let ground = json!({"op":"ground-item-placement","index":0});
-        let point: [f64; 3] = serde_json::from_value(fleet.command(&ground).unwrap()).unwrap();
+        assert_points(read(), [Some(6.), Some(0.), Some(-6.)]);
+        let ItemPlacements::Ground(Some(point)) = placements(&fleet, PlacementKind::Ground) else {
+            panic!("Missing ground placement");
+        };
         assert!(point.iter().all(|value| value.abs() < 1e-5));
         set_position(&fleet, 0, V::new(50., 0., 0.));
-        assert_points(read(&mut fleet), [None, Some(50.), Some(44.)]);
+        assert_points(read(), [None, Some(50.), Some(44.)]);
         set_position(&fleet, 0, V::new(70., 0., 0.));
-        assert_eq!(fleet.command(&ground).unwrap(), Value::Null);
+        assert_eq!(
+            placements(&fleet, PlacementKind::Ground),
+            ItemPlacements::Ground(None)
+        );
+        assert_points(read(), [None; 3]);
     });
 }
 #[test]
@@ -1515,12 +1640,11 @@ fn run_fixture(native: bool) -> Results {
     let mut fleet = setup(&mut app);
     let mut access = SystemState::<(ScenarioParams, core::KernelParams)>::new(&mut app);
     let mut observations = Vec::new();
-    let receive = json!({"op":"receive","item":0,"action":"hit","targets":["ai-0"]});
+    fleet.record_hit(0, &["ai-0"]);
     for request in [
         ScenarioRequest::boost(0, 100, 3000),
         ScenarioRequest::stop(0, 113, 100, 300),
         ScenarioRequest::pull(0, [1., 0., 0.]),
-        ScenarioRequest::from_wire(&receive),
     ] {
         let result = if native {
             let (mut params, mut kernel) = access.get_mut(&mut app);

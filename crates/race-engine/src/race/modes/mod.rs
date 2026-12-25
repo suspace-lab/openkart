@@ -475,7 +475,7 @@ pub(crate) fn put_scenario(world: &mut World, id: u32, fleet: crate::scenario_ai
 pub(crate) fn scenario_command(
     world: &mut World,
     id: u32,
-    request: crate::scenario_ai::ScenarioRequest<'_>,
+    request: crate::scenario_ai::ScenarioRequest,
 ) -> Result<crate::scenario_ai::ScenarioResponse, RuntimeError> {
     world.init_resource::<ModeOwners>();
     let mut fleet = take_scenario(world, id)?;

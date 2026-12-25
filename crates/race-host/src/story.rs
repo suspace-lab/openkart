@@ -1010,7 +1010,7 @@ fn route_progress<E: RaceEngine>(
 #[cfg(test)]
 fn first_npc(
     s: &mut crate::HeadlessSession,
-    cmd: ScenarioRequest<'static>,
+    cmd: ScenarioRequest,
 ) -> Result<ScenarioObservation, String> {
     s.engine
         .story_fleet_command(s.story_fleet.unwrap(), cmd)

@@ -183,7 +183,7 @@ race_engine! {
     fn story_fleet_command(
         &mut self,
         id: u32,
-        cmd: openkart_rules::scenario_ai::ScenarioRequest<'static>,
+        cmd: openkart_rules::scenario_ai::ScenarioRequest,
     ) -> Result<openkart_rules::scenario_ai::ScenarioResponse, RuntimeError>;
     fn story_interaction(&mut self,session:u32,race:u32)->Result<(bool, bool),RuntimeError>;
     fn story_item_destination(&mut self, session: u32, race: u32, actor: u32,ahead:f64) -> Result<[f64; 3], RuntimeError>;

@@ -6,7 +6,7 @@ impl ScenarioFleet {
         &mut self,
         access: &mut shared::storage::ActorParams<'_, '_, Actor>,
         w: &mut Environment<'_, K>,
-        command: ScenarioCommand<'_>,
+        command: ScenarioCommand,
     ) -> Result<ScenarioReply> {
         if command.initializes_actors() {
             self.require_ready()?;
@@ -24,51 +24,6 @@ impl ScenarioFleet {
             ScenarioCommand::Observe => self
                 .observe_with(access, w)
                 .map(ScenarioReply::Observations),
-            ScenarioCommand::Receive {
-                action,
-                item,
-                targets,
-            } => {
-                if matches!(action, ReceiveAction::Hit) && matches!(item, Some(0 | 7 | 13)) {
-                    self.hits
-                        .extend(targets.iter().map(|target| (*target).to_owned()));
-                }
-                if matches!(action, ReceiveAction::Blocked)
-                    && item == Some(13)
-                    && targets.contains(&"ai-0")
-                {
-                    self.protected = true;
-                }
-                Ok(ScenarioReply::Empty)
-            }
-            ScenarioCommand::ClearedUfo => {
-                self.cleared_ufo = true;
-                Ok(ScenarioReply::Empty)
-            }
-            ScenarioCommand::Finish { now, local } => {
-                let now = now?;
-                if local && !self.finishes.iter().any(|(id, _)| id == "local") {
-                    self.finishes.push(("local".into(), now));
-                }
-                let actors = access.phase(&self.actors)?;
-                for (index, a) in actors.iter().enumerate() {
-                    let id = format!("ai-{index}");
-                    if a.shared.route_with(w)?[1] > self.config.total_laps as f64
-                        && !self.finishes.iter().any(|(v, _)| *v == id)
-                    {
-                        self.finishes.push((id, now));
-                    }
-                }
-                if self.winner.is_none() {
-                    self.winner = self
-                        .finishes
-                        .iter()
-                        .min_by_key(|(_, t)| *t)
-                        .map(|(id, _)| id.clone());
-                }
-                drop(actors);
-                self.info_with(access, w).map(ScenarioReply::Info)
-            }
             ScenarioCommand::StoryTick {
                 time: now,
                 racing,
@@ -174,24 +129,6 @@ impl ScenarioFleet {
                 self.apply_force_zone(access, actor, at, life)?;
                 Ok(ScenarioReply::Empty)
             }
-            ScenarioCommand::Placement { actor, ground_item } => {
-                let kind = if ground_item {
-                    PlacementKind::Ground
-                } else {
-                    PlacementKind::Mines
-                };
-                self.item_placements(access, w, actor?, kind)
-                    .map(ScenarioReply::Placements)
-            }
-            ScenarioCommand::TrapAssignments(assignments) => {
-                if let Some(slots) = assignments {
-                    self.assign_traps(slots?)?;
-                }
-                Ok(ScenarioReply::TrapAssigned(self.trap_actors.is_some()))
-            }
-            ScenarioCommand::Trap { actor, active } => self
-                .claim_trap(access, w, actor?, active)
-                .map(ScenarioReply::Trap),
             ScenarioCommand::Unknown => Err("Unknown scenario command"),
         }
     }

@@ -53,7 +53,7 @@ impl BevyRenderer {
     pub fn story_fleet_command(
         &mut self,
         id: u32,
-        cmd: openkart_rules::scenario_ai::ScenarioRequest<'static>,
+        cmd: openkart_rules::scenario_ai::ScenarioRequest,
     ) -> Result<openkart_rules::scenario_ai::ScenarioResponse, RuntimeError> {
         crate::race_modes::scenario_command(&mut *self.main_world()?, id, cmd)
     }
