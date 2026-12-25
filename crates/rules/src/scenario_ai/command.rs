@@ -70,11 +70,10 @@ impl ScenarioFleet {
                 self.info_with(access, w).map(ScenarioReply::Info)
             }
             ScenarioCommand::StoryTick {
-                time,
+                time: now,
                 racing,
                 interaction,
             } => {
-                let now = time?;
                 // Mission time is relative to GO. A second input delivery can
                 // observe the same instant without advancing the fleet again.
                 if self.contacts_at != Some(now) {
@@ -88,14 +87,14 @@ impl ScenarioFleet {
             }
             ScenarioCommand::Boost { actor, time, life } => {
                 let mut actors = access.phase(&self.actors)?;
-                let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
-                a.start_boost(time?, life);
+                let a = actors.get_mut(actor).ok_or("Foreign scenario actor")?;
+                a.start_boost(time, life);
                 Ok(ScenarioReply::Empty)
             }
             ScenarioCommand::Pull { actor, force } => {
                 let mut actors = access.phase(&self.actors)?;
-                let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
-                let force = force?.ai();
+                let a = actors.get_mut(actor).ok_or("Foreign scenario actor")?;
+                let force = force.ai();
                 if !force.length().is_finite() {
                     return Err("Invalid magnet force");
                 }
@@ -106,8 +105,7 @@ impl ScenarioFleet {
             }
             ScenarioCommand::ContactDrag { actor, until } => {
                 let mut actors = access.phase(&self.actors)?;
-                let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
-                let until = until?;
+                let a = actors.get_mut(actor).ok_or("Foreign scenario actor")?;
                 let now = a.last.unwrap_or_default();
                 if a.source.ex && now < until {
                     a.apply_speed_effect(SpeedSource::Contact, now, until);
@@ -122,8 +120,7 @@ impl ScenarioFleet {
                 until,
             } => {
                 let mut actors = access.phase(&self.actors)?;
-                let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
-                let (item, at, until) = (item?, at?, until?);
+                let a = actors.get_mut(actor).ok_or("Foreign scenario actor")?;
                 // Lightning and talismans are stationary hits with no authored
                 // kart node. They can overlap a speed factor without losing the stun.
                 if matches!(item, 111 | 137) {
@@ -146,10 +143,8 @@ impl ScenarioFleet {
                 event,
             } => {
                 let mut actors = access.phase(&self.actors)?;
-                let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
-                let item = item?;
-                let until = until?;
-                let now = at.unwrap_or(0).max(a.last.unwrap_or(0));
+                let a = actors.get_mut(actor).ok_or("Foreign scenario actor")?;
+                let now = at.max(a.last.unwrap_or(0));
                 if let Some(source) = SpeedSource::from_item(item, event, area, a.source.ex) {
                     a.apply_speed_effect(source, now, until);
                 }
@@ -158,8 +153,7 @@ impl ScenarioFleet {
             }
             ScenarioCommand::ClearItem { actor, item } => {
                 let mut actors = access.phase(&self.actors)?;
-                let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
-                let item = item?;
+                let a = actors.get_mut(actor).ok_or("Foreign scenario actor")?;
                 if matches!(item, 3 | 104 | 117) {
                     a.clear_speed_item(item);
                 }
@@ -167,8 +161,7 @@ impl ScenarioFleet {
             }
             ScenarioCommand::Affect { actor, effect } => {
                 let mut actors = access.phase(&self.actors)?;
-                let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
-                let effect = effect?;
+                let a = actors.get_mut(actor).ok_or("Foreign scenario actor")?;
                 if effect.until < effect.at {
                     return Err("Invalid scenario affect clock");
                 }
@@ -178,7 +171,7 @@ impl ScenarioFleet {
                 Ok(ScenarioReply::Empty)
             }
             ScenarioCommand::ForceZone { actor, at, life } => {
-                self.apply_force_zone(access, actor?, at?, life?)?;
+                self.apply_force_zone(access, actor, at, life)?;
                 Ok(ScenarioReply::Empty)
             }
             ScenarioCommand::Placement { actor, ground_item } => {

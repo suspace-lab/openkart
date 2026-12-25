@@ -160,15 +160,13 @@ pub struct Actor {
     // Ex path position before direct contact displacement or item animation.
     path_position: V,
 }
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone)]
 pub struct Effect {
     pub at: u32,
     pub until: u32,
     pub scene: u32,
     pub node: u32,
     pub banana: bool,
-    #[serde(default)]
     pub fall: bool,
     pub anchor: [f64; 16],
 }
@@ -224,49 +222,49 @@ enum ScenarioCommand<'a> {
         local: bool,
     },
     StoryTick {
-        time: Result<u32>,
+        time: u32,
         racing: bool,
         interaction: bool,
     },
     Boost {
-        actor: Result<usize>,
-        time: Result<u32>,
+        actor: usize,
+        time: u32,
         life: u32,
     },
     Pull {
-        actor: Result<usize>,
-        force: Result<V>,
+        actor: usize,
+        force: V,
     },
     ContactDrag {
-        actor: Result<usize>,
-        until: Result<u32>,
+        actor: usize,
+        until: u32,
     },
     Stop {
-        actor: Result<usize>,
-        item: Result<u32>,
-        at: Result<u32>,
-        until: Result<u32>,
+        actor: usize,
+        item: u32,
+        at: u32,
+        until: u32,
     },
     Item {
-        actor: Result<usize>,
-        item: Result<u32>,
-        until: Result<u32>,
-        at: Option<u32>,
+        actor: usize,
+        item: u32,
+        until: u32,
+        at: u32,
         area: bool,
         event: i64,
     },
     ClearItem {
-        actor: Result<usize>,
-        item: Result<u32>,
+        actor: usize,
+        item: u32,
     },
     Affect {
-        actor: Result<usize>,
-        effect: Result<Effect>,
+        actor: usize,
+        effect: Effect,
     },
     ForceZone {
-        actor: Result<usize>,
-        at: Result<f64>,
-        life: Result<f64>,
+        actor: usize,
+        at: f64,
+        life: f64,
     },
     Placement {
         actor: Result<usize>,
@@ -313,12 +311,11 @@ impl ScenarioResponse {
     }
 }
 
-// Live missions already have typed inputs. Use the same commands and actor
-// admission as the wire decoder without serializing a request or a reply.
+// Driving and item reactions enter the fleet only through typed requests.
 impl ScenarioRequest<'static> {
     pub fn story_tick(time: u32, racing: bool, interaction: bool) -> Self {
         Self(ScenarioCommand::StoryTick {
-            time: Ok(time),
+            time,
             racing,
             interaction,
         })
@@ -329,66 +326,53 @@ impl ScenarioRequest<'static> {
     }
 
     pub fn boost(actor: usize, time: u32, life: u32) -> Self {
-        Self(ScenarioCommand::Boost {
-            actor: Ok(actor),
-            time: Ok(time),
-            life,
-        })
+        Self(ScenarioCommand::Boost { actor, time, life })
     }
 
     pub fn pull(actor: usize, force: [f64; 3]) -> Self {
         Self(ScenarioCommand::Pull {
-            actor: Ok(actor),
-            force: Ok(V::read(&force)),
+            actor,
+            force: V::read(&force),
         })
     }
 
     pub fn contact_drag(actor: usize, until: u32) -> Self {
-        Self(ScenarioCommand::ContactDrag {
-            actor: Ok(actor),
-            until: Ok(until),
-        })
+        Self(ScenarioCommand::ContactDrag { actor, until })
     }
 
     pub fn stop(actor: usize, item: u32, at: u32, until: u32) -> Self {
         Self(ScenarioCommand::Stop {
-            actor: Ok(actor),
-            item: Ok(item),
-            at: Ok(at),
-            until: Ok(until),
+            actor,
+            item,
+            at,
+            until,
         })
     }
 
     pub fn item(actor: usize, item: u32, at: u32, until: u32, area: bool, event: u64) -> Self {
         Self(ScenarioCommand::Item {
-            actor: Ok(actor),
-            item: Ok(item),
-            at: Some(at),
-            until: Ok(until),
+            actor,
+            item,
+            at,
+            until,
             area,
             event: i64::try_from(event).unwrap_or(-1),
         })
     }
 
     pub fn clear_item(actor: usize, item: u32) -> Self {
-        Self(ScenarioCommand::ClearItem {
-            actor: Ok(actor),
-            item: Ok(item),
-        })
+        Self(ScenarioCommand::ClearItem { actor, item })
     }
 
     pub fn affect(actor: usize, effect: Effect) -> Self {
-        Self(ScenarioCommand::Affect {
-            actor: Ok(actor),
-            effect: Ok(effect),
-        })
+        Self(ScenarioCommand::Affect { actor, effect })
     }
 
     pub fn force_zone(actor: usize, at: u32, life: u32) -> Self {
         Self(ScenarioCommand::ForceZone {
-            actor: Ok(actor),
-            at: Ok(at.into()),
-            life: Ok(life.into()),
+            actor,
+            at: at.into(),
+            life: life.into(),
         })
     }
 }
@@ -416,10 +400,6 @@ impl<'a> ScenarioCommand<'a> {
                 .map(|index| index as usize)
                 .ok_or(error)
         };
-        let actor = || index("Missing scenario actor");
-        let item = || crate::json_number::u32(&command["item"]);
-        let time = || checked_time(command, "time");
-        let until = || checked_time(command, "until");
         match op {
             "configure" => Self::Configure(ConfigurationPatch::read(&command["config"])),
             "initialize" => Self::Initialize,
@@ -432,7 +412,7 @@ impl<'a> ScenarioCommand<'a> {
                     Some("blocked") => ReceiveAction::Blocked,
                     _ => ReceiveAction::Other,
                 },
-                item: item(),
+                item: crate::json_number::u32(&command["item"]),
                 targets: command["targets"]
                     .as_array()
                     .into_iter()
@@ -442,60 +422,8 @@ impl<'a> ScenarioCommand<'a> {
             },
             "cleared-ufo" => Self::ClearedUfo,
             "finish" => Self::Finish {
-                now: time(),
+                now: checked_time(command, "time"),
                 local: command["local"] == true,
-            },
-            "story-tick" => Self::StoryTick {
-                time: time(),
-                racing: command["racing"] == true,
-                interaction: command["interaction"] == true,
-            },
-            "boost" => Self::Boost {
-                life: command["life"]
-                    .as_u64()
-                    .and_then(|n| n.try_into().ok())
-                    .unwrap_or(3000),
-                actor: actor(),
-                time: time(),
-            },
-            "pull" => Self::Pull {
-                actor: actor(),
-                force: vector(&command["force"]),
-            },
-            "contact-drag" => Self::ContactDrag {
-                actor: actor(),
-                until: until(),
-            },
-            "stop" => Self::Stop {
-                actor: actor(),
-                item: item().ok_or("Missing scenario item"),
-                at: crate::json_number::u32(&command["at"]).ok_or("Missing scenario stop time"),
-                until: until(),
-            },
-            "item" => Self::Item {
-                actor: actor(),
-                item: item().ok_or("Missing scenario item"),
-                until: until(),
-                at: crate::json_number::u32(&command["at"]),
-                area: command["phase"] == "area",
-                event: command["eventId"].as_i64().unwrap_or(-1),
-            },
-            "clear-item" => Self::ClearItem {
-                actor: actor(),
-                item: item().ok_or("Missing scenario item"),
-            },
-            "affect" => Self::Affect {
-                actor: actor(),
-                effect: serde_json::from_value(command["effect"].clone())
-                    .map_err(|_| "Invalid scenario affect"),
-            },
-            "force-zone" => Self::ForceZone {
-                actor: index("Invalid force-zone actor"),
-                at: command["at"].as_f64().ok_or("Missing force-zone time"),
-                life: command["life"]
-                    .as_f64()
-                    .filter(|value| *value > 0.)
-                    .ok_or("Invalid force-zone life"),
             },
             "mine-placements" | "ground-item-placement" => Self::Placement {
                 actor: index("Invalid mine actor"),
@@ -664,9 +592,6 @@ fn checked_time(v: &Value, key: &str) -> Result<u32> {
         .filter(|n| *n <= u32::MAX as u64)
         .map(|n| n as u32)
         .ok_or("Invalid AI clock")
-}
-fn vector(v: &Value) -> Result<V> {
-    serde_json::from_value(v.clone()).map_err(|_| "Invalid AI vector")
 }
 const MAX_DRIVERS: usize = 7;
 

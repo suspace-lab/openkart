@@ -233,6 +233,21 @@
 
 - 过线、领先距离和[道具判定](../crates/race-host/src/story/items.rs)共用本步的 [ScenarioObservation](../crates/rules/src/scenario_ai/view.rs)。车辆位置、朝向、路线和 Ex 标记直接来自观测。道具定位和受击动作共用 `kart_anchor`，保留各自的直立处理。
 - NPC 加速、磁铁拉力和[命中反应](../crates/race-host/src/story/items/motion.rs)在取完观测后送回同一车队。NPC 使用发车后的比赛时间，玩家继续走本地驾驶接口。道具不触发额外的车队推进。
-- 车队创建时仍读取关卡配置。通用模式命令仍可解析 JSON，两种输入共用[规则分发](../crates/rules/src/scenario_ai/command.rs)。正式比赛不再逐帧编码、解析整队数据或 NPC 道具指令。
+- 车队创建时仍读取关卡配置。车队推进和 NPC 道具反应统一由[规则核心](../crates/rules/src/scenario_ai/command.rs)处理。正式比赛不再逐帧编码、解析整队数据或 NPC 道具指令。
 
 [引擎回归](../crates/race-engine/src/race/modes/mod.rs)检查重复时间、无效车位、加速和通用观测的一致性。[剧情实包回归](../crates/race-host/src/story/outcomes.rs)检查比赛结果和车辆接触。[道具测试](../crates/race-host/src/story/items/stage_tests.rs)和[受击测试](../crates/race-host/src/story/items/motion.rs)直接使用比赛返回的车辆数据。
+
+## B5.7.6.1　驾驶和道具测试使用正式接口
+
+[剧情比赛](../crates/race-host/src/story.rs)和[规则测试](../crates/rules/src/scenario_ai/context_tests.rs)都通过 [ScenarioRequest](../crates/rules/src/scenario_ai/mod.rs) 传递驾驶和道具指令。下表中的旧 JSON 命令在剧情车队中均返回 `Unknown scenario command`。其他模式的同名命令不受影响。
+
+| 行为 | 正式入口 | 已删除的 JSON 命令 |
+| --- | --- | --- |
+| 推进车队并取得本步观测 | `story_tick` | `story-tick` |
+| 加速、磁铁拉力、强制移动 | `boost`、`pull`、`force_zone` | `boost`、`pull`、`force-zone` |
+| 接触减速、停车、受击动作 | `contact_drag`、`stop`、`affect` | `contact-drag`、`stop`、`affect` |
+| 施加和清除道具速度效果 | `item`、`clear_item` | `item`、`clear-item` |
+
+[规则分发](../crates/rules/src/scenario_ai/command.rs)仍检查车位、磁铁拉力、强制移动时长和受击时间。回归覆盖旧命令拒绝、无效输入不打断加速、同一时刻重复推进、接触、受击和恢复。分阶段回调测试直接比较车辆观测、课程结果和表现输入的逐位值。
+
+保留的 12 个 JSON 命令分为三组。初始化与查询包括 `configure`、`initialize`、`reset`、`info`、`observe`。课程判定包括 `receive`、`cleared-ufo`、`finish`。道具落点和陷阱包括 `mine-placements`、`ground-item-placement`、`trap-assignments`、`trap`。关卡加载配置和观测序列化也继续保留。

@@ -2,6 +2,83 @@ use super::test_fixtures::{license_trap_fixture, setup, setup_route};
 use super::*;
 use bevy_ecs::{prelude::World, system::SystemState};
 
+impl ScenarioFleet {
+    fn send(&mut self, request: ScenarioRequest<'_>) -> ScenarioResponse {
+        core::with_ecs_world(|world| self.apply_in_world(world, request)).unwrap()
+    }
+
+    fn tick(&mut self, time: u32, racing: bool, interaction: bool) -> Vec<ScenarioObservation> {
+        self.send(ScenarioRequest::story_tick(time, racing, interaction))
+            .into_observations()
+            .unwrap()
+    }
+}
+
+#[test]
+fn driving_and_item_commands_are_not_admitted_from_json() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    for op in [
+        "story-tick",
+        "boost",
+        "pull",
+        "contact-drag",
+        "stop",
+        "item",
+        "clear-item",
+        "affect",
+        "force-zone",
+    ] {
+        assert_eq!(
+            fleet.command_in_world(&mut app, &json!({"op": op})),
+            Err("Unknown scenario command"),
+            "{op}"
+        );
+    }
+}
+
+#[test]
+fn typed_reactions_reject_invalid_inputs_without_cancelling_boost() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    fleet
+        .apply_in_world(&mut app, ScenarioRequest::boost(0, 100, 3000))
+        .unwrap();
+    for (request, error) in [
+        (
+            ScenarioRequest::pull(0, [0., f64::NAN, 0.]),
+            "Invalid magnet force",
+        ),
+        (
+            ScenarioRequest::force_zone(0, 100, 0),
+            "Invalid force-zone life",
+        ),
+        (
+            ScenarioRequest::affect(
+                0,
+                Effect {
+                    at: 100,
+                    until: 99,
+                    scene: 1,
+                    node: 0,
+                    banana: false,
+                    fall: true,
+                    anchor: [0.; 16],
+                },
+            ),
+            "Invalid scenario affect clock",
+        ),
+    ] {
+        assert_eq!(fleet.apply_in_world(&mut app, request).err(), Some(error));
+    }
+    let rows = fleet
+        .apply_in_world(&mut app, ScenarioRequest::observe())
+        .unwrap()
+        .into_observations()
+        .unwrap();
+    assert!(rows[0].boosting());
+}
+
 fn set_position(fleet: &ScenarioFleet, index: usize, position: V) {
     let mut actors = fleet.actors.phase().unwrap();
     let actor = &mut actors[index];
@@ -109,9 +186,7 @@ fn school_route_boost_applies_only_to_the_teammate_during_countdown() {
         assert!(!actors[0].boosted(3609));
         assert!(!actors[1].boosted(500));
         drop(actors);
-        fleet
-            .command(&json!({"op":"boost","index":1,"time":1000,"life":4500}))
-            .unwrap();
+        fleet.send(ScenarioRequest::boost(1, 1000, 4500));
         let actors = fleet.actors.phase().unwrap();
         assert!(actors[1].boosted(5500));
         assert!(!actors[1].boosted(5501));
@@ -170,9 +245,7 @@ fn native_actor_indices_accept_exact_json_numbers_and_reject_fractional_values()
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
-        fleet
-            .command(&json!({"op":"boost","index":0,"time":100}))
-            .unwrap();
+        fleet.send(ScenarioRequest::boost(0, 100, 3000));
         let integer = fleet
             .command(&json!({"op":"trap","index":0,"phase":2}))
             .unwrap();
@@ -217,43 +290,23 @@ fn fallback_stop_ends_at_deadline_and_yields_to_active_speed_effects() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
-        fleet
-            .command(&json!({"op":"story-tick","time":100}))
-            .unwrap();
+        fleet.tick(100, false, false);
         fleet.actors.phase().unwrap()[0].shared.state.speed = 5.;
-        fleet
-            .command(&json!({"op":"stop","index":0,"item":113,"at":100,"until":132}))
-            .unwrap();
-        fleet
-            .command(&json!({"op":"story-tick","time":116}))
-            .unwrap();
+        fleet.send(ScenarioRequest::stop(0, 113, 100, 132));
+        fleet.tick(116, false, false);
         assert_eq!(fleet.actors.phase().unwrap()[0].shared.state.speed, 0.);
-        fleet
-            .command(&json!({"op":"story-tick","time":132}))
-            .unwrap();
+        fleet.tick(132, false, false);
         assert!(fleet.actors.phase().unwrap()[0].shared.state.speed > 0.);
-        fleet
-            .command(&json!({"op":"item","index":0,"item":3,"at":132,"until":164}))
-            .unwrap();
-        fleet
-            .command(&json!({"op":"stop","index":0,"item":113,"at":132,"until":212}))
-            .unwrap();
+        fleet.send(ScenarioRequest::item(0, 3, 132, 164, false, 1));
+        fleet.send(ScenarioRequest::stop(0, 113, 132, 212));
         for time in [148, 164] {
-            fleet
-                .command(&json!({"op":"story-tick","time":time}))
-                .unwrap();
+            fleet.tick(time, false, false);
             assert!(fleet.actors.phase().unwrap()[0].shared.state.speed > 0.);
         }
-        fleet
-            .command(&json!({"op":"story-tick","time":180}))
-            .unwrap();
+        fleet.tick(180, false, false);
         assert_eq!(fleet.actors.phase().unwrap()[0].shared.state.speed, 0.);
-        fleet
-            .command(&json!({"op":"clear-item","index":0,"item":3}))
-            .unwrap();
-        fleet
-            .command(&json!({"op":"story-tick","time":196}))
-            .unwrap();
+        fleet.send(ScenarioRequest::clear_item(0, 3));
+        fleet.tick(196, false, false);
         assert!(fleet.actors.phase().unwrap()[0].shared.state.speed > 0.);
     });
 }
@@ -263,7 +316,7 @@ fn scenario_pose_and_actor_input_preserve_east_west_and_tilt() {
     use openkart_simulation::kart_basis::basis;
 
     let mut app = World::new();
-    let mut fleet = setup(&mut app);
+    let fleet = setup(&mut app);
     let half = std::f64::consts::FRAC_1_SQRT_2;
     let close = |actual: &[f64], expected: &[f64]| {
         assert_eq!(actual.len(), expected.len());
@@ -315,9 +368,8 @@ fn scenario_pose_and_actor_input_preserve_east_west_and_tilt() {
                 close(&input[20..23], &forward);
                 close(&input[24..27], &forward);
             });
-            let observed = fleet.command(&json!({"op":"observe"})).unwrap();
-            for (column, field) in [(0, "itemRight"), (2, "itemUp")] {
-                let actual: [f64; 3] = serde_json::from_value(observed[0][field].clone()).unwrap();
+            let observed = fleet.observe().unwrap();
+            for (column, actual) in [(0, observed[0].item_right), (2, observed[0].item_up)] {
                 close(
                     &actual,
                     &[rows[0][column], rows[1][column], rows[2][column]],
@@ -342,9 +394,7 @@ fn force_zone_caches_entry_velocity_and_expires_at_the_affect_deadline() {
             let actor = &mut actors[0];
             actor.shared.state.velocity = axis(&actor.shared.state.matrix, 1).scale(-10.);
         }
-        fleet
-            .command(&json!({"op":"force-zone","index":0,"at":100,"life":500}))
-            .unwrap();
+        fleet.send(ScenarioRequest::force_zone(0, 100, 500));
         let mut actors = fleet.actors.phase().unwrap();
         let actor = &mut actors[0];
         let (start, end, _) = actor.force_zone.unwrap();
@@ -385,25 +435,20 @@ fn story_tick_applies_player_impulse_once_and_starts_push_on_next_drive() {
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
         incoming_player();
-        let tick = |time, racing, interaction| {
-            json!({
-                "op":"story-tick", "time":time, "racing":racing, "interaction":interaction
-            })
-        };
         let speed = || core::buffer(1, 0, 0, 3, 1, None).unwrap()[0];
-        fleet.command(&tick(0, false, true)).unwrap();
-        fleet.command(&tick(10, true, false)).unwrap();
+        fleet.tick(0, false, true);
+        fleet.tick(10, true, false);
         assert_eq!(speed(), 10.);
-        let hit = fleet.command(&tick(20, true, true)).unwrap();
+        let hit = fleet.tick(20, true, true);
         assert_eq!(fleet.contacts, 1);
         assert!((speed() - 3.).abs() < 1e-4);
-        assert_eq!(hit[0]["contactAt"], 0);
-        fleet.command(&tick(20, true, true)).unwrap();
+        assert_eq!(hit[0].contact_at, Some(0));
+        fleet.tick(20, true, true);
         assert_eq!(fleet.contacts, 1);
-        let next = fleet.command(&tick(30, true, true)).unwrap();
-        assert_eq!(next[0]["contactAt"], 30);
+        let next = fleet.tick(30, true, true);
+        assert_eq!(next[0].contact_at, Some(30));
         assert_eq!(fleet.contacts, 2);
-        fleet.command(&tick(40, false, true)).unwrap();
+        fleet.tick(40, false, true);
         assert_eq!(fleet.contacts, 2);
     });
 }
@@ -977,9 +1022,18 @@ fn late_hits_sample_shared_motion_at_each_actor_age_and_return_to_ground() {
             1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 4., 5., 2., 1.,
         ];
         for (index, at) in [(0, 10000), (1, 10400)] {
-            fleet.command(&json!({"op":"affect","index":index,
-                "effect":{"at":at,"until":at+2500,"scene":9,"node":4,"banana":false,"anchor":anchor}
-            })).unwrap();
+            fleet.send(ScenarioRequest::affect(
+                index,
+                Effect {
+                    at,
+                    until: at + 2500,
+                    scene: 9,
+                    node: 4,
+                    banana: false,
+                    anchor,
+                    fall: false,
+                },
+            ));
         }
         let mut actors = fleet.actors.phase().unwrap();
         for (actor, age) in actors.iter_mut().zip([600., 200.]).take(2) {
@@ -1006,9 +1060,7 @@ fn magnet_pulls_for_one_tick_and_never_starts_a_booster() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
-        fleet
-            .command(&json!({"op":"story-tick","time":100}))
-            .unwrap();
+        fleet.tick(100, false, false);
         let (before, force, mass, accel) = {
             let actors = fleet.actors.phase().unwrap();
             let a = &actors[0];
@@ -1019,12 +1071,8 @@ fn magnet_pulls_for_one_tick_and_never_starts_a_booster() {
                 a.source.accel,
             )
         };
-        fleet
-            .command(&json!({"op":"pull","index":0,"force":{"x":force.x,"y":force.y,"z":force.z}}))
-            .unwrap();
-        fleet
-            .command(&json!({"op":"story-tick","time":116}))
-            .unwrap();
+        fleet.send(ScenarioRequest::pull(0, force.values()));
+        fleet.tick(116, false, false);
         let actors = fleet.actors.phase().unwrap();
         let actor = &actors[0];
         assert!(actor.pull.is_none() && actor.boost.is_none());
@@ -1038,20 +1086,15 @@ fn route_slowdowns_limit_cruise_without_scaling_low_speed_or_recovery() {
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
         let mut now = 100;
-        fleet
-            .command(&json!({"op":"story-tick","time":now}))
-            .unwrap();
+        fleet.tick(now, false, false);
         for item in [3, 99, 108, 112, 131, 132, 136] {
-            let hit =
-                json!({"op":"item","index":0,"item":item,"eventId":7,"at":now,"until":now+48});
-            fleet.command(&hit).unwrap();
-            fleet.command(&hit).unwrap();
+            let hit = || ScenarioRequest::item(0, item, now, now + 48, false, 7);
+            fleet.send(hit());
+            fleet.send(hit());
             for (speed, expected) in [(2., 2.032), (9., 5.), (5., 5.032)] {
                 fleet.actors.phase().unwrap()[0].shared.state.speed = speed;
                 now += 16;
-                fleet
-                    .command(&json!({"op":"story-tick","time":now}))
-                    .unwrap();
+                fleet.tick(now, false, false);
                 let actors = fleet.actors.phase().unwrap();
                 let a = &actors[0];
                 assert!(
@@ -1069,32 +1112,20 @@ fn route_ufo_clamps_once_when_boost_crosses_the_limit_then_emp_releases_it() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
-        fleet
-            .command(&json!({"op":"story-tick","time":100}))
-            .unwrap();
-        fleet
-            .command(&json!({"op":"boost","index":0,"time":100,"life":500}))
-            .unwrap();
+        fleet.tick(100, false, false);
+        fleet.send(ScenarioRequest::boost(0, 100, 500));
         fleet.actors.phase().unwrap()[0].shared.state.speed = 5.;
         for until in [132, 500] {
-            fleet
-                .command(&json!({"op":"item","index":0,"item":3,"at":100,"until":until}))
-                .unwrap();
+            fleet.send(ScenarioRequest::item(0, 3, 100, until, false, 1));
         }
         for (time, expected) in [(116, 5.032), (132, 5.), (148, 5.032)] {
-            fleet
-                .command(&json!({"op":"story-tick","time":time}))
-                .unwrap();
+            fleet.tick(time, false, false);
             let actors = fleet.actors.phase().unwrap();
             assert!((actors[0].shared.state.speed - expected).abs() < 0.001);
             assert!(actors[0].boosted(time));
         }
-        fleet
-            .command(&json!({"op":"clear-item","index":0,"item":3}))
-            .unwrap();
-        fleet
-            .command(&json!({"op":"story-tick","time":164}))
-            .unwrap();
+        fleet.send(ScenarioRequest::clear_item(0, 3));
+        fleet.tick(164, false, false);
         let actors = fleet.actors.phase().unwrap();
         assert!(actors[0]
             .speed_effects
@@ -1110,9 +1141,7 @@ fn route_area_ufo_and_lockdown_do_not_change_ordinary_driving() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
-        fleet
-            .command(&json!({"op":"story-tick","time":100}))
-            .unwrap();
+        fleet.tick(100, false, false);
         fleet.actors.phase().unwrap()[0].shared.state.speed = 5.;
         for (item, phase) in [
             (26, "hit"),
@@ -1121,14 +1150,16 @@ fn route_area_ufo_and_lockdown_do_not_change_ordinary_driving() {
             (104, "sub"),
             (117, "sub"),
         ] {
-            fleet
-                .command(&json!({"op":"item","index":0,"item":item,"phase":phase,
-                "eventId":1,"at":100,"until":3100}))
-                .unwrap();
+            fleet.send(ScenarioRequest::item(
+                0,
+                item,
+                100,
+                3100,
+                phase == "area",
+                1,
+            ));
         }
-        fleet
-            .command(&json!({"op":"story-tick","time":116}))
-            .unwrap();
+        fleet.tick(116, false, false);
         let actors = fleet.actors.phase().unwrap();
         let a = &actors[0];
         assert!(a.speed_effects.is_empty());
@@ -1144,11 +1175,7 @@ fn ex_lockdown_clear_waits_for_the_other_rocket() {
     core::in_world(&mut app, || {
         fleet.actors.phase().unwrap()[0].source.ex = true;
         for item in [104, 117] {
-            fleet
-                .command(
-                    &json!({"op":"item","index":0,"item":item,"eventId":7,"at":0,"until":3000}),
-                )
-                .unwrap();
+            fleet.send(ScenarioRequest::item(0, item, 0, 3000, false, 7));
         }
         assert_eq!(
             fleet.actors.phase().unwrap()[0]
@@ -1158,9 +1185,7 @@ fn ex_lockdown_clear_waits_for_the_other_rocket() {
             1.
         );
         for (item, remaining) in [(117, 1), (117, 1), (104, 0)] {
-            fleet
-                .command(&json!({"op":"clear-item","index":0,"item":item}))
-                .unwrap();
+            fleet.send(ScenarioRequest::clear_item(0, item));
             let mut actors = fleet.actors.phase().unwrap();
             let a = &mut actors[0];
             assert_eq!(a.speed_effects.len(), remaining);
@@ -1176,14 +1201,14 @@ fn ex_lockdown_waits_for_the_last_cast_before_resuming_drag_recovery() {
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
         fleet.actors.phase().unwrap()[0].source.ex = true;
-        let hit = |item, id, until| json!({"op":"item","index":0,"item":item,"eventId":id,"at":0,"until":until});
+        let hit = |item, id, until| ScenarioRequest::item(0, item, 0, until, false, id);
         for cmd in [
             hit(104, 1, 200),
             hit(104, 2, 300),
             hit(117, 1, 400),
             hit(117, 1, 400),
         ] {
-            fleet.command(&cmd).unwrap();
+            fleet.send(cmd);
         }
         {
             let actors = fleet.actors.phase().unwrap();
@@ -1191,7 +1216,7 @@ fn ex_lockdown_waits_for_the_last_cast_before_resuming_drag_recovery() {
             assert_eq!(a.speed_effects.len(), 3);
             assert_eq!(a.shared.state.acceleration_eased_factor, 1.);
         }
-        fleet.command(&hit(112, 3, 100)).unwrap();
+        fleet.send(hit(112, 3, 100));
         let mut actors = fleet.actors.phase().unwrap();
         let a = &mut actors[0];
         for now in [99, 100, 200, 300, 399] {
@@ -1208,33 +1233,27 @@ fn route_each_expiry_resets_the_current_limit_and_emp_only_removes_ufo() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
-        let hit = |item, at, until| json!({"op":"item","index":0,"item":item,"eventId":1,"at":at,"until":until});
-        let emp = json!({"op":"clear-item","index":0,"item":3});
+        let hit = |item, at, until| ScenarioRequest::item(0, item, at, until, false, 1);
+        let emp = || ScenarioRequest::clear_item(0, 3);
         let limit = |fleet: &ScenarioFleet| fleet.actors.phase().unwrap()[0].route_limit;
-        fleet
-            .command(&json!({"op":"story-tick","time":100}))
-            .unwrap();
-        fleet.command(&hit(112, 100, 132)).unwrap();
-        fleet.command(&hit(3, 100, 164)).unwrap();
+        fleet.tick(100, false, false);
+        fleet.send(hit(112, 100, 132));
+        fleet.send(hit(3, 100, 164));
         assert_eq!(limit(&fleet), Some(2.5));
-        fleet
-            .command(&json!({"op":"story-tick","time":132}))
-            .unwrap();
+        fleet.tick(132, false, false);
         assert_eq!(limit(&fleet), None);
         // The UFO is still active, so its expiry restores even a newer limit.
-        fleet.command(&hit(99, 132, 196)).unwrap();
+        fleet.send(hit(99, 132, 196));
         assert_eq!(limit(&fleet), Some(5.));
-        fleet
-            .command(&json!({"op":"story-tick","time":164}))
-            .unwrap();
+        fleet.tick(164, false, false);
         assert_eq!(limit(&fleet), None);
-        fleet.command(&hit(131, 164, 220)).unwrap();
-        fleet.command(&emp).unwrap();
+        fleet.send(hit(131, 164, 220));
+        fleet.send(emp());
         assert_eq!(limit(&fleet), Some(5.));
-        fleet.command(&hit(26, 164, 300)).unwrap();
-        fleet.command(&hit(3, 164, 250)).unwrap();
+        fleet.send(hit(26, 164, 300));
+        fleet.send(hit(3, 164, 250));
         assert_eq!(limit(&fleet), Some(2.5));
-        fleet.command(&emp).unwrap();
+        fleet.send(emp());
         assert_eq!(limit(&fleet), None);
         let actors = fleet.actors.phase().unwrap();
         assert!(actors[0]
@@ -1252,11 +1271,7 @@ fn ex_ufo_and_rockets_keep_independent_drag_and_eased_recovery() {
     core::in_world(&mut app, || {
         fleet.actors.phase().unwrap()[0].source.ex = true;
         for (item, until) in [(3, 100), (131, 200), (132, 300)] {
-            fleet
-                .command(
-                    &json!({"op":"item","index":0,"item":item,"eventId":1,"at":0,"until":until}),
-                )
-                .unwrap();
+            fleet.send(ScenarioRequest::item(0, item, 0, until, false, 1));
         }
         let mut actors = fleet.actors.phase().unwrap();
         let a = &mut actors[0];
@@ -1277,27 +1292,19 @@ fn route_snowmen_limit_boost_then_restore_the_base_cap_on_first_expiry() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
-        fleet
-            .command(&json!({"op":"story-tick","time":100}))
-            .unwrap();
-        fleet
-            .command(&json!({"op":"boost","index":0,"time":100,"life":500}))
-            .unwrap();
+        fleet.tick(100, false, false);
+        fleet.send(ScenarioRequest::boost(0, 100, 500));
         fleet.actors.phase().unwrap()[0].shared.state.speed = 12.;
-        fleet
-            .command(&json!({"op":"contact-drag","index":0,"until":500}))
-            .unwrap();
-        let hit = |id, at, until| json!({"op":"item","index":0,"item":112,"at":at,"until":until,"eventId":id});
+        fleet.send(ScenarioRequest::contact_drag(0, 500));
+        let hit = |id, at, until| ScenarioRequest::item(0, 112, at, until, false, id);
         for _ in 0..2 {
-            fleet.command(&hit(1, 100, 164)).unwrap();
+            fleet.send(hit(1, 100, 164));
         }
         for (time, expected) in [(116, 5.), (132, 5.032), (148, 2.5), (164, 2.532)] {
             if time == 148 {
-                fleet.command(&hit(2, 132, 300)).unwrap();
+                fleet.send(hit(2, 132, 300));
             }
-            fleet
-                .command(&json!({"op":"story-tick","time":time}))
-                .unwrap();
+            fleet.tick(time, false, false);
             let actors = fleet.actors.phase().unwrap();
             let a = &actors[0];
             assert!(
@@ -1310,9 +1317,7 @@ fn route_snowmen_limit_boost_then_restore_the_base_cap_on_first_expiry() {
         }
         // The second shrink is still visible but no longer limits speed.
         fleet.actors.phase().unwrap()[0].shared.state.speed = 9.;
-        fleet
-            .command(&json!({"op":"story-tick","time":180}))
-            .unwrap();
+        fleet.tick(180, false, false);
         let actors = fleet.actors.phase().unwrap();
         assert!(actors[0].shared.state.speed > 9.);
         assert_eq!(actors[0].item_basis(180, None).unwrap()[0], 0.5);
@@ -1325,9 +1330,9 @@ fn ex_snowmen_stack_by_cast_and_recover_independently_of_contact_drag() {
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
         fleet.actors.phase().unwrap()[0].source.ex = true;
-        let hit = |item, id, at, until| json!({"op":"item","index":0,"item":item,"at":at,"until":until,"eventId":id});
-        let contact = |until| json!({"op":"contact-drag","index":0,"until":until});
-        fleet.command(&contact(100)).unwrap();
+        let hit = |item, id, at, until| ScenarioRequest::item(0, item, at, until, false, id);
+        let contact = |until| ScenarioRequest::contact_drag(0, until);
+        fleet.send(contact(100));
         {
             let mut actors = fleet.actors.phase().unwrap();
             let a = &mut actors[0];
@@ -1342,7 +1347,7 @@ fn ex_snowmen_stack_by_cast_and_recover_independently_of_contact_drag() {
             hit(112, 5, 100, 300),
             hit(112, 6, 100, 400),
         ] {
-            fleet.command(&cmd).unwrap();
+            fleet.send(cmd);
         }
         let mut actors = fleet.actors.phase().unwrap();
         let a = &mut actors[0];
@@ -1369,9 +1374,18 @@ fn item_hits_use_route_gravity_and_independent_shrink_and_stun_timers() {
         let anchor = [
             1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 4., 5., 2., 1.,
         ];
-        fleet.command(&json!({"op":"affect","index":0,
-            "effect":{"at":100,"until":1100,"scene":9,"node":4,"banana":false,"anchor":anchor,"fall":true}
-        })).unwrap();
+        fleet.send(ScenarioRequest::affect(
+            0,
+            Effect {
+                at: 100,
+                until: 1100,
+                scene: 9,
+                node: 4,
+                banana: false,
+                anchor,
+                fall: true,
+            },
+        ));
         {
             let mut actors = fleet.actors.phase().unwrap();
             let actor = &mut actors[0];
@@ -1389,20 +1403,14 @@ fn item_hits_use_route_gravity_and_independent_shrink_and_stun_timers() {
             assert!(actor.affect_basis.is_none());
         }
         for (id, until) in [(3, 4200), (112, 2500)] {
-            fleet
-                .command(&json!({"op":"item","index":0,"item":id,"at":1200,"until":until}))
-                .unwrap();
+            fleet.send(ScenarioRequest::item(0, id, 1200, until, false, 1));
         }
         for (id, until) in [(111, 1800), (137, 2000)] {
-            fleet
-                .command(&json!({"op":"stop","index":0,"item":id,"at":1200,"until":until}))
-                .unwrap();
+            fleet.send(ScenarioRequest::stop(0, id, 1200, until));
             assert_eq!(fleet.actors.phase().unwrap()[0].stun_until, until);
         }
-        let observation = fleet
-            .command(&json!({"op":"story-tick","time":1300}))
-            .unwrap();
-        assert_eq!(observation[0]["itemActive"], false);
+        let observation = fleet.tick(1300, false, false);
+        assert!(!observation[0].item_active);
         let actors = fleet.actors.phase().unwrap();
         let actor = &actors[0];
         assert_eq!(actor.shared.state.speed, 0.);
@@ -1420,9 +1428,22 @@ fn affect_is_inactive_before_first_animation_sample() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
-        fleet.command(&json!({"op":"affect","index":0,"effect":{"at":0,"until":1000,"scene":1,"node":0,"banana":false,"anchor":[1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.]}})).unwrap();
-        let observation = json!(fleet.observe().unwrap());
-        assert_eq!(observation[0]["itemActive"], false);
+        fleet.send(ScenarioRequest::affect(
+            0,
+            Effect {
+                at: 0,
+                until: 1000,
+                scene: 1,
+                node: 0,
+                banana: false,
+                fall: false,
+                anchor: [
+                    1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+                ],
+            },
+        ));
+        let observation = fleet.observe().unwrap();
+        assert!(!observation[0].item_active);
     });
 }
 #[test]
@@ -1482,29 +1503,34 @@ fn resident_affect_uses_ai_presentation_once_and_preserves_motion_history() {
         .actor_input(&fleet, 999, 200, Some(scaled))
         .is_none());
 }
-type Results = (
-    Vec<Result<Value>>,
-    Vec<(Result<()>, String, String, [u64; 64])>,
-);
+type Results = Vec<(
+    Result<()>,
+    Vec<ScenarioObservation>,
+    ScenarioInfo,
+    [u64; 64],
+)>;
 fn run_fixture(native: bool) -> Results {
     // Compare persistent scheduled queries with freshly acquired World access.
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     let mut access = SystemState::<(ScenarioParams, core::KernelParams)>::new(&mut app);
-    let mut commands = Vec::new();
     let mut observations = Vec::new();
-    for cmd in [
-        json!({"op":"boost","index":0,"time":100}),
-        json!({"op":"stop","index":0,"item":113,"at":100,"until":300}),
-        json!({"op":"pull","index":0,"force":{"x":1.,"y":0.,"z":0.}}),
-        json!({"op":"receive","item":0,"action":"hit","targets":["ai-0"]}),
+    let receive = json!({"op":"receive","item":0,"action":"hit","targets":["ai-0"]});
+    for request in [
+        ScenarioRequest::boost(0, 100, 3000),
+        ScenarioRequest::stop(0, 113, 100, 300),
+        ScenarioRequest::pull(0, [1., 0., 0.]),
+        ScenarioRequest::from_wire(&receive),
     ] {
-        commands.push(if native {
+        let result = if native {
             let (mut params, mut kernel) = access.get_mut(&mut app);
-            params.command(&mut fleet, &mut kernel, &cmd)
+            params.command_decoded(&mut fleet, &mut kernel, request.0)
         } else {
-            core::in_world(&mut app, || fleet.command(&cmd))
-        });
+            fleet
+                .apply_in_world(&mut app, request)
+                .map(|response| response.0)
+        };
+        assert!(matches!(result.unwrap(), ScenarioReply::Empty));
     }
     for now in [100, 200, 200, 199, 400] {
         for stage in 0..=2 {
@@ -1523,8 +1549,8 @@ fn run_fixture(native: bool) -> Results {
                 );
                 (
                     result,
-                    json!(params.observe(&fleet, &mut kernel).unwrap()).to_string(),
-                    json!(params.info(&fleet, &mut kernel).unwrap()).to_string(),
+                    params.observe(&fleet, &mut kernel).unwrap(),
+                    params.info(&fleet, &mut kernel).unwrap(),
                     params
                         .actor_input(&fleet, 1, now, None)
                         .unwrap()
@@ -1535,8 +1561,8 @@ fn run_fixture(native: bool) -> Results {
                     let result = run_hook(&mut fleet, stage, now, 100, 2);
                     (
                         result,
-                        json!(fleet.observe().unwrap()).to_string(),
-                        json!(fleet.info().unwrap()).to_string(),
+                        fleet.observe().unwrap(),
+                        fleet.info().unwrap(),
                         core::with_ecs_world(|world| {
                             SystemState::<ScenarioParams>::new(world)
                                 .get_mut(world)
@@ -1550,13 +1576,20 @@ fn run_fixture(native: bool) -> Results {
             observations.push(row);
         }
     }
-    (commands, observations)
+    observations
 }
 #[test]
 fn scheduled_scenario_queries_match_cold_actor_route_and_input_bits() {
     let expected = std::thread::spawn(|| run_fixture(false));
     let actual = std::thread::spawn(|| run_fixture(true));
-    assert_eq!(actual.join().unwrap(), expected.join().unwrap());
+    let (actual, expected) = (actual.join().unwrap(), expected.join().unwrap());
+    assert_eq!(actual.len(), expected.len());
+    for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
+        assert_eq!(a.0, b.0, "hook {i}");
+        assert!(a.1 == b.1, "vehicle observations at hook {i}");
+        assert!(a.2 == b.2, "course info at hook {i}");
+        assert_eq!(a.3, b.3, "actor input at hook {i}");
+    }
 }
 
 #[test]
@@ -1623,16 +1656,33 @@ fn cold_commands_match_fixture_admission_and_release_only_the_owning_world() {
     let mut other = ScenarioFleet::new(config).unwrap();
     other.command_in_world(&mut second, &initialize).unwrap();
 
-    for command in [
-        initialize.clone(),
-        json!({"op":"boost","index":0,"time":200}),
-        json!({"op":"boost","index":1.5,"time":200}),
-        json!({"op":"observe"}),
-        reset.clone(),
-        initialize,
-    ] {
-        let expected = core::in_world(&mut reference, || legacy.command(&command));
-        assert_eq!(fleet.command_in_world(&mut app, &command), expected);
+    let requests = || {
+        [
+            ScenarioRequest::from_wire(&initialize),
+            ScenarioRequest::boost(0, 200, 3000),
+            ScenarioRequest::boost(1, 200, 3000),
+            ScenarioRequest::observe(),
+            ScenarioRequest::from_wire(&reset),
+            ScenarioRequest::from_wire(&initialize),
+        ]
+    };
+    let rows = |reply: ScenarioResponse| match reply.0 {
+        ScenarioReply::Empty => None,
+        ScenarioReply::Observations(rows) => Some(rows),
+        _ => panic!("Unexpected fleet reply"),
+    };
+    let expected = core::in_world(&mut reference, || {
+        requests().map(|request| {
+            core::with_ecs_world(|world| legacy.apply_in_world(world, request)).map(rows)
+        })
+    });
+    assert_eq!(
+        expected[2].as_ref().err().copied(),
+        Some("Foreign scenario actor")
+    );
+    for (i, (request, expected)) in requests().into_iter().zip(expected).enumerate() {
+        let actual = fleet.apply_in_world(&mut app, request).map(rows);
+        assert!(actual == expected, "fleet admission step {i}");
     }
     assert_eq!(app.entities().len(), first_baseline + 1);
     assert_eq!(second.entities().len(), second_baseline + 1);
@@ -1665,21 +1715,17 @@ fn story_tick_pairs_only_moving_ex_cars_while_player_is_protected() {
         for i in 0..3 {
             set_position(&fleet, i, V::new(i as f64 * 0.25, 0., 0.));
         }
-        let tick = |time| json!({"op":"story-tick","time":time,"racing":true,"interaction":false});
-        let launch = fleet.command(&tick(100)).unwrap();
-        assert!(launch
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|a| a["contactAt"].is_null()));
-        let moving = fleet.command(&tick(200)).unwrap();
-        assert_eq!(moving[0]["contactAt"], 0);
-        assert_eq!(moving[1]["contactAt"], 0);
-        assert!(moving[2]["contactAt"].is_null());
+
+        let launch = fleet.tick(100, true, false);
+        assert!(launch.iter().all(|a| a.contact_at.is_none()));
+        let moving = fleet.tick(200, true, false);
+        assert_eq!(moving[0].contact_at, Some(0));
+        assert_eq!(moving[1].contact_at, Some(0));
+        assert!(moving[2].contact_at.is_none());
         assert_eq!(fleet.contacts, 0);
-        let pushed = fleet.command(&tick(216)).unwrap();
-        assert_eq!(pushed[0]["contactAt"], 216);
-        assert_eq!(pushed[1]["contactAt"], 216);
+        let pushed = fleet.tick(216, true, false);
+        assert_eq!(pushed[0].contact_at, Some(216));
+        assert_eq!(pushed[1].contact_at, Some(216));
     });
 }
 
@@ -1689,12 +1735,12 @@ fn ex_recovery_relocates_then_resumes_driving_before_contact() {
     let mut seed = setup(&mut app);
     core::in_world(&mut app, || {
         let mut fleet = ex_path_fleet(&mut seed, V::new(0., -1., 0.));
-        let tick = |time| json!({"op":"story-tick","time":time,"racing":true,"interaction":false});
-        fleet.command(&tick(100)).unwrap();
+
+        fleet.tick(100, true, false);
         fleet.actors.phase().unwrap()[0].recovery = Some(Recovery::Pending);
         for elapsed in [0, 500, 501, 1000, 1001, 3000, 3001] {
             let now = 116 + elapsed;
-            fleet.command(&tick(now)).unwrap();
+            fleet.tick(now, true, false);
             let actors = fleet.actors.phase().unwrap();
             let a = &actors[0];
             assert_eq!(
@@ -1720,20 +1766,18 @@ fn story_tick_respects_start_stun_and_finish_before_contact() {
     core::in_world(&mut app, || {
         incoming_player();
         fleet.actors.phase().unwrap()[0].source.start_tick = -100;
-        let tick = |time| json!({"op":"story-tick","time":time,"racing":true,"interaction":true});
-        fleet.command(&tick(99)).unwrap();
+
+        fleet.tick(99, true, true);
         assert_eq!(fleet.contacts, 0);
-        fleet
-            .command(&json!({"op":"stop","index":0,"item":111,"at":99,"until":120}))
-            .unwrap();
-        fleet.command(&tick(100)).unwrap();
+        fleet.send(ScenarioRequest::stop(0, 111, 99, 120));
+        fleet.tick(100, true, true);
         assert_eq!(fleet.contacts, 0);
-        fleet.command(&tick(120)).unwrap();
+        fleet.tick(120, true, true);
         assert_eq!(fleet.contacts, 1);
         let mut route = core::route::state(1).unwrap();
         route[1] = 3.;
         core::route::replace_state(1, route).unwrap();
-        fleet.command(&tick(136)).unwrap();
+        fleet.tick(136, true, true);
         assert_eq!(fleet.contacts, 1);
     });
 }
@@ -1744,27 +1788,24 @@ fn ex_observation_tracks_stun_and_boost_cancellation_without_another_drive() {
     let mut seed = setup(&mut app);
     core::in_world(&mut app, || {
         let mut fleet = ex_path_fleet(&mut seed, V::new(0., -1., 0.));
-        let tick = |time| json!({"op":"story-tick","time":time,"racing":true,"interaction":false});
-        fleet.command(&tick(100)).unwrap();
-        fleet
-            .command(&json!({"op":"boost","index":0,"time":100}))
-            .unwrap();
-        let moving = fleet.command(&tick(350)).unwrap();
-        assert!(moving[0]["speed"].as_f64().unwrap() > 0.);
-        assert_eq!(moving[0]["state"]["status"], 3);
-        fleet
-            .command(&json!({"op":"stop","index":0,"item":111,"at":350,"until":500}))
-            .unwrap();
-        let cancelled = fleet.command(&json!({"op":"observe"})).unwrap();
-        assert_eq!(cancelled[0]["state"]["boosting"], false);
-        assert_eq!(cancelled[0]["state"]["status"], 0);
-        let stopped = fleet.command(&tick(366)).unwrap();
+
+        fleet.tick(100, true, false);
+        fleet.send(ScenarioRequest::boost(0, 100, 3000));
+        let moving = fleet.tick(350, true, false);
+        assert!(moving[0].speed > 0.);
+        assert_eq!(moving[0].state.extended.as_ref().unwrap().status, 3);
+        fleet.send(ScenarioRequest::stop(0, 111, 350, 500));
+        let cancelled = fleet.observe().unwrap();
+        assert!(!cancelled[0].boosting());
+        assert_eq!(cancelled[0].state.extended.as_ref().unwrap().status, 0);
+        let stopped = fleet.tick(366, true, false);
         let row = &stopped[0];
-        assert_eq!(row["speed"], 0.);
-        assert_eq!(row["state"]["speed"], row["speed"]);
-        assert_eq!(row["state"]["velocity"], row["velocity"]);
-        assert_eq!(row["state"]["position"], row["position"]);
-        assert_eq!(moving[0]["state"]["status"], 3);
+        let state = row.state.extended.as_ref().unwrap();
+        assert_eq!(row.speed, 0.);
+        assert_eq!(state.speed, row.speed);
+        assert_eq!(state.velocity, row.velocity);
+        assert_eq!(state.position, row.position);
+        assert_eq!(moving[0].state.extended.as_ref().unwrap().status, 3);
     });
 }
 
@@ -1773,14 +1814,10 @@ fn actor_input_exposes_boost_through_the_inclusive_deadline() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     let mut access = SystemState::<(ScenarioParams, core::KernelParams)>::new(&mut app);
-    let (mut params, mut kernel) = access.get_mut(&mut app);
-    params
-        .command(
-            &mut fleet,
-            &mut kernel,
-            &json!({"op":"boost","index":0,"time":1000,"life":3000}),
-        )
+    fleet
+        .apply_in_world(&mut app, ScenarioRequest::boost(0, 1000, 3000))
         .unwrap();
+    let (mut params, _) = access.get_mut(&mut app);
     for (time, expected) in [(4000, 3.), (4001, 0.)] {
         let input = params.actor_input(&fleet, 1, time, None).unwrap();
         assert_eq!((input[3], input[43]), (expected, expected));
