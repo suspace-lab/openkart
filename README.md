@@ -148,8 +148,11 @@ With redirected streams or `CI` set, the default is only `~/.agents/skills`
 skills list and enable or upload the skill if needed. See [targets and
 project installs](docs/cli-reference.md#agent-skill).
 
-The skill reads the current binary's guide with `openkart skills get`,
-which also works without installing the skill. The 5.2.0 release requires
+The installer writes `SKILL.md` and seven pages under `references/`. Keep
+them together. Use `openkart skills get --topic race` for one page or
+`openkart skills get` for the full guide without installing the skill.
+For existing copies, see [skill upgrades](docs/cli-reference.md#skill-upgrades).
+The 5.2.0 release requires
 an explicit directory, e.g. `openkart skills install .agents/skills` from
 the project root.
 

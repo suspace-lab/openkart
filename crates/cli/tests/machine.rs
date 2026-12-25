@@ -1074,7 +1074,7 @@ fn content_player_uses_the_shared_race_pipeline() {
     // A fully specified query and an isolated race must work without opening YAML.
     fs::write(root.join("player.yaml"), "[").unwrap();
     // Run the actual examples a skill reader sees, with a broken ambient config.
-    let guide = player(&["skills", "get"], 0);
+    let guide = player(&["skills", "get", "--topic", "race"], 0);
     let example = |prefix: &str| -> Value {
         let command = guide
             .split('`')

@@ -19,7 +19,7 @@ openkart [--config <PATH>] tune show [OPTIONS]
 openkart [--config <PATH>] config init (--client <PATH> | --content <PATH>) [OPTIONS]
 openkart [--config <PATH>] config show
 openkart [--config <PATH>] config path
-openkart skills get [--stub]
+openkart skills get [--stub | --topic <TOPIC>]
 openkart skills install [--harness <NAME>] [--project]
 openkart skills install <SKILLS_DIR>
 openkart schema [--command <DOTTED_PATH> | --protocol <NAME/MAJOR>] [--json]
@@ -218,23 +218,27 @@ lists. An existing copy may take priority even after a successful install.
 
 ### Skill upgrades
 
-Only the discovery file `openkart/SKILL.md` is installed. It directs the
-agent to read `openkart skills get` on each task. Upgrading the executable
-updates the guide on the next read. The installer scripts do not scan for or
-rewrite skills. If several builds are installed, check `openkart --version`
-and invoke the chosen binary by absolute path for the guide and the task.
-Reload the guide when switching builds. A cached guide or a custom skill
-that never calls `skills get` cannot pick up changes automatically.
+The installer writes `openkart/SKILL.md` and seven Markdown pages under
+`openkart/references/`. Keep the directory together when copying or uploading
+the skill. The entry points to the relevant pages for each task.
 
-Check `openkart skills install --help` for older builds. The 5.2.0 release
-requires an explicit directory, and its existing discovery file already
-loads the active guide. If a build lacks `skills get`, use that build's
-help or upgrade before using the skill.
+- `openkart skills get --stub` prints the exact entry file.
+- `openkart skills get --topic race` prints just the race page. Topics are
+  `catalog`, `race`, `tuning`, `profile`, `replay`, `multiplayer` and `advanced`.
+- `openkart skills get` still prints the complete guide for older entries.
+  It combines the entry instructions and the same pages from the active binary.
 
-Repeat the install command to check the discovery file. An identical file
-stays untouched. If it differs, installation stops with a nonzero exit.
-Compare your file with `openkart skills get --stub` and merge any changes
-you want to keep. To uninstall, remove just the installed `SKILL.md`.
+Updating the executable updates these commands. It leaves installed files
+alone. Repeat the install command to add missing files. Identical files stay
+untouched. If any bundled file differs, the installer reports the conflict
+before adding files to that destination. Compare with the command shown in
+the error. To migrate a single-file installation or keep local edits, move
+the existing `openkart` directory outside the skills search path, install
+again and merge your changes. Reload the agent's skills.
+
+For older builds check `openkart skills install --help`. The 5.2.0 release
+requires an explicit directory. To uninstall, remove only the installed entry
+and reference pages, preserving any unrelated files.
 
 ## Local catalog and garage
 

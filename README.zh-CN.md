@@ -111,7 +111,9 @@ openkart run --headless --ticks 300
 
 脚本中建议明确指定目标，例如 `openkart skills install --harness claude`。设置了 `CI` 或重定向标准流时，无参数命令仅写入 `~/.agents/skills`，默认配置的 Codex、Pi 和 DeepSeek Harness 可读取该目录。详见[安装目标与目录](docs/cli-reference.md#agent-skill)。
 
-技能通过 `openkart skills get` 读取所选二进制内置的同版指南，升级后无需重装技能。未安装技能也可以直接运行该命令。5.2.0 发布版仍需指定目录，例如在项目根目录运行 `openkart skills install .agents/skills`。
+安装时会写入入口 `SKILL.md` 和 `references/` 下的七份文档，复制或上传时请保留整个目录。无需安装也可以用 `openkart skills get --topic race` 只看比赛，或用 `openkart skills get` 查看完整指南。升级程序不会覆盖已安装的文件。旧版单文件技能可先移到技能目录外备份，再重新安装并合并个人修改。
+
+5.2.0 发布版仍需指定目录，例如在项目根目录运行 `openkart skills install .agents/skills`。
 
 从源码构建需要 Rust 1.95 或更高版本：
 
