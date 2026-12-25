@@ -614,16 +614,11 @@ impl RacePack {
                         ghost.best_time_ms()
                     ));
                 }
-                let time = ghost.best_time_ms().max(0) as u32;
-                let offset = get("startOffset")
-                    .unwrap_or("0")
-                    .parse::<i32>()
-                    .map_err(|_| "invalid opponent offset")?;
-
+                let offset = story_start_offset(kind, get("startOffset"))?;
                 ghost.story_offset(offset);
                 let limit = match kind {
                     "KnockOut" => None,
-                    "Shadow" => Some(opponent_deadline(time, offset)?),
+                    "Shadow" => Some(valid_deadline(ghost.best_time_ms())?),
                     _ => {
                         use openkart_rules::lifecycle_rules::pursuit::{Mode, Pursuit};
                         let mode = if kind == "Tracing" {
@@ -631,6 +626,7 @@ impl RacePack {
                         } else {
                             Mode::Escape
                         };
+                        let time = ghost.best_time_ms() as u32;
                         let rules = Pursuit::new(mode, num("distance")?, offset, time);
                         let limit = rules.limit_ms().map(valid_deadline).transpose()?;
                         pursuit = Some(pursuit::StoryPursuit::new(rules, ghost.sampler()?));
@@ -833,9 +829,14 @@ impl RacePack {
     }
 }
 
-// A recording advanced by two seconds reaches its finish two seconds earlier.
-fn opponent_deadline(duration: u32, offset: i32) -> Result<u32, String> {
-    valid_deadline(i64::from(duration) - i64::from(offset))
+fn story_start_offset(kind: &str, raw: Option<&str>) -> Result<i32, String> {
+    // Shadow starts both cars together, even when the level supplies startOffset.
+    if kind == "Shadow" {
+        return Ok(0);
+    }
+    raw.unwrap_or("0")
+        .parse()
+        .map_err(|_| "invalid opponent offset".into())
 }
 
 fn valid_deadline(time: i64) -> Result<u32, String> {
@@ -847,14 +848,21 @@ fn valid_deadline(time: i64) -> Result<u32, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn head_start_moves_the_opponent_finish_clock() {
-        assert_eq!(opponent_deadline(90000, 2000).unwrap(), 88000);
-        assert_eq!(opponent_deadline(90000, -1500).unwrap(), 91500);
-        assert!(opponent_deadline(1000, 1000).is_err());
+    fn only_shadow_ignores_the_configured_start_offset() {
+        for raw in [None, Some("-3000"), Some("2000"), Some("invalid")] {
+            assert_eq!(story_start_offset("Shadow", raw).unwrap(), 0);
+        }
+        for kind in ["Tracing", "Escape", "KnockOut"] {
+            assert_eq!(story_start_offset(kind, None).unwrap(), 0);
+            assert_eq!(story_start_offset(kind, Some("-3000")).unwrap(), -3000);
+            assert_eq!(story_start_offset(kind, Some("2000")).unwrap(), 2000);
+            assert!(story_start_offset(kind, Some("invalid")).is_err());
+        }
     }
 
-    use super::*;
     #[test]
     fn scenario_paths_reject_traversal() {
         for s in ["", "..", "../item", "a:b", "a/b", r"a\b"] {

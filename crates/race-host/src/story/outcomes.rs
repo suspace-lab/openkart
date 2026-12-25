@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 const CASES: &[(&str, &str, &str)] = &[
     ("chapter1:1:0", "TimeAttack", "finishLine"),
     ("chapter1:3:0", "Shadow", "finishLine"),
+    ("chapter_olympos:9:0", "Shadow", "finishLine"),
     ("chapter1:7:0", "Delivery", "finishLine"),
     ("chapter1:8:0", "Tracing", "overtook"),
     ("chapter1:11:0", "KnockOut", "survived"),
@@ -281,6 +282,47 @@ fn challenge(
         return Err(format!("{:?}", m.report));
     }
     assert!(m.report.finish_ms.is_some());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the P3563 CN client pack"]
+fn story_p3563_shadow_clock() -> Result<(), String> {
+    let root = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
+    let (mut pack, _) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    // A level with startOffset=-3000 and a control without an offset.
+    for (id, duration) in [
+        ("chapter_olympos:9:0", 192_240_u32),
+        ("chapter1:3:0", 113_550),
+    ] {
+        let mission = pack.story_mission(id)?;
+        let ghost = mission.opponent.as_ref().unwrap();
+        assert_eq!(mission.report.kind, "Shadow");
+        assert_eq!(ghost.best_time_ms(), i64::from(duration));
+        assert_eq!(
+            (
+                mission.report.limit_ms,
+                ghost.sampler()?.effective_time_ms(0.)
+            ),
+            (Some(duration), 7000.),
+            "{id}"
+        );
+        for time in [duration - 1, duration, duration + 1] {
+            for finished in [false, true] {
+                let mut report = mission.report.clone();
+                report.resolve(f64::from(time), finished, false, None);
+                let expected = if time > duration {
+                    Some("timeout")
+                } else {
+                    finished.then_some("finishLine")
+                };
+                assert_eq!(
+                    report.reason, expected,
+                    "{id} at {time}, finished={finished}"
+                );
+            }
+        }
+    }
     Ok(())
 }
 

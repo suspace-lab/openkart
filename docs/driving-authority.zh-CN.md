@@ -389,7 +389,15 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 | 行为 | 现有入口与边界 |
 | --- | --- |
 | Tracing、Escape | 上节的 [Pursuit](../crates/rules/src/lifecycle_rules/pursuit.rs) 负责判胜。对手先过线本身不直接判负。将来若支持独立挑战者模式，需单独处理本车未过线时对手先过线的情况 |
-| Shadow | [关卡装载和判胜](../crates/race-host/src/story.rs)继续将配置偏移用于录像采样和时限换算，再按通用过线、超时规则判胜。偏移修正留到 B6.3.4.3 |
+| Shadow | [关卡装载和判胜](../crates/race-host/src/story.rs)让本车和录像同时起跑，以录像成绩为时限。详见 B6.3.4.3 |
 | 录像与淘汰赛 | [回放路线](../crates/race-engine/src/replay/routes.rs)仍推进录像。[旧课程驱动](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs)仍通过 `route_state` 读取淘汰赛数据并按 `rank_rows` 排名。正式剧情淘汰赛见 B6.3.1 |
 
 [赛道准入](../crates/resources/src/track_admission/mod.rs)中的 `challenger` 是资源分类，继续保留。旧协议测试去向和剩余课程覆盖见[课程规则清单](course-rules.zh-CN.md)。
+
+## B6.3.4.3　Shadow 起跑与时限
+
+- [关卡装载](../crates/race-host/src/story.rs)忽略 Shadow 的 `startOffset`，时限直接取 KSV 的 `bestTimeMs`。Tracing、Escape 和 KnockOut 仍按关卡配置读取偏移。
+- [录像播放](../crates/race-host/src/host/ghost.rs)仍调用 `story_offset(0)` 对齐发车时刻。零表示不额外提前或延后对手，录像本身的倒计时仍要跳过。
+- [通用判胜](../crates/race-host/src/story.rs)允许压线过关。用时等于时限且尚未过线时继续比赛，超过时限即使同帧过线也判超时。
+
+[实包测试](../crates/race-host/src/story/outcomes.rs)用奥林匹斯第 9 关（`chapter_olympos:9:0`）和第一章第 3 关做对照。前者不再因 `-3000` 多出 3 秒，时限从 195.240 秒修正为 192.240 秒，后者保持 113.550 秒。`story_p3563_shadow_clock` 检查两关发车时均从录像第 7 秒采样，并在时限前 1 毫秒、恰好到时、超出 1 毫秒分别验证过线和未过线。`story_p3563_outcomes` 将奥林匹斯第 9 关纳入开赛、判胜和重开回归，默认共 43 关，其中 Shadow 6 关。
