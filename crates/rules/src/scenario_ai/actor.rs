@@ -60,14 +60,9 @@ impl Actor {
 
     pub(super) fn clear_speed_item(&mut self, item: u32) {
         self.remove_speed_effects(|source, _| source.item() == Some(item));
-        if matches!(item, 3 | 26) {
-            self.slow_until = self
-                .speed_effects
-                .iter()
-                .filter(|(source, _)| matches!(source.item(), Some(3 | 26)))
-                .map(|(_, end)| *end)
-                .max()
-                .unwrap_or(0);
+        if item == 3 {
+            // EMP also released the no-motion stop when both shared a clock.
+            self.fallback_stop_until = 0;
         }
     }
 
@@ -76,10 +71,8 @@ impl Actor {
             return;
         }
         self.remove_speed_effects(|_, end| now >= end);
-        match source.item() {
-            Some(112) => self.shrink_until = self.shrink_until.max(until),
-            Some(3 | 26) => self.slow_until = self.slow_until.max(until),
-            _ => {}
+        if source.item() == Some(112) {
+            self.shrink_until = self.shrink_until.max(until);
         }
         let caps_route = matches!(source, SpeedSource::RouteLimit { .. });
         if let Some((_, end)) = self

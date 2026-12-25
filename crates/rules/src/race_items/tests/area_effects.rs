@@ -185,6 +185,28 @@ fn goggles_only_shorten_the_wearers_ordinary_cloud_screen() -> Result<(), String
 }
 
 #[test]
+fn emp_reaches_the_owner_and_active_teammates_only() -> Result<(), String> {
+    let rules = test_rules(Item::Emp);
+    for active in [true, false] {
+        let mut cars = field();
+        cars[0].team = Some(1);
+        cars[1].team = Some(1);
+        cars[2].team = Some(2);
+        cars[1].active = active;
+        cars[0].pressed = true;
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[0].slot = Some(Item::Emp);
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[0].pressed = false;
+        game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        assert!(game.cars[0].emp_until > 94);
+        assert_eq!(game.cars[1].emp_until > 94, active);
+        assert_eq!(game.cars[2].emp_until, 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn area_ufo_miss_and_secondary_emp_are_local_to_the_recipient() -> Result<(), String> {
     let item = Item::AreaUfo;
     let mut rules = test_rules(item);

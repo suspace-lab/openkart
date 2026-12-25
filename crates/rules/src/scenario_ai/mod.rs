@@ -92,13 +92,12 @@ enum SpeedSource {
 }
 
 impl SpeedSource {
-    fn from_item(item: u32, event: i64, state: ScenarioItemState, ex: bool) -> Option<Self> {
+    fn from_item(item: u32, event: i64, area: bool, ex: bool) -> Option<Self> {
         match item {
-            3 | 26 if matches!(state, ScenarioItemState::HeadBand) => None,
             // These items write player physics fields that ordinary route
             // driving never consumes. Keep the cast in the race item clock.
             26 | 104 | 117 if !ex => None,
-            26 if matches!(state, ScenarioItemState::Area) => Some(Self::AreaUfo),
+            26 if area => Some(Self::AreaUfo),
             26 => Some(Self::Drag { item, event }),
             3 | 99 | 108 | 112 | 131 | 132 | 136 => Some(if ex {
                 Self::Drag { item, event }
@@ -138,7 +137,7 @@ pub struct Actor {
     contact_direction: V,
     contact_strength: f64,
     contact_peer: Option<usize>,
-    slow_until: u32,
+    fallback_stop_until: u32,
     shrink_until: u32,
     stun_until: u32,
     speed_effects: Vec<(SpeedSource, u32)>,
@@ -199,12 +198,6 @@ enum ReceiveAction {
     Other,
 }
 
-enum ScenarioItemState {
-    HeadBand,
-    Area,
-    Other,
-}
-
 // Keep decoding failures with each field so admission and validation still
 // report errors in command order.
 enum ScenarioCommand<'a> {
@@ -248,8 +241,10 @@ enum ScenarioCommand<'a> {
         actor: Result<usize>,
         until: Result<u32>,
     },
-    Slow {
+    Stop {
         actor: Result<usize>,
+        item: Result<u32>,
+        at: Result<u32>,
         until: Result<u32>,
     },
     Item {
@@ -257,7 +252,7 @@ enum ScenarioCommand<'a> {
         item: Result<u32>,
         until: Result<u32>,
         at: Option<u32>,
-        state: ScenarioItemState,
+        area: bool,
         event: i64,
     },
     ClearItem {
@@ -287,16 +282,6 @@ enum ScenarioCommand<'a> {
         actor: Result<usize>,
         active: bool,
     },
-    Support {
-        owner: &'a str,
-        clears_slowdown: bool,
-    },
-    Target {
-        owner: &'a str,
-        item: Option<u32>,
-        requested: &'a str,
-    },
-    Team(&'a str),
     Unknown,
 }
 
@@ -312,9 +297,6 @@ enum ScenarioReply {
     Placements(ItemPlacements),
     TrapAssigned(bool),
     Trap(Option<TrapClaim>),
-    Support(Vec<String>),
-    Target(Option<String>),
-    Team(Option<u32>),
 }
 
 /// Runtime descriptor decoded before entering a scenario actor scope.
@@ -330,24 +312,6 @@ impl<'a> ScenarioRequest<'a> {
 #[serde(transparent)]
 pub struct ScenarioResponse(ScenarioReply);
 
-struct ScenarioTarget {
-    id: String,
-    team: u32,
-    lap: f64,
-    progress: f64,
-}
-
-impl ScenarioTarget {
-    fn read(id: String, team: u32, route: [f64; 9]) -> Self {
-        Self {
-            id,
-            team,
-            lap: route[1],
-            progress: route[4],
-        }
-    }
-}
-
 impl<'a> ScenarioCommand<'a> {
     fn initializes_actors(&self) -> bool {
         matches!(
@@ -359,7 +323,7 @@ impl<'a> ScenarioCommand<'a> {
                 | Self::Sample { .. }
                 | Self::Boost { .. }
                 | Self::Pull { .. }
-                | Self::Slow { .. }
+                | Self::Stop { .. }
                 | Self::ContactDrag { .. }
                 | Self::Item { .. }
                 | Self::ClearItem { .. }
@@ -434,8 +398,10 @@ impl<'a> ScenarioCommand<'a> {
                 actor: actor(),
                 until: until(),
             },
-            "slow" => Self::Slow {
+            "stop" => Self::Stop {
                 actor: actor(),
+                item: item().ok_or("Missing scenario item"),
+                at: crate::json_number::u32(&command["at"]).ok_or("Missing scenario stop time"),
                 until: until(),
             },
             "item" => Self::Item {
@@ -443,11 +409,7 @@ impl<'a> ScenarioCommand<'a> {
                 item: item().ok_or("Missing scenario item"),
                 until: until(),
                 at: crate::json_number::u32(&command["at"]),
-                state: match command["state"].as_str() {
-                    Some("HeadBandAffect") => ScenarioItemState::HeadBand,
-                    Some("AreaAffect") => ScenarioItemState::Area,
-                    _ => ScenarioItemState::Other,
-                },
+                area: command["phase"] == "area",
                 event: command["eventId"].as_i64().unwrap_or(-1),
             },
             "clear-item" => Self::ClearItem {
@@ -486,16 +448,6 @@ impl<'a> ScenarioCommand<'a> {
                 actor: index("Invalid trap actor"),
                 active: command["phase"] == 2,
             },
-            "support" => Self::Support {
-                owner: command["owner"].as_str().unwrap_or("local"),
-                clears_slowdown: command["item"] == 12,
-            },
-            "target" => Self::Target {
-                owner: command["actorId"].as_str().unwrap_or(""),
-                item: item(),
-                requested: command["targetId"].as_str().unwrap_or(""),
-            },
-            "team" => Self::Team(command["id"].as_str().unwrap_or("")),
             _ => Self::Unknown,
         }
     }
@@ -885,7 +837,7 @@ impl ScenarioFleet {
                 contact_direction: V::default(),
                 contact_strength: 0.,
                 contact_peer: None,
-                slow_until: 0,
+                fallback_stop_until: 0,
                 shrink_until: 0,
                 stun_until: 0,
                 speed_effects: Vec::new(),
@@ -1165,7 +1117,6 @@ impl ScenarioFleet {
                     affect_basis: a.affect_seen.then_some(a.affect_basis),
                 },
                 boost_at: a.boost,
-                slow_until: a.slow_until,
                 previous_position: a.previous,
                 contact_at: a.contact,
                 force_stop: s.force_stop,
@@ -1336,33 +1287,6 @@ impl ScenarioFleet {
         Ok(Some(TrapClaim {
             choices: if ordinal == 4 { 4 } else { 3 },
         }))
-    }
-
-    fn support<A: shared::storage::Access<Actor>>(
-        &self,
-        access: &mut A,
-        owner: &str,
-        clears_slowdown: bool,
-    ) -> Result<Vec<String>> {
-        let team = self.team(owner);
-        let mut ids = vec![];
-        if team == Some(0) {
-            ids.push("local".to_owned());
-        }
-        for (index, actor) in self.config.drivers.iter().enumerate() {
-            if Some(actor.team) == team {
-                ids.push(format!("ai-{index}"));
-            }
-        }
-        if clears_slowdown {
-            let mut actors = access.phase(&self.actors)?;
-            for (index, actor) in actors.iter_mut().enumerate() {
-                if ids.contains(&format!("ai-{index}")) {
-                    actor.slow_until = 0;
-                }
-            }
-        }
-        Ok(ids)
     }
 }
 fn route_tag(config: &Configuration, a: &PathDriver, w: &impl AiQueries) -> Result<String> {

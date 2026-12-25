@@ -335,7 +335,7 @@ Ex 复用现有行驶倍率。雪人和油迹同时生效时目标为 0.25。倍
 
 **保留命中结算，剧情 NPC 继续按原路线行驶。** P3563 的恶魔（2）和新恶魔（38）作用于驾驶输入。查到的两种剧情车手都没有把反向输入用于路线驾驶的证据。不给 NPC 额外加转向、刹车、减速或停驶效果。
 
-[道具核心](../crates/rules/src/race_items/devil.rs)按接收者判定天使、抵抗、特殊盾、命中奖励和表现事件。[命中分类](../crates/rules/src/race_items/mod.rs)和[反应映射](../crates/race-host/src/item_motion.rs)将两者映射到 `Reverse`。[本地驾驶员](../crates/simulation/src/race_driver/reactions.rs)分别计时，[玩家输入](../crates/race-engine/src/race/input.rs)分别交换左右和前后。[剧情入口](../crates/race-host/src/story/items/motion.rs)仍将编号发给[车队](../crates/rules/src/scenario_ai/command.rs)，车队不为这两个编号改变驾驶状态。赛道 `event:devil*` 由[剧情机关](../crates/race-host/src/story/devil.rs)单独处理。
+[道具核心](../crates/rules/src/race_items/devil.rs)按接收者判定天使、抵抗、特殊盾、命中奖励和表现事件。[命中分类](../crates/rules/src/race_items/mod.rs)和[反应映射](../crates/race-host/src/item_motion.rs)将两者映射到 `Reverse`。[本地驾驶员](../crates/simulation/src/race_driver/reactions.rs)分别计时，[玩家输入](../crates/race-engine/src/race/input.rs)分别交换左右和前后。[剧情入口](../crates/race-host/src/story/items/motion.rs)对 NPC 直接结束这两种驾驶反应，保留命中与表现，不再向车队发送空操作。赛道 `event:devil*` 由[剧情机关](../crates/race-host/src/story/devil.rs)单独处理。
 
 | P3563 静态核对 | 依据与适用范围 |
 | --- | --- |
@@ -450,9 +450,24 @@ Ex 复用现有行驶倍率。雪人和油迹同时生效时目标为 0.25。倍
 | 普通剧情车 | `0xCA0C3A` 调用 `0xCA0DE0`。正常和加速器分支分别在 `0xCA0EAC`、`0xCA0F55` 读取 `+0x1024`。导弹波及先匹配玩家类，写完 `+0xBC4` 就在 `0xA956C8` 跳过 `+0x1024` 的写入。区域飞碟也没有普通飞碟的限速写入。常规行驶和减速停车分支（`0xCA1020`）均通过虚表 `+0xE4` 进入 `0xCA1140`，未见使用上述三个玩家字段。 |
 | 车辆碰撞 | `0xCA0FC1` 用车速 `+0x104C` 乘步长。随后 `0xCA0FE1` 的距离减半由 `+0x1065` 控制。该标记由车辆接触分支 `0xCA1925` 置位，与这三种道具无关。 |
 
-[车队分类](../crates/rules/src/scenario_ai/mod.rs)在普通关跳过这三类驾驶效果，避免写入减速期限 `slowUntil` 后触发停车。[路线行驶](../crates/rules/src/scenario_ai/actor.rs)不再将距离和速度向量乘上 Ex 的道具倍率。Ex 仍对区域飞碟减速，导弹波及仍按 A10.4.5 暂停加速。
+[车队分类](../crates/rules/src/scenario_ai/mod.rs)在普通关跳过这三类驾驶效果，不写入限速或停车状态。[路线行驶](../crates/rules/src/scenario_ai/actor.rs)不再将距离和速度向量乘上 Ex 的道具倍率。Ex 仍对区域飞碟减速，导弹波及仍按 A10.4.5 暂停加速。
 
 **回归。** [车队测试](../crates/rules/src/scenario_ai/context_tests.rs)核对五种命中同时发生时的加速、期限和速度上限。[剧情测试](../crates/race-host/src/story/items/motion.rs) `npc_route_area_and_lockdown_preserve_ordinary_driving` 在 P3563 的 `Castle_Episode1:5:0` 定向触发五种命中，分别与无攻击对照组每 16 ms 比较位置、速度向量、车速和路线距离，持续 3040 ms。另在 `chapter_tomb:10:0` 验证 Ex 的区域飞碟续期、EMP 和导弹波及。以上测试运行于 OpenKart，尚未与原版实机逐帧比对。
+
+## A10.5 剧情 NPC 道具反应收尾
+
+**谁决定命中谁。** [剧情决策](../crates/rules/src/race_items/story_ai.rs)决定 NPC 何时用道具、向谁瞄准。[比赛核心](../crates/rules/src/race_items/mod.rs)通过 `target`、`aim_at` 和 `allies` 分支确定接收者。车队旧命令 `target` 按请求编号或路线进度差选择对手，`support` 枚举队友并改写旧减速期限，`team` 返回队号。仓库内正式比赛均未调用，三条命令已删除。关卡目标仍使用车队内部的 `team()` 判定阵营。
+
+**谁改变车速。** [剧情入口](../crates/race-host/src/story/items/motion.rs)把命中反应按比赛时间交给[车队](../crates/rules/src/scenario_ai/command.rs)。发带抵抗和吞食在[反应映射](../crates/race-host/src/item_motion.rs)阶段就停止分发。车队不再解析另一套资源状态名。
+
+| 反应 | 车队处理 |
+| --- | --- |
+| 飞碟、导弹波及、雪人等 | `item` 传递道具、事件、阶段和时间。区域飞碟的 `area` 阶段按车续期，主目标和奖励按事件计时。普通关和 Ex 的适用范围见 A10.4.5、A10.4.6。减速期限只存于 `speed_effects`，删除重复的 `slowUntil` 观察字段。 |
+| 解除效果 | `clear-item` 仅接收普通飞碟（3）和两种导弹（104、117）。EMP 保留区域飞碟效果，也沿用此前解除兜底停车的行为。 |
+| 有受击轨道 | `affect` 保留动作采样和位置锚点。 |
+| 无受击轨道 | `stop` 取代旧 `slow` 和符咒、雷电原先复用的 `item` 分支。雷电（111）、符咒（137）取消加速与牵引，停车期间不可再受击。路障（113）等缺动作时保留兜底停车，车上有速度效果记录时优先处理这些效果。 |
+
+**验证边界。** [核心测试](../crates/rules/src/race_items/tests/area_effects.rs)通过实际施放核对 EMP 对本人、活动队友、非活动队友和对手的筛选。[车队测试](../crates/rules/src/scenario_ai/context_tests.rs)核对停车、期限、EMP 和叠加。[P3563 资源测试](../crates/race-host/src/story/items/motion.rs)核对受击轨道和实际驾驶结果。路障、符咒、雷电缺少 `hit` 轨道可由资源验证，兜底停车沿用 OpenKart 的处理，未做原版实机逐帧比对。
 
 ## 其他道具的判定边界
 
@@ -471,7 +486,7 @@ A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-eng
 - [回放](../crates/race-engine/src/replay/io.rs)仍通过 `ItemPoseRow` 读取参与者姿态。引擎不再为旧客户端拼装剧情车、靶标和回放姿态，也不再从它取远端角色的受击矩阵。
 - A9.4 已从[引擎模式](../crates/race-engine/src/race/modes/mod.rs)移除 `story-item-authority`。课程不再绑定 `itemAuthorityHandle`，旧快照 `itemState` 和事件 `serviceEvents` 随之移除。
 - [lesson](../crates/rules/src/lesson.rs)保留靶标结果 `TargetFlags` 和观测 `TargetObservation`。[靶标](../crates/race-engine/src/race/license_targets.rs)仍可独立查询。[课程判定](../crates/race-engine/src/race/lifecycle_rules/story.rs)直接读取考核输入，保留缺失靶标的原序号和道具使用码。
-- [车队](../crates/rules/src/scenario_ai/mod.rs)保留队友加速、力场、陷阱和支援等独立命令。旧路线施放队列没有其他消费者，已移除。地图接触和剧情 NPC 继续走正式比赛入口。
+- [车队](../crates/rules/src/scenario_ai/mod.rs)保留队友加速、力场和陷阱等独立命令。旧路线施放队列没有其他消费者，已移除。地图接触和剧情 NPC 继续走正式比赛入口。
 
 ## 逆向成果保留清单
 

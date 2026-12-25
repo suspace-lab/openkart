@@ -80,7 +80,9 @@ impl ScenarioFleet {
                 let mut actors = access.phase(&self.actors)?;
                 let time = time?;
                 for (index, a) in actors.iter_mut().enumerate() {
-                    if time < a.stun_until || time < a.slow_until && a.speed_effects.is_empty() {
+                    if time < a.stun_until
+                        || time < a.fallback_stop_until && a.speed_effects.is_empty()
+                    {
                         a.stuck = Some(time);
                         a.stuck_position = a.shared.state.position;
                         a.last = Some(time);
@@ -185,10 +187,26 @@ impl ScenarioFleet {
                 }
                 Ok(ScenarioReply::Empty)
             }
-            ScenarioCommand::Slow { actor, until } => {
+            ScenarioCommand::Stop {
+                actor,
+                item,
+                at,
+                until,
+            } => {
                 let mut actors = access.phase(&self.actors)?;
                 let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
-                a.slow_until = until?;
+                let (item, at, until) = (item?, at?, until?);
+                // Lightning and talismans are stationary hits with no authored
+                // kart node. They can overlap a speed factor without losing the stun.
+                if matches!(item, 111 | 137) {
+                    a.stun_until = a.stun_until.max(until);
+                    a.boost = None;
+                    a.pull = None;
+                    let now = at.max(a.last.unwrap_or_default());
+                    a.update_speed_effects(0., now);
+                } else {
+                    a.fallback_stop_until = until;
+                }
                 Ok(ScenarioReply::Empty)
             }
             ScenarioCommand::Item {
@@ -196,7 +214,7 @@ impl ScenarioFleet {
                 item,
                 until,
                 at,
-                state,
+                area,
                 event,
             } => {
                 let mut actors = access.phase(&self.actors)?;
@@ -204,14 +222,7 @@ impl ScenarioFleet {
                 let item = item?;
                 let until = until?;
                 let now = at.unwrap_or(0).max(a.last.unwrap_or(0));
-                // Lightning and talismans are stationary hits with no authored
-                // kart node. They can overlap a speed factor without losing the stun.
-                if matches!(item, 111 | 137) {
-                    a.stun_until = a.stun_until.max(until);
-                    a.boost = None;
-                    a.pull = None;
-                }
-                if let Some(source) = SpeedSource::from_item(item, event, state, a.source.ex) {
+                if let Some(source) = SpeedSource::from_item(item, event, area, a.source.ex) {
                     a.apply_speed_effect(source, now, until);
                 }
                 a.update_speed_effects(0., now);
@@ -221,7 +232,7 @@ impl ScenarioFleet {
                 let mut actors = access.phase(&self.actors)?;
                 let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
                 let item = item?;
-                if matches!(item, 3 | 26 | 104 | 117) {
+                if matches!(item, 3 | 104 | 117) {
                     a.clear_speed_item(item);
                 }
                 Ok(ScenarioReply::Empty)
@@ -269,58 +280,6 @@ impl ScenarioFleet {
             ScenarioCommand::Trap { actor, active } => self
                 .claim_trap(access, w, actor?, active)
                 .map(ScenarioReply::Trap),
-            ScenarioCommand::Support {
-                owner,
-                clears_slowdown,
-            } => self
-                .support(access, owner, clears_slowdown)
-                .map(ScenarioReply::Support),
-            ScenarioCommand::Target {
-                owner,
-                item,
-                requested,
-            } => {
-                let Some(team) = self.team(owner) else {
-                    return Ok(ScenarioReply::Target(None));
-                };
-                if matches!(item, Some(6 | 10 | 11 | 12 | 13)) {
-                    return Ok(ScenarioReply::Target(Some(owner.to_owned())));
-                }
-                let mut rows = vec![ScenarioTarget::read(
-                    "local".to_owned(),
-                    0,
-                    w.route_state(0)?,
-                )];
-                let actors = access.phase(&self.actors)?;
-                for (index, a) in actors.iter().enumerate() {
-                    rows.push(ScenarioTarget::read(
-                        format!("ai-{index}"),
-                        a.source.team,
-                        a.shared.route_with(w)?,
-                    ));
-                }
-                let progress = rows
-                    .iter()
-                    .find(|row| row.id == owner)
-                    .ok_or("Foreign scenario item actor")?
-                    .progress;
-                let eligible = |row: &&ScenarioTarget| {
-                    row.team != team && row.lap <= self.config.total_laps as f64
-                };
-                if let Some(row) = rows.iter().filter(eligible).find(|row| row.id == requested) {
-                    return Ok(ScenarioReply::Target(Some(row.id.clone())));
-                }
-                let mut candidates = rows.iter().filter(eligible).collect::<Vec<_>>();
-                candidates.sort_by(|a, b| {
-                    (a.progress - progress)
-                        .abs()
-                        .total_cmp(&(b.progress - progress).abs())
-                });
-                Ok(ScenarioReply::Target(
-                    candidates.first().map(|row| row.id.clone()),
-                ))
-            }
-            ScenarioCommand::Team(id) => Ok(ScenarioReply::Team(self.team(id))),
             ScenarioCommand::Unknown => Err("Unknown scenario command"),
         }
     }

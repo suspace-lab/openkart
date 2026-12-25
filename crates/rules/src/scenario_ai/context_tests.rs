@@ -191,29 +191,51 @@ fn assigned_trap_only_fires_for_its_enemy_once_until_reset() {
     });
 }
 #[test]
-fn support_clears_slowdown_only_for_teammates() {
+fn fallback_stop_ends_at_deadline_and_yields_to_active_speed_effects() {
     let mut app = World::new();
-    let mut fleet = license_trap_fixture(&mut app, "trap1");
+    let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
-        for actor in fleet.actors.phase().unwrap().iter_mut() {
-            actor.slow_until = 2000;
-        }
-        assert_eq!(
+        fleet
+            .command(&json!({"op":"story-tick","time":100}))
+            .unwrap();
+        fleet.actors.phase().unwrap()[0].shared.state.speed = 5.;
+        fleet
+            .command(&json!({"op":"stop","index":0,"item":113,"at":100,"until":132}))
+            .unwrap();
+        fleet
+            .command(&json!({"op":"story-tick","time":116}))
+            .unwrap();
+        assert_eq!(fleet.actors.phase().unwrap()[0].shared.state.speed, 0.);
+        fleet
+            .command(&json!({"op":"story-tick","time":132}))
+            .unwrap();
+        assert!(fleet.actors.phase().unwrap()[0].shared.state.speed > 0.);
+        fleet
+            .command(&json!({"op":"item","index":0,"item":3,"at":132,"until":164}))
+            .unwrap();
+        fleet
+            .command(&json!({"op":"stop","index":0,"item":113,"at":132,"until":212}))
+            .unwrap();
+        for time in [148, 164] {
             fleet
-                .command(&json!({"op":"support","owner":"local","item":12}))
-                .unwrap(),
-            json!(["local", "ai-0"])
-        );
-        let actors = fleet.actors.phase().unwrap();
-        assert_eq!(
-            actors
-                .iter()
-                .map(|actor| actor.slow_until)
-                .collect::<Vec<_>>(),
-            [0, 2000, 2000]
-        );
+                .command(&json!({"op":"story-tick","time":time}))
+                .unwrap();
+            assert!(fleet.actors.phase().unwrap()[0].shared.state.speed > 0.);
+        }
+        fleet
+            .command(&json!({"op":"story-tick","time":180}))
+            .unwrap();
+        assert_eq!(fleet.actors.phase().unwrap()[0].shared.state.speed, 0.);
+        fleet
+            .command(&json!({"op":"clear-item","index":0,"item":3}))
+            .unwrap();
+        fleet
+            .command(&json!({"op":"story-tick","time":196}))
+            .unwrap();
+        assert!(fleet.actors.phase().unwrap()[0].shared.state.speed > 0.);
     });
 }
+
 #[test]
 fn scenario_pose_and_replay_sample_preserve_east_west_and_tilt() {
     use openkart_simulation::kart_basis::basis;
@@ -562,7 +584,10 @@ fn route_ufo_clamps_once_when_boost_crosses_the_limit_then_emp_releases_it() {
             .command(&json!({"op":"story-tick","time":164}))
             .unwrap();
         let actors = fleet.actors.phase().unwrap();
-        assert_eq!(actors[0].slow_until, 0);
+        assert!(actors[0]
+            .speed_effects
+            .iter()
+            .all(|(source, _)| source.item() != Some(3)));
         assert_eq!(actors[0].route_limit, None);
         assert!((actors[0].shared.state.speed - 5.064).abs() < 0.001);
     });
@@ -577,15 +602,15 @@ fn route_area_ufo_and_lockdown_do_not_change_ordinary_driving() {
             .command(&json!({"op":"story-tick","time":100}))
             .unwrap();
         fleet.actors.phase().unwrap()[0].shared.state.speed = 5.;
-        for (item, state) in [
-            (26, "Affect"),
-            (26, "BobusAffect"),
-            (26, "AreaAffect"),
-            (104, "AffectSub"),
-            (117, "AffectSub"),
+        for (item, phase) in [
+            (26, "hit"),
+            (26, "bonus"),
+            (26, "area"),
+            (104, "sub"),
+            (117, "sub"),
         ] {
             fleet
-                .command(&json!({"op":"item","index":0,"item":item,"state":state,
+                .command(&json!({"op":"item","index":0,"item":item,"phase":phase,
                 "eventId":1,"at":100,"until":3100}))
                 .unwrap();
         }
@@ -595,7 +620,6 @@ fn route_area_ufo_and_lockdown_do_not_change_ordinary_driving() {
         let actors = fleet.actors.phase().unwrap();
         let a = &actors[0];
         assert!(a.speed_effects.is_empty());
-        assert_eq!(a.slow_until, 0);
         assert_eq!(a.route_limit, None);
         assert!((a.shared.state.speed - 5.032).abs() < 0.001);
     });
@@ -695,7 +719,10 @@ fn route_each_expiry_resets_the_current_limit_and_emp_only_removes_ufo() {
         fleet.command(&emp).unwrap();
         assert_eq!(limit(&fleet), None);
         let actors = fleet.actors.phase().unwrap();
-        assert_eq!(actors[0].slow_until, 0);
+        assert!(actors[0]
+            .speed_effects
+            .iter()
+            .all(|(source, _)| source.item() != Some(3)));
         assert_eq!(actors[0].item_factor, 1.);
     });
 }
@@ -843,10 +870,16 @@ fn item_hits_use_route_gravity_and_independent_shrink_and_stun_timers() {
             assert_eq!(actor.shared.state.position.values(), [4., 5., 5.]);
             assert!(actor.affect_basis.is_none());
         }
-        for (id, until) in [(3, 4200), (112, 2500), (137, 2000)] {
+        for (id, until) in [(3, 4200), (112, 2500)] {
             fleet
                 .command(&json!({"op":"item","index":0,"item":id,"at":1200,"until":until}))
                 .unwrap();
+        }
+        for (id, until) in [(111, 1800), (137, 2000)] {
+            fleet
+                .command(&json!({"op":"stop","index":0,"item":id,"at":1200,"until":until}))
+                .unwrap();
+            assert_eq!(fleet.actors.phase().unwrap()[0].stun_until, until);
         }
         let observation = fleet
             .command(&json!({"op":"story-tick","time":1300}))
@@ -857,7 +890,10 @@ fn item_hits_use_route_gravity_and_independent_shrink_and_stun_timers() {
         assert_eq!(actor.shared.state.speed, 0.);
         assert_eq!(actor.item_basis(2499, None).unwrap()[0], 0.5);
         assert!(actor.item_basis(2500, None).is_none());
-        assert_eq!(actor.slow_until, 4200);
+        assert!(actor
+            .speed_effects
+            .iter()
+            .any(|(source, end)| source.item() == Some(3) && *end == 4200));
     });
 }
 
@@ -943,7 +979,7 @@ fn run_fixture(native: bool) -> Results {
     let mut observations = Vec::new();
     for cmd in [
         json!({"op":"boost","index":0,"time":100}),
-        json!({"op":"slow","index":0,"until":300}),
+        json!({"op":"stop","index":0,"item":113,"at":100,"until":300}),
         json!({"op":"pose","index":0,"position":{"x":1.,"y":0.,"z":0.}}),
         json!({"op":"receive","item":0,"action":"hit","targets":["ai-0"]}),
     ] {

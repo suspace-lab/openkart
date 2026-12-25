@@ -80,25 +80,24 @@ impl Reactions {
         } else {
             let index = c.target - 1;
             let actor = others.get(index).ok_or("Unknown story item recipient")?;
+            // NPCs use race time. Only the local driver needs its deadline
+            // translated to the simulation clock (including the countdown).
             let op = match command {
                 ItemReaction::LockdownDrag(None) => {
                     json!({"op":"clear-item","index":index,"item":slot_icon(&c.name) as u32})
                 }
                 ItemReaction::ClearUfo => json!({"op":"clear-item","index":index,"item":3}),
-                // NPCs use race time. Only the local driver needs its deadline
-                // translated to the simulation clock (including the countdown).
-                ItemReaction::AreaUfo { .. } => {
-                    json!({"op":"item","index":index,"item":26,"state":"AreaAffect","at":now,"until":c.end,"eventId":c.id})
-                }
                 ItemReaction::ForceZone { life_ms, .. } => {
                     json!({"op":"force-zone","index":index,"life":life_ms,"at":now})
                 }
-                ItemReaction::LockdownDrag(Some(_))
+                // Reverse only changes player input. Route drivers have none.
+                ItemReaction::Reverse { .. } => return Ok(()),
+                ItemReaction::AreaUfo { .. }
+                | ItemReaction::LockdownDrag(Some(_))
                 | ItemReaction::Drag { .. }
-                | ItemReaction::Shrink { .. }
-                | ItemReaction::Reverse { .. } => {
+                | ItemReaction::Shrink { .. } => {
                     json!({"op":"item","index":index, "item":slot_icon(&c.name) as u32,"at":now,"until":c.end,
-                    "eventId": c.id })
+                    "phase":c.phase,"eventId": c.id })
                 }
                 ItemReaction::Hit {
                     motion: Some((scene, node)),
@@ -118,12 +117,9 @@ impl Reactions {
                         "banana":spin,"anchor":anchor,"fall":true
                     }})
                 }
-                ItemReaction::Hit { .. }
-                    if matches!(c.name.as_str(), "talisman" | "thunderbolt") =>
-                {
-                    json!({"op":"item","index":index,"item":slot_icon(&c.name) as u32,"until":c.end,"at":now})
+                ItemReaction::Hit { motion: None, .. } => {
+                    json!({"op":"stop","index":index,"item":slot_icon(&c.name) as u32,"at":now,"until":c.end})
                 }
-                ItemReaction::Hit { .. } => json!({"op":"slow","index":index,"until":c.end}),
                 _ => return Err("Invalid story hit reaction".into()),
             };
             s.engine
@@ -180,16 +176,27 @@ mod tests {
         bank.load_all_gear(&mut client)?;
         let mut checked = BTreeSet::new();
         for name in bank.rules.defs.keys() {
-            if !stuns(name) || matches!(name.as_str(), "barricade" | "talisman" | "thunderbolt") {
+            if !stuns(name) {
                 continue;
             }
-            assert!(
-                bank.motion.0[name].has_track("hit"),
-                "missing firedkart for {name}"
+            let has_motion = bank.motion.0.get(name).is_some_and(|m| m.has_track("hit"));
+            assert_eq!(
+                has_motion,
+                !matches!(name.as_str(), "barricade" | "talisman" | "thunderbolt"),
+                "unexpected firedkart coverage for {name}"
             );
             checked.insert(name.as_str());
         }
-        for name in ["rocket", "banana", "mine", "waterBomb", "waterFly"] {
+        for name in [
+            "rocket",
+            "banana",
+            "mine",
+            "waterBomb",
+            "waterFly",
+            "barricade",
+            "talisman",
+            "thunderbolt",
+        ] {
             assert!(checked.contains(name), "{name} was never covered");
         }
         for name in [
@@ -578,7 +585,6 @@ mod tests {
             }
             for (step, delta) in (16..=3040).step_by(16).enumerate() {
                 let o = first_npc(&mut s, json!({"op":"story-tick","time":now+delta}))?;
-                assert_eq!(o["slowUntil"], 0);
                 let sample = (
                     o["position"].clone(),
                     o["velocity"].clone(),
@@ -739,8 +745,9 @@ mod tests {
                 let o = &reply["result"][0];
                 if time < deadline {
                     assert_eq!(o["ex"], true);
-                    assert_eq!(o["slowUntil"], deadline);
                     assert_eq!(o["state"]["accelerationEasedFactor"], 0.5);
+                } else if deadline != 0 {
+                    assert!(o["state"]["accelerationEasedFactor"].as_f64().unwrap() > 0.5);
                 }
                 if let Some(i) = [2504, 3432].iter().position(|&n| n == time) {
                     samples[i] = o["route"]["distance"].as_f64().unwrap();
