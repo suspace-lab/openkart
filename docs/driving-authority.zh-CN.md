@@ -27,11 +27,11 @@
 
 | 行为 | 判定和写入点 | 关键差异 |
 | --- | --- | --- |
-| 起步加速 | [比赛时钟操作 6](../crates/race-engine/src/race/lifecycle/mod.rs) 与 [early_booster_window](../crates/race-engine/src/race/multiplayer/mod.rs) 判断起跑前后 100 ms，含两端。start_booster 读取车辆时长并调用 request_start_boost | 多人还检查排期、提前起跑和时钟原点。两处时间比较可以单独收拢 |
-| 普通、团队氮气 | normal_booster 检查车辆状态、油门、槽位和团队资格，成功后移除首槽。apply_booster 写入时长、物理状态、计数和显示事件 | 手动使用走 normal_booster_with_charger，驾驶指令另触发 arm_dual。槽位换序走 reorder，独立于消耗 |
+| 起步加速 | [in_start_boost_window](../crates/race-engine/src/race/lifecycle/mod.rs) 统一判断起跑前后 100 ms，含两端。start_booster 读取车辆时长并调用 request_start_boost | 单人和剧情通过比赛时钟操作 6 查询。[多人](../crates/race-engine/src/race/multiplayer/mod.rs)另检查排期和提前起跑，并换算时钟原点 |
+| 普通、团队氮气 | normal_booster 检查车辆状态、油门、槽位和团队资格，成功后移除首槽。apply_booster 写入时长、物理状态、计数和显示事件 | 手动和无缝使用共用 normal_booster_with_charger。手动使用指令另调用 arm_dual。槽位换序走 reorder，独立于消耗 |
 | 双重加速与充能器 | arm_dual 在普通或团队加速状态下通过 refresh_dual 检查窗口。[Kart::finish_frame](../crates/simulation/src/kart/mod.rs) 调用 update_dual 推进双重加速 | activate_charger、charger_expiry 管理充能器的独立状态。改普通氮气时需分别验证这两种联动 |
 | 尾流加速 | [slipstream](../crates/race-engine/src/race/slipstream.rs) 的 advance 计算蓄力、生效和冷却，publish_scale 写入 DraftAccelerationScale | [地面驱动力](../crates/simulation/src/kart/rail_and_ground.rs) 使用该倍率。无需占用或消耗氮气槽 |
-| 无缝氮气 | [Step 子步](../crates/simulation/src/kart/substep/mod.rs) 在更新计时器后尝试 normal_booster，成功时清请求、登记启动并按运动锁状态激活充能器 | 与手动使用的充能器判断有重叠。请求消费、成功标记和启动时刻归子步管理 |
+| 无缝氮气 | [Step::begin_in](../crates/simulation/src/kart/substep/mod.rs) 在更新状态和漂移计时器后尝试 normal_booster_with_charger | 失败时保留请求，成功时清除请求并登记本帧启动。运动锁抑制充能器激活，不能据此判断首槽是否已消耗 |
 | 漂移小喷与触屏辅助 | driving_command 和 start_button_boost 消耗小喷窗口。[auto_boost](../crates/race-engine/src/race/input.rs) 在人工按键之后检查就绪、安全和油门，再交给 touch_forward_command | 合成的前进按键不应被当成人工松油门来取消氮气显示 |
 | 集气、入槽与团队转换 | drift_gauge、speed_gauge 等累计集气，[commit_gauge](../crates/simulation/src/kart/dynamics.rs) 提交读数。mode_inventory 处理满气与空槽。team_gauge、convert_team_slots 管理团队转换 | [团队同步](../crates/race-engine/src/replay/policy.rs)通过 [Driver 接口](../crates/race-engine/src/replay/io.rs) 读取充能并提交团队目标。车辆协调器接收队列命令，先追加后弹出。道具赛的拾取和奖励由道具库存处理 |
 | 受击恢复与道具加速 | [车辆反应](../crates/simulation/src/race_driver/reactions.rs) 接收 ItemReaction。[地图及受击处理](../crates/simulation/src/race_driver/maps.rs) 可请求恢复加速 | 恢复复用 request_start_boost 的恢复分支，检查运动锁和油门。道具提供的加速时长由道具规则决定，不消费竞速首槽 |
@@ -59,3 +59,15 @@
 同场车辆等待其他车手输入、帧内按时间戳分段和结果投递重试各有实际用途，均保留。诊断记录中原来的暂存帧计数位置保留为零，后续字段位置不变。
 
 [入口测试](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs)检查旧命令被拒绝、真实倒计时前后复位、组合键、油门对首槽消耗的影响、换序、空帧和完赛后的输入限制。[分段测试](../crates/race-engine/src/race/lifecycle/orchestrator/resident.rs)对比带时间戳输入和显式短帧的逐位结果。[同场测试](../crates/race-host/src/world_session/m1_world.rs)覆盖移动道路、独立复位、起步和回滚。
+
+## B2　起步窗口与氮气激活
+
+起步判断只接收同一时钟下的两个整数毫秒值。多人模式先检查已排期且没有提前起跑，再将主机时间截去小数并减去时钟原点。起点为零时不触发。沿用原来的 32 位无符号运算，分别计算上下界。任一端回绕时区间为空。
+
+[手动按键](../crates/simulation/src/race_driver/reset_and_coordinator.rs)和[无缝请求](../crates/simulation/src/kart/substep/mod.rs)共用 [normal_booster_with_charger](../crates/simulation/src/kart/boost_and_gauge.rs)。只有成功使用氮气且车辆没有运动锁时，才调用 activate_charger 检查充能次数、容量和到期时间。无缝请求的成功标记由子步写入，充能器不读取该标记。道具直接提供时长的加速和受击恢复仍走各自的入口。
+
+| 回归位置 | 核对内容 |
+| --- | --- |
+| [比赛时钟](../crates/race-engine/src/race/lifecycle/mod.rs)、[多人排期](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs) | 窗口两端、窗口外 1 ms、小数毫秒、整数回绕、时钟偏移和提前起跑 |
+| [子步测试](../crates/simulation/src/kart/substep/mod.rs)、[驾驶事件测试](../crates/simulation/src/race_driver/observation_tests.rs) | 无油门时不消耗，重新踩下后只启动一次。检查 HUD 事件、充能到期时间，以及已有待激活充能时运动锁的作用 |
+| [实车起步](../crates/race-host/src/host/tests/equipment_sweep/triggers.rs)、[剧情与同场比赛](../crates/race-host/src/world_session/m1_world.rs) | 使用 P3563 车辆和关卡资源验证装备起步、剧情与同场加速时长 |

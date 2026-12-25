@@ -17,6 +17,16 @@ pub(crate) const INITIAL_EFFECTIVE_TIME_MS: f64 = 10_000.;
 /// Disable records for the entire admitted race, including its retries.
 pub const RESTRICT_RACE_RECORDS: u32 = 21;
 pub const SET_RACE_RECORD_TARGET: u32 = 22;
+
+/// Both clocks use inclusive endpoints computed separately in unsigned milliseconds.
+/// A zero start is unscheduled. A wrapped endpoint leaves the interval empty.
+pub(crate) fn in_start_boost_window(start_ms: u32, now_ms: u32) -> bool {
+    const HALF_WINDOW_MS: u32 = 100;
+    start_ms != 0
+        && now_ms <= start_ms.wrapping_add(HALF_WINDOW_MS)
+        && now_ms >= start_ms.wrapping_sub(HALF_WINDOW_MS)
+}
+
 /// The lifecycle remains resident on the race Entity. Clock/input and native
 /// driver owners are borrowed separately during simulation; none is detached.
 #[derive(Component)]
@@ -683,12 +693,7 @@ impl Clock {
                     self.set(0, 3);
                 }
             }
-            6 => {
-                let start = self.word(2);
-                result = (start != 0
-                    && start.wrapping_add(100) >= arg(0)
-                    && start.wrapping_sub(100) <= arg(0)) as u8 as f64;
-            }
+            6 => result = in_start_boost_window(self.word(2), arg(0)) as u8 as f64,
             7 => result = self.lap(arg(0), arg(1)) as u8 as f64,
             8 => {
                 self.result_started_at = None;
@@ -1390,6 +1395,27 @@ pub fn clear(world: &mut World) {
 #[cfg(test)]
 mod countdown_pause {
     use super::{Clock, Lifecycle};
+
+    #[test]
+    fn start_boost_window_includes_both_endpoints_and_keeps_clock_word_limits() {
+        let mut clock = Clock::new(None, false);
+        for (start, now, expected) in [
+            (0, 0., false),
+            (10_000, 9899., false),
+            (10_000, 9900., true),
+            (10_000, 10_000., true),
+            (10_000, 10_100.9, true),
+            (10_000, 10_101., false),
+            (100, 0., true),
+            (99, 99., false),
+            (u32::MAX - 100, f64::from(u32::MAX), true),
+            (u32::MAX - 99, f64::from(u32::MAX), false),
+        ] {
+            clock.state[2] = f64::from(start);
+            let (result, _) = clock.execute(6, &[now]).unwrap();
+            assert_eq!(result != 0., expected, "start={start}, now={now}");
+        }
+    }
 
     #[test]
     fn menu_pause_during_countdown_returns_to_countdown() {

@@ -211,9 +211,10 @@ impl DrivingState {
     pub fn early_booster_window(&self, time: f64) -> bool {
         self.early_start_lead <= 0.
             && self.scheduled
-            && self.life.start_at_ms != 0
-            && tick(time.trunc() - self.clock_origin) <= self.life.start_at_ms.wrapping_add(100)
-            && tick(time.trunc() - self.clock_origin) >= self.life.start_at_ms.wrapping_sub(100)
+            && crate::race_lifecycle::in_start_boost_window(
+                self.life.start_at_ms,
+                tick(time.trunc() - self.clock_origin),
+            )
     }
     pub fn elapsed(&self, time: f64) -> u32 {
         if !self.scheduled || self.life.state < 2 {

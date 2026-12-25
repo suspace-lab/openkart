@@ -702,12 +702,11 @@ impl Step {
         self.primary_last = 0.0;
         k.state_timer((dt * 1000.0).round());
         k.drift_timers(dt);
-        if self.io[step_word::SEAMLESS_BOOST_REQUEST] != 0.0 && k.normal_booster(false) != 0 {
+        if self.io[step_word::SEAMLESS_BOOST_REQUEST] != 0.0
+            && k.normal_booster_with_charger(false) != 0
+        {
             self.io[step_word::SEAMLESS_BOOST_REQUEST] = 0.0;
             self.io[step_word::SEAMLESS_BOOST_STARTED] = 1.0;
-            if !k.flag(Flag::RaceMotionLocked) {
-                k.activate_charger();
-            }
         }
         self.special_contacts_in(environment, k)?;
         k.rebuild();
@@ -1580,8 +1579,7 @@ mod contact_policy_tests {
             assert_eq!(road.rays, if expected { 26 } else { 1 });
         }
     }
-    #[test]
-    fn tacho1_seamless_booster_records_one_event_through_the_same_success_path() {
+    fn seamless_booster_fixture() -> (Step, Kart, Road) {
         let mut step = fresh_step();
         step.configured = true;
         step.triangles = Arc::new(vec![1., 0., 1., 0.]);
@@ -1596,11 +1594,35 @@ mod contact_policy_tests {
         kart.values[kart_word::THROTTLE] = 1.;
         kart.values[kart_word::NORMAL_BOOSTER_TIME] = 2400.;
         kart.set(RuntimeField::CurrentUpdateMs, 1234.);
-        let mut road = Road {
+        kart.flags[Flag::ChargerEnabled as usize] = 1;
+        kart.values[kart_word::CHARGER_SYSTEM_BOOSTER_USE_COUNT] = 1.;
+        kart.values[kart_word::CHARGER_SYSTEM_USE_TIME] = 2000.;
+        kart.set(RuntimeField::ChargerDurationScale, 1.);
+        let road = Road {
             rays: 0,
             hazard_at: None,
         };
+        (step, kart, road)
+    }
+
+    #[test]
+    fn tacho1_seamless_booster_records_one_event_through_the_same_success_path() {
+        let (mut step, mut kart, mut road) = seamless_booster_fixture();
+        kart.values[kart_word::THROTTLE] = 0.;
         step.begin_in(&mut road, &mut kart, f(0.001)).unwrap();
+        assert_eq!(step.io[step_word::SEAMLESS_BOOST_REQUEST], 1.);
+        assert_eq!(step.io[step_word::SEAMLESS_BOOST_STARTED], 0.);
+        assert_eq!(kart.values[kart_word::SPEED_SLOTS], 6.);
+        assert_eq!(kart.booster_hud_event, None);
+        assert_eq!(kart.n(RuntimeField::ChargerBoosterUses), 0.);
+
+        step.busy = false;
+        kart.values[kart_word::THROTTLE] = 1.;
+        step.begin_in(&mut road, &mut kart, f(0.001)).unwrap();
+        assert_eq!(step.io[step_word::SEAMLESS_BOOST_REQUEST], 0.);
+        assert_eq!(kart.values[kart_word::SPEED_SLOTS], -1.);
+        assert!(kart.flag(Flag::ChargerActive));
+        assert_eq!(kart.n(RuntimeField::ChargerExpiryMs), 3234.);
         let event = Some(BoosterHudEvent {
             sequence: 1,
             at_ms: 1234,
@@ -1613,6 +1635,32 @@ mod contact_policy_tests {
         step.io[step_word::SEAMLESS_BOOST_STARTED] = 0.;
         step.begin_in(&mut road, &mut kart, f(0.001)).unwrap();
         assert_eq!(kart.booster_hud_event, event);
+        assert_eq!(step.io[step_word::SEAMLESS_BOOST_STARTED], 0.);
+        assert_eq!(kart.n(RuntimeField::ChargerBoosterUses), 1.);
+        assert_eq!(kart.n(RuntimeField::ChargerActivations), 1.);
+    }
+
+    #[test]
+    fn booster_charger_respects_motion_lock_even_when_a_charge_is_pending() {
+        for seamless in [false, true] {
+            let (mut step, mut kart, mut road) = seamless_booster_fixture();
+            kart.flags[Flag::RaceMotionLocked as usize] = 1;
+            // The charger is already eligible, so the lock is the only blocker.
+            kart.set(RuntimeField::ChargerBoosterUses, 1.);
+            kart.set(RuntimeField::ChargerPendingUses, 1.);
+            if seamless {
+                step.begin_in(&mut road, &mut kart, f(0.001)).unwrap();
+                assert_eq!(step.io[step_word::SEAMLESS_BOOST_STARTED], 1.);
+                assert_eq!(step.io[step_word::SEAMLESS_BOOST_REQUEST], 0.);
+            } else {
+                assert_eq!(kart.command(27, 0., 0), 1);
+            }
+            assert_eq!(kart.values[kart_word::SPEED_SLOTS], -1.);
+            assert!(!kart.flag(Flag::ChargerActive));
+            assert_eq!(kart.n(RuntimeField::ChargerPendingUses), 1.);
+            assert_eq!(kart.n(RuntimeField::ChargerBoosterUses), 1.);
+            assert_eq!(kart.n(RuntimeField::ResultBoosterCount), 0.);
+        }
     }
 
     #[cfg(feature = "app-world")]

@@ -816,6 +816,39 @@ mod resident_tests {
         core::in_world(&mut world, core::reset);
     }
     #[test]
+    fn multiplayer_start_boost_window_uses_the_scheduled_clock_and_excludes_early_start() {
+        let (mut world, _, entity) = fixture();
+        let driver = world
+            .get_mut::<Lifecycle>(entity)
+            .unwrap()
+            .driver
+            .take()
+            .unwrap();
+        for early in [false, true] {
+            let mut config = serde_json::json!({
+                "capabilities": {"surfaces":[""],"events":[],"movingRoadId":null,"railCaptureDistance":null},
+                "localId": "player"
+            });
+            if early {
+                config["randomAbility"] = serde_json::json!({"draws":{"player":"early-start"}});
+            }
+            let mut multi = core::in_world(&mut world, || {
+                crate::race_multiplayer::Driving::new(driver.clone(), &config)
+            })
+            .unwrap();
+            assert!(!multi.early_booster_window(0.));
+            multi.schedule(20_000.75).unwrap();
+            let start = multi.start_at();
+            assert!(!multi.early_booster_window(start - 101.));
+            for time in [start - 100., start, start + 100.9] {
+                assert_eq!(multi.early_booster_window(time), !early, "time={time}");
+            }
+            assert!(!multi.early_booster_window(start + 101.));
+        }
+        core::in_world(&mut world, core::reset);
+    }
+
+    #[test]
     fn multiplayer_advance_fuses_chords_and_gates_post_finish_commands() {
         let (mut world, _race, entity) = fixture();
         let driver = world
