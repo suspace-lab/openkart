@@ -1,6 +1,6 @@
 # B5.2.1　普通路径 AI 车队退役清单
 
-**范围。** B5.1 已删除独立模式 `ai-fleet`。本清单记录仍在仓库里的普通车队 `Fleet`，供 B5.3 删除前核对。剧情的普通 NPC 和 Ex 由 `ScenarioFleet` 驱动，保留其现有行为。以下参数与时序来自 OpenKart 源码，尚未逐条核对 P3563 原版。不要据此给剧情 NPC 增加追赶加速或替换碰撞规则。
+**范围。** B5.1 已删除独立模式 `ai-fleet`。B5.3 已退役普通车队 `Fleet` 和赛事实例绑定，见[驾驶权威清单](driving-authority.zh-CN.md)。下文按退役前的版本记录。剧情的普通 NPC 和 Ex 由 `ScenarioFleet` 驱动，保留其现有行为。以下参数与时序来自 OpenKart 源码，尚未逐条核对 P3563 原版。不要据此给剧情 NPC 增加追赶加速或替换碰撞规则。
 
 ## 找回完整实现
 
@@ -66,9 +66,9 @@ git grep -nE 'race_ai_bind|bind_ai\(|AiAccess|race_ai::Fleet' "$rev" -- crates/r
 
 障碍物另走 `register_with`。中心距严格小于 `4 × 半径 + 2` 时登记。普通 AI 在 `update` 中距上次清理超过 3000 时清空集合，阶段 2 再登记。剧情也调用登记函数，不能随普通车队的清理计时器一起删除。
 
-## B5.3 删除前核对
+## B5.3 退役结果
 
-| 可随独立车队退役 | 正式路径仍需保留 |
+| 已随独立车队退役 | 正式路径仍需保留 |
 | --- | --- |
 | `race_ai_bind → bind_ai`、单人和多人实例的普通 `Fleet`、专用排期、回调、排名、完赛队列、观测及磁铁候选分支 | [剧情加载](../crates/race-host/src/story.rs)的 KAP 路径读取、`scenario-fleet`、剧情回调、车手姿态及表现输入。回放车队、远端车手和剧情 NPC 的磁铁候选须分别核对 |
 | 普通车队的配置包装、随机换路、追赶和玩家碰撞响应 | `decode_paths`、`Driver::shared`、`surface`、`distance`、`move_path`、`relocate_selected`、`register_with`、`RenderView`、实体存储和环境查询。`resolve` 用于路面及障碍碰撞，`boxes_overlap` 还供[引擎碰撞查询](../crates/race-engine/src/collision_queries.rs)使用 |
@@ -77,12 +77,12 @@ git grep -nE 'race_ai_bind|bind_ai\(|AiAccess|race_ai::Fleet' "$rev" -- crates/r
 
 | 基准提交中的测试 | 后续处理 |
 | --- | --- |
-| `packed_routes_preserve_every_word_and_reject_malformed_packets` | 删除 `decode_configuration` 前改为直接测 `decode_paths`。保留负零位模式、末点方向、圈标、字数不符、非有限值、点数 18 和 65537、圈标等于点数的断言。打包上限 32 条，每条 19–65536 点，每点 6 个数 |
+| `packed_routes_preserve_every_word_and_reject_malformed_packets` | 已移除 `decode_configuration`，现直接测 `decode_paths`。保留负零位模式、末点方向、圈标、字数不符、非有限值、点数 18 和 65537、圈标等于点数的断言。打包上限 32 条，每条 19–65536 点，每点 6 个数 |
 | `kernel_preserves_static_moving_and_obstacle_surface_identity` | 保留静态 JM000、移动 DJ000、障碍空标签及命中比例 0.5、0.25、0.125。若删除普通 `course_ray`，把公共查询断言移到共享环境，剧情选路按自身规则另测。旧实现有移动命中即跳过静态，按开关检查障碍。原用例未覆盖静态更近或等距 |
 | `scheduled_query_keeps_payload_resident_and_authored_order_on_failure` | 随 `storage` 保留，覆盖调度查询、顺序和错误返回后的状态 |
 | `actual_component_phase_preserves_author_order_restores_and_retires` | 随 `storage` 保留，覆盖借用恢复、异常退出和实体释放 |
-| `only_racing_uses_periodic_boost` | 与普通追赶规则一起归档。种子 12345，时刻 11000，间隔 1000，当前名次 1、目标 0。道具队伍不开加速且种子不变，切到竞速后开启且种子改变 |
+| `only_racing_uses_periodic_boost` | 已与普通追赶规则一起归档，原用例见基准提交的 `booster_tests`。种子 12345，时刻 11000，间隔 1000，当前名次 1、目标 0。道具队伍不开加速且种子不变，切到竞速后开启且种子改变 |
 
 这五项没有直接验证完整排名、起跑状态 1、分阶段脱困或玩家碰撞。若要恢复普通 AI，先核对版本输入，再补名次相等时的随机消耗、计时等号、连续碰撞与换车覆盖等边界用例。
 
-退役后复跑[剧情测试](../crates/rules/src/scenario_ai/context_tests.rs)和[引擎模式测试](../crates/race-engine/src/race/modes/mod.rs)，核对 Ex 打包路径、初始化、观测、释放、帧内查询和旧入口拒绝注册。共享测试若迁移，按新位置核对，不能只看通过总数。
+后续修改共享算法时复跑[剧情测试](../crates/rules/src/scenario_ai/context_tests.rs)和[引擎模式测试](../crates/race-engine/src/race/modes/mod.rs)，核对 Ex 打包路径、初始化、观测、释放、帧内查询和旧入口拒绝注册。共享测试若迁移，按新位置核对，不能只看通过总数。

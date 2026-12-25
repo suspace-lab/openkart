@@ -369,15 +369,6 @@ impl BevyRenderer {
     ) -> Result<Option<String>, RuntimeError> {
         race_frame::take_sideband(&mut *self.main_world()?, session, id)
     }
-    pub fn race_ai_bind(
-        &mut self,
-        session: u32,
-        id: u32,
-        source: &str,
-        paths: &[f64],
-    ) -> Result<(), RuntimeError> {
-        race_lifecycle::closed::bind_ai(&mut *self.main_world()?, session, id, source, paths)
-    }
     pub fn race_audio_configure(
         &mut self,
         session: u32,

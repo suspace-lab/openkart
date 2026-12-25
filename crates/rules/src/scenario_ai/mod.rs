@@ -782,19 +782,12 @@ impl ScenarioFleet {
                 k.route(|phase| phase.initialize(actor, position.course().values()))
             })?;
             let mut shared = PathDriver::shared(Initial {
-                player_id: format!("ai-{index}"),
                 actor,
                 parameters: Parameters {
                     acceleration: source.accel,
                     base_speed: source.speed,
-                    booster_acceleration_multiplier: 1.,
-                    booster_check_gap: 0,
-                    booster_duration: 3000,
-                    target_rank: 0,
                     corner_low: f(0.7),
                     collide_factor: 1.,
-                    collide_speed_down: 1.,
-                    collide_mass: source.mass,
                 },
                 position,
                 matrix,
@@ -804,7 +797,6 @@ impl ScenarioFleet {
                 } else {
                     index % self.config.paths.len()
                 },
-                now: 0,
                 half_width: source.half_width,
                 half_length: source.half_length,
             });

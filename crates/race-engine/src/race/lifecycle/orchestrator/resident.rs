@@ -1,4 +1,4 @@
-//! A single driver step for ordinary races and scripted objectives. Clock, Driver, AI, warp and
+//! A single driver step for ordinary races and scripted objectives. Clock, Driver, warp and
 //! recorder fields stay in their owning ECS component for the complete phase.
 use super::{
     input_timeline::{AcceptedEdge, InputTimeline},
@@ -10,7 +10,6 @@ use openkart_simulation::race_driver::DriverKernel;
 /// either the lifecycle component or its Driver to satisfy a World borrow.
 pub(super) struct State<'a> {
     pub clock: &'a mut Clock,
-    pub ai: &'a mut Option<crate::race_ai::Fleet>,
     pub rule: &'a mut Option<RuleBinding>,
     pub warp: &'a mut Option<SessionWarp>,
     pub recording: &'a mut Option<crate::recording::BoundRecorder>,
@@ -31,7 +30,6 @@ pub(super) fn split(life: &mut Lifecycle) -> Result<(State<'_>, &mut Driver), &'
         clock,
         driver,
         recording,
-        ai,
         rule,
         warp,
         ..
@@ -40,7 +38,6 @@ pub(super) fn split(life: &mut Lifecycle) -> Result<(State<'_>, &mut Driver), &'
     Ok((
         State {
             clock,
-            ai,
             rule,
             warp,
             recording,
@@ -50,7 +47,6 @@ pub(super) fn split(life: &mut Lifecycle) -> Result<(State<'_>, &mut Driver), &'
 }
 fn emit_actions<K: core::Kernel>(
     life: &mut Clock,
-    ai: &mut Option<crate::race_ai::Fleet>,
     driver: &mut DriverKernel<'_, K>,
     rows: &[[f64; 5]],
     actions: &mut Vec<[f64; 5]>,
@@ -59,12 +55,7 @@ fn emit_actions<K: core::Kernel>(
         match action[0] as u32 {
             1 => driver.camera_mode = 0,
             5 => driver.camera_mode = 1,
-            6 => {
-                driver.motion_lock(false)?;
-                if let Some(ai) = ai.as_mut() {
-                    ai.schedule_start(action[1] as u32)?;
-                }
-            }
+            6 => driver.motion_lock(false)?,
             8 => {
                 driver.motion_lock(true)?;
                 driver.finish_motion = life.finish_outcome().rider_motion();
@@ -268,31 +259,8 @@ impl PreparedFrame {
     }
 }
 
-pub(super) struct TimeTrial<F>(F);
-pub(super) fn trial<K: core::Kernel, F>(hook: F) -> TimeTrial<F>
-where
-    F: FnMut(
-        &mut crate::race_ai::Fleet,
-        u32,
-        u32,
-        bool,
-        [f64; 2],
-        &mut DriverKernel<'_, K>,
-    ) -> core::Result<()>,
-{
-    TimeTrial(hook)
-}
-impl<K: core::Kernel, F> RaceRules<K> for TimeTrial<F>
-where
-    F: FnMut(
-        &mut crate::race_ai::Fleet,
-        u32,
-        u32,
-        bool,
-        [f64; 2],
-        &mut DriverKernel<'_, K>,
-    ) -> core::Result<()>,
-{
+pub(super) struct TimeTrial;
+impl<K: core::Kernel> RaceRules<K> for TimeTrial {
     type Error = &'static str;
     type Events = ();
     const GATE_FINISH: bool = true;
@@ -323,11 +291,11 @@ where
         if let Some((prior, state, frame)) = shared.countdown.as_ref() {
             previous_phase = *prior;
             clock.state[..3].copy_from_slice(state);
-            emit_actions(clock, life.ai, driver, frame, actions)?;
+            emit_actions(clock, driver, frame, actions)?;
         } else {
             previous_phase = clock.word(0);
             let (_, frame) = clock.execute(2, &[shared.raw, lap, lap, total, total])?;
-            emit_actions(clock, life.ai, driver, &frame, actions)?;
+            emit_actions(clock, driver, &frame, actions)?;
         }
         let frame = PreparedFrame {
             raw: shared.raw,
@@ -357,19 +325,11 @@ where
         _: &mut (),
     ) -> core::Result<()> {
         let finished = life.state[3] != 0.;
-        let local_finish = finished.then_some(core::number_word(life.state[4]));
-        let ai = &mut life.ai;
         let warp = &mut life.warp;
         driver.coordinator_with_surfaces(
             time,
             input,
-            |stage, driver| {
-                if let Some(ai) = ai.as_mut() {
-                    ai.set_local_finish(local_finish);
-                    fleet_hook(ai, stage, time, driver, &mut self.0)?;
-                }
-                Ok(())
-            },
+            |_, _| Ok(()),
             |event, driver| {
                 if let Some(warp) = warp.as_mut() {
                     warp.surface_native(event, driver, time, finished)?;
@@ -390,7 +350,7 @@ where
         let (after, total) = driver.lap_progress()?;
         if Some(after) != prepared.before_lap {
             let (_, frame) = life.execute(2, &[prepared.raw, after, after, total, total])?;
-            emit_actions(life.clock, life.ai, driver, &frame, actions)?;
+            emit_actions(life.clock, driver, &frame, actions)?;
         }
         Ok(())
     }
@@ -403,35 +363,6 @@ where
     ) -> core::Result<FrameResult> {
         view(life.clock, driver, time, actions)
     }
-}
-
-pub(super) fn fleet_hook<K: core::Kernel>(
-    ai: &mut crate::race_ai::Fleet,
-    stage: u32,
-    time: f64,
-    driver: &mut DriverKernel<'_, K>,
-    hook: impl FnOnce(
-        &mut crate::race_ai::Fleet,
-        u32,
-        u32,
-        bool,
-        [f64; 2],
-        &mut DriverKernel<'_, K>,
-    ) -> core::Result<()>,
-) -> core::Result<()> {
-    let half = driver.kernel().buffer(1, 0, 0, 257, 2, None)?;
-    let scale = driver.collision_scale();
-    hook(
-        ai,
-        stage,
-        time as u32,
-        driver.interaction && driver.reset_phase != 1. && driver.reset_phase != 2.,
-        [
-            (half[0] * scale[0]) as f32 as f64,
-            (half[1] * scale[1]) as f32 as f64,
-        ],
-        driver,
-    )
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -629,7 +560,7 @@ pub(super) fn control<K: core::Kernel>(
                 );
                 if !frame.is_empty() {
                     cancel(life.clock, &mut driver, control.flag)?;
-                    emit_actions(life.clock, life.ai, &mut driver, &frame, &mut actions)?;
+                    emit_actions(life.clock, &mut driver, &frame, &mut actions)?;
                 }
             }
         }
@@ -645,7 +576,7 @@ pub(super) fn control<K: core::Kernel>(
                 rules.restart(&mut life, &mut driver)?;
             } else {
                 let (_, frame) = life.execute(1, &[])?;
-                emit_actions(life.clock, life.ai, &mut driver, &frame, &mut actions)?;
+                emit_actions(life.clock, &mut driver, &frame, &mut actions)?;
             }
         }
         ControlKind::RestoreObservation => unreachable!(),
@@ -738,7 +669,7 @@ mod timed_input_tests {
                         &mut life,
                         kernel,
                         &frame,
-                        trial(|_, _, _, _, _, _| Ok(())),
+                        TimeTrial,
                     )
                     .unwrap(),
                 );

@@ -215,7 +215,6 @@ impl StaticGrid {
             .ok_or("Missing grid lifecycle")?;
         if !life.is_ordinary_solo()
             || life.recording.is_some()
-            || life.ai.is_some()
             || life.warp.is_some()
             || life.clock.origin.is_some()
             || life.clock.word(0) != 0
@@ -519,7 +518,7 @@ impl StaticGrid {
             inputs,
             active,
             resolve,
-            resident::trial(|_, _, _, _, _, _| Err("Unexpected grid AI")),
+            resident::TimeTrial,
             #[cfg(feature = "test-fixtures")]
             &mut self.samples,
             #[cfg(feature = "test-fixtures")]
@@ -1098,7 +1097,6 @@ impl RaceField {
             || world.get::<DrivingClaim>(owner).is_none()
             || life.clock.origin.is_some()
             || !life.is_ordinary_solo()
-            || life.ai.is_some()
         {
             return Err(error("Expected fresh race and ordered starting slots"));
         }

@@ -6,7 +6,6 @@ use crate::lifecycle_rules::{
     CheckpointSurface, DriverStoryFrame, KnockoutRow, LessonDisplay, PursuitFrame, Story,
     StoryFrame,
 };
-use crate::race_ai::AiAccess;
 use crate::race_modes::{LessonAction, LessonObservation, ModeKernel};
 use openkart_simulation::race_driver::DriverKernel;
 fn numerical<T>(run: impl FnOnce() -> Result<T, &'static str>) -> Result<T, RuntimeError> {
@@ -176,17 +175,7 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
                 StoryAction::ReadyCamera => driver.camera_mode = 0,
                 StoryAction::SwitchDriveCamera => driver.camera_mode = 1,
                 StoryAction::SwitchSurroundCamera => driver.camera_mode = 2,
-                StoryAction::ReleaseRace { start_at_ms } => numerical(|| {
-                    driver.motion_lock(false)?;
-                    if let Some(ai) = life.ai.as_mut() {
-                        let start = start_at_ms
-                            .is_finite()
-                            .then_some(*start_at_ms)
-                            .ok_or("Invalid start action")?;
-                        ai.schedule_start(start as u32)?;
-                    }
-                    Ok(())
-                })?,
+                StoryAction::ReleaseRace { .. } => numerical(|| driver.motion_lock(false))?,
                 StoryAction::Finish { .. } => {
                     numerical(|| driver.motion_lock(true))?;
                     let won = life
@@ -488,7 +477,6 @@ impl<K: core::Kernel> RaceRules<K> for Rules<'_, '_, '_, '_, '_, '_> {
             .as_ref()
             .and_then(|state| state.passed);
         let finished = life.state[3] != 0.;
-        let ai = &mut life.ai;
         let warp = &mut life.warp;
         let mode_access = std::cell::RefCell::new(&mut *self.modes);
         driver.coordinator_with_handlers(
@@ -504,19 +492,6 @@ impl<K: core::Kernel> RaceRules<K> for Rules<'_, '_, '_, '_, '_, '_> {
                         phase,
                         passed,
                         driver,
-                    )?;
-                }
-                if let Some(ai) = ai.as_mut() {
-                    resident::fleet_hook(
-                        ai,
-                        stage,
-                        time,
-                        driver,
-                        |ai, stage, time, active, half, driver| {
-                            mode_access
-                                .borrow_mut()
-                                .hook(ai, stage, time, active, half, driver)
-                        },
                     )?;
                 }
                 Ok(())

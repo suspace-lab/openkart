@@ -4,7 +4,6 @@
 use super::*;
 use crate::license_coins::CoinObservation;
 use crate::lifecycle_rules::CheckpointSurface;
-use crate::race_ai::AiAccess;
 use crate::scenario_ai::{ScenarioInfo, ScenarioObservation};
 use bevy::ecs::system::SystemParam;
 use core::Kernel as _;
@@ -125,13 +124,11 @@ impl ModeReadParams<'_> {
 #[derive(SystemParam)]
 pub(crate) struct ModeParams<'w, 's> {
     owners: ResMut<'w, ModeOwners>,
-    ai: crate::race_ai::AiParams<'w, 's>,
     scenario: crate::scenario_ai::ScenarioParams<'w, 's>,
     identities: Query<'w, 's, &'static crate::race_lifecycle::RaceIdentity>,
 }
 pub(crate) struct ModeFrame<'a, 'w, 's> {
     states: ModeReferences<'a>,
-    ai: &'a mut crate::race_ai::AiParams<'w, 's>,
     scenario: &'a mut crate::scenario_ai::ScenarioParams<'w, 's>,
     identities: &'a Query<'w, 's, &'static crate::race_lifecycle::RaceIdentity>,
 }
@@ -200,14 +197,6 @@ impl<'w, 's> ModeParams<'w, 's> {
         }
     }
 
-    pub(crate) fn ai_actor_input(
-        &self,
-        fleet: &mut crate::race_ai::Fleet,
-        actor: u32,
-        time: u32,
-    ) -> Option<[f64; 64]> {
-        self.ai.actor_input(fleet, actor, time, None)
-    }
     pub(crate) fn scenario_actor_input(
         &mut self,
         id: u32,
@@ -226,13 +215,6 @@ impl<'w, 's> ModeParams<'w, 's> {
             _ => None,
         }
     }
-    pub(crate) fn ai_pose(
-        &self,
-        fleet: &crate::race_ai::Fleet,
-        actor: u32,
-    ) -> Option<([f64; 3], [[f64; 3]; 3])> {
-        self.ai.pose(fleet, actor)
-    }
     // Optimization note (mode-phase-reference-arena): one contiguous reference array
     // still covers all admitted modes. Persistent/scoped storage is NOT_MEASURED;
     // preserve linked dispatch, reentry rejection and resident payloads.
@@ -245,7 +227,6 @@ impl<'w, 's> ModeParams<'w, 's> {
                     .map(|(id, value)| (*id, Some(value)))
                     .collect(),
             ),
-            ai: &mut self.ai,
             scenario: &mut self.scenario,
             identities: &self.identities,
         }
@@ -366,7 +347,6 @@ impl ModeFrame<'_, '_, '_> {
         history: u32,
         ids: &[u32],
         run: impl for<'g> FnOnce(
-            &mut Self,
             &mut crate::race_multiplayer::pairs::Framerate,
             &mut BTreeMap<u32, &'g mut crate::race_mode_physics::Giant>,
         ) -> Result<R, RuntimeError>,
@@ -401,7 +381,7 @@ impl ModeFrame<'_, '_, '_> {
                     _ => unreachable!(),
                 })
                 .collect();
-            run(self, history, &mut giants)
+            run(history, &mut giants)
         })();
         self.states.insert(history, value);
         for (id, value) in entries {
@@ -534,34 +514,6 @@ impl ModeFrame<'_, '_, '_> {
         };
         self.states.insert(id, value);
         Ok((state.map_err(err)?, result?))
-    }
-}
-impl AiAccess for ModeFrame<'_, '_, '_> {
-    fn hook<K: core::Kernel>(
-        &mut self,
-        fleet: &mut crate::race_ai::Fleet,
-        phase: u32,
-        time: u32,
-        active: bool,
-        half: [f64; 2],
-        driver: &mut openkart_simulation::race_driver::DriverKernel<'_, K>,
-    ) -> core::Result<()> {
-        self.ai.hook(fleet, phase, time, active, half, driver)
-    }
-    fn observe<K: core::Kernel>(
-        &mut self,
-        fleet: &crate::race_ai::Fleet,
-        kernel: &mut K,
-    ) -> core::Result<Vec<crate::race_ai::AiObservation>> {
-        self.ai.observe(fleet, kernel)
-    }
-    fn magnet_rows<K: core::Kernel, T>(
-        &mut self,
-        fleet: &crate::race_ai::Fleet,
-        kernel: &mut K,
-        capture: impl FnMut(String, Option<[f64; 3]>, f64, f64) -> T,
-    ) -> core::Result<Vec<T>> {
-        self.ai.magnet_rows(fleet, kernel, capture)
     }
 }
 pub(crate) struct ModeKernel<'a, 'm, 'w, 's, K: core::Kernel> {

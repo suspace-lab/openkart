@@ -212,7 +212,6 @@ pub fn command(
                 || ![0., 1.].contains(&paused)
                 || life.word(0) != 2 && !(paused == 1. && life.word(0) == 5)
                 || life.word(3) != 0
-                || life.ai.is_some()
                 || life.multiplayer.is_some()
                 || life.rule.is_some()
                 || life.warp.as_ref().is_some_and(|w| w.state.phase != 0)
@@ -333,7 +332,7 @@ pub(super) struct DrivingState {
 
 impl DrivingState {
     pub(super) fn capture(life: &Lifecycle) -> core::Result<Self> {
-        if !life.is_ordinary_solo() || life.ai.is_some() || life.recording.is_some() {
+        if !life.is_ordinary_solo() || life.recording.is_some() {
             return Err("Training requires a solo race without recording");
         }
         Ok(Self {
@@ -385,7 +384,7 @@ impl RolloutCheckpoint {
         let life = world
             .get::<Lifecycle>(self.owner)
             .ok_or("Missing training lifecycle")?;
-        if !life.is_ordinary_solo() || life.ai.is_some() || life.recording.is_some() {
+        if !life.is_ordinary_solo() || life.recording.is_some() {
             return Err("Training requires a solo race without recording".into());
         }
         // Also validates world identity and all configuration generations.

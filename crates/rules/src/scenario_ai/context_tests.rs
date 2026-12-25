@@ -362,6 +362,39 @@ fn item_route_samples_use_native_coordinates() {
 }
 
 #[test]
+fn ground_items_prefer_a_moving_road_even_below_the_driving_surface() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        // Static road at y = 0, moving road at y = -1.
+        assert_eq!(core::batch(&[47, 46], &[2., 1., 0.]).unwrap(), [0.; 2]);
+        core::buffer(2, 1, 0, 0, 8, Some(&[0., 0., 1., 0., 0., 0., 1., 0.])).unwrap();
+        core::buffer(2, 0, 0, 40, 1, Some(&[1.])).unwrap();
+        core::buffer(7, 0, 0, 0, 1, Some(&[1.])).unwrap();
+        assert_eq!(core::batch(&[6], &[1.]).unwrap(), [0.]);
+        let road = [
+            -100., -1., -100., 0., -1., 100., 100., -1., -100., 0., 1., 0., 0., 0., 0., 0., 0., 0.,
+        ];
+        core::buffer(5, 1, 0, 0, road.len(), Some(&road)).unwrap();
+        std::sync::Arc::make_mut(&mut fleet.config).moving_roads = vec![0];
+        let point = fleet
+            .command(&json!({"op":"ground-item-placement","index":0}))
+            .unwrap();
+        // Ground placements are returned in AI coordinates (Z up).
+        assert!((point[2].as_f64().unwrap() + 1.).abs() < 1e-5, "{point}");
+    });
+    core::with_kernel(&mut app, |kernel| {
+        let world = world_with(&fleet.config, kernel);
+        let hit = world
+            .course_ray(V::new(0., 1., 0.), V::new(0., -4., 0.))?
+            .unwrap();
+        assert_eq!(hit.fraction, 0.25);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn scenario_mines_project_three_lateral_points_onto_the_road() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);

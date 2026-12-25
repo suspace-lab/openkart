@@ -3,7 +3,6 @@
 //! original production order without callbacks into host.
 mod dead_racing;
 use crate::{
-    race_ai,
     race_mode_physics::{Giant, Lte},
     race_modes::{
         Ability, BoundModeKind, Lifecycle, LifecycleAction, LifecycleCommand, Magnet, MagnetBody,
@@ -137,7 +136,6 @@ impl std::ops::DerefMut for Driving {
     }
 }
 pub struct DrivingState {
-    pub ai: Option<race_ai::Fleet>,
     pub(crate) life: Lifecycle,
     pub(crate) warp: Warp,
     pub(crate) magnet: Option<Magnet>,
@@ -236,9 +234,6 @@ impl DrivingState {
             signal: TimingSignal::Start,
             finish_window_active: false,
         })?;
-        if let Some(ai) = &mut self.ai {
-            ai.schedule_start(tick(time))?;
-        }
         Ok(())
     }
     fn lap(&mut self, time: u32, lap: u32) {
@@ -323,7 +318,6 @@ impl Driving {
         Ok(Self {
             driver,
             state: DrivingState {
-                ai: None,
                 life: Lifecycle {
                     last_announced_lap: 1,
                     ..Default::default()
@@ -382,35 +376,32 @@ impl Driving {
             },
         })
     }
-    pub(crate) fn with_kernel<'a, K: core::Kernel, A: race_ai::AiAccess>(
+    pub(crate) fn with_kernel<'a, K: core::Kernel>(
         &'a mut self,
         kernel: &'a mut K,
-        ai_context: &'a mut A,
-    ) -> DrivingKernel<'a, K, A> {
+    ) -> DrivingKernel<'a, K> {
         DrivingKernel {
             driver: self.driver.with_kernel(kernel),
             state: &mut self.state,
-            ai_context,
         }
     }
 }
-pub(crate) struct DrivingKernel<'a, K: core::Kernel, A: race_ai::AiAccess> {
+pub(crate) struct DrivingKernel<'a, K: core::Kernel> {
     pub(crate) driver: openkart_simulation::race_driver::DriverKernel<'a, K>,
     state: &'a mut DrivingState,
-    ai_context: &'a mut A,
 }
-impl<K: core::Kernel, A: race_ai::AiAccess> std::ops::Deref for DrivingKernel<'_, K, A> {
+impl<K: core::Kernel> std::ops::Deref for DrivingKernel<'_, K> {
     type Target = DrivingState;
     fn deref(&self) -> &DrivingState {
         self.state
     }
 }
-impl<K: core::Kernel, A: race_ai::AiAccess> std::ops::DerefMut for DrivingKernel<'_, K, A> {
+impl<K: core::Kernel> std::ops::DerefMut for DrivingKernel<'_, K> {
     fn deref_mut(&mut self) -> &mut DrivingState {
         self.state
     }
 }
-impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
+impl<K: core::Kernel> DrivingKernel<'_, K> {
     pub fn active_ability_allowed(&self) -> bool {
         self.state
             .active_ability_allowed_with(self.driver.reset_phase)
@@ -526,8 +517,6 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
         let start = self.start_at();
         let scheduled = self.state.scheduled;
         let race_over = self.state.life.raceover_shown;
-        let ai = &mut self.state.ai;
-        let ai_context = &mut *self.ai_context;
         let giant = std::cell::RefCell::new(&mut self.state.giant);
         let peer_state =
             std::cell::RefCell::new((&mut self.state.pairing, peer_frame, &mut self.state.random));
@@ -546,20 +535,6 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
             time as f64,
             input,
             |stage, driver| {
-                if let Some(ai) = ai {
-                    let v = driver.kernel().buffer(1, 0, 0, 257, 2, None)?;
-                    ai_context.hook(
-                        ai,
-                        stage,
-                        time,
-                        driver.interaction && driver.reset_phase != 1. && driver.reset_phase != 2.,
-                        [
-                            (v[0] * driver.collision_scale()[0]) as f32 as f64,
-                            (v[1] * driver.collision_scale()[1]) as f32 as f64,
-                        ],
-                        driver,
-                    )?;
-                }
                 if stage == 0 {
                     let mut peers = peer_state.borrow_mut();
                     let (pairing, frame, random) = &mut *peers;
@@ -777,19 +752,6 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
                 _ => {}
             }
         }
-        if let Some(ai) = self.state.ai.as_mut() {
-            ai.set_local_finish(
-                if self.state.natural_finish || self.state.authoritative_finish {
-                    Some(
-                        self.state
-                            .forced_elapsed
-                            .unwrap_or(self.state.life.finished_elapsed_ms),
-                    )
-                } else {
-                    None
-                },
-            );
-        }
         if self.state.life.state != 2 {
             if self.driving_available(time) {
                 if !self.state.driving_started {
@@ -813,11 +775,7 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
                         self.tick_warp(now)?;
                     }
                 } else if self.state.life.state == 0 || self.state.life.state == 1 {
-                    if self.state.ai.is_some() {
-                        self.coordinator(now, input, peer_frame.as_deref_mut())?;
-                    } else {
-                        self.driver.locked_clock(now as f64)?;
-                    }
+                    self.driver.locked_clock(now as f64)?;
                 } else {
                     self.driver.synchronize_clock(now as f64, false)?;
                 }
@@ -1246,27 +1204,7 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
         if self.state.magnet.is_none() {
             return Ok(());
         }
-        let mut rows = self
-            .state
-            .ai
-            .as_ref()
-            .map(|fleet| {
-                self.ai_context.magnet_rows(
-                    fleet,
-                    self.driver.kernel(),
-                    |id, position, distance, lap| MagnetRankRow {
-                        id,
-                        position,
-                        capture: RankCapture::Current(RankProgress::from_route(
-                            distance, lap, None,
-                        )),
-                    },
-                )
-            })
-            .transpose()?
-            .unwrap_or_default();
-        rows.extend(remote);
-        let (peers, rank) = self.native_magnet_frame(&rows)?;
+        let (peers, rank) = self.native_magnet_frame(&remote)?;
         self.apply_magnet_frame(time, peers, rank)?;
         for down in std::mem::take(&mut self.state.magnet_input) {
             self.apply_magnet_input(time, down)?;
@@ -1338,19 +1276,13 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
 
     pub fn observation(&mut self, time: f64) -> Result<Value> {
         let route = self.driver.route()?;
-        let ai = self
-            .state
-            .ai
-            .as_ref()
-            .map(|fleet| self.ai_context.observe(fleet, self.driver.kernel()))
-            .transpose()?;
         let progress = if self.state.natural_finish || self.state.authoritative_finish {
             json!({"distance":route[4],"lap":route[1],"finishElapsedMs":self.state.forced_elapsed.unwrap_or(self.state.life.finished_elapsed_ms)})
         } else {
             json!({"distance":route[4],"lap":route[1]})
         };
         Ok(
-            json!({"startScheduled":self.state.scheduled,"scheduledStartAtMs":self.start_at(),"clockOriginMs":self.state.clock_origin,"elapsedMs":self.elapsed(time),"lifecycle":self.state.life,"bestLapMs":self.state.best_lap_ms,"naturallyFinished":self.state.natural_finish,"authoritativeFinished":self.state.authoritative_finish,"forcedElapsedMs":self.state.forced_elapsed,"boostGaugeFull":self.state.gauge_full,"lowSpeedResetStartedAtMs":self.state.low_speed_started,"resetState":{"phase":self.driver.reset_phase,"startMs":self.driver.reset_start},"warp":self.state.warp,"progress":progress,"activeAbilityAllowed":self.active_ability_allowed(),"drivingStarted":self.state.driving_started,"resultsReady":self.state.results_ready,"ai":ai,"weather":self.state.weather,"remoteFrameUpdated":self.state.pairing.as_ref().is_some_and(|pair|pair.updated)}),
+            json!({"startScheduled":self.state.scheduled,"scheduledStartAtMs":self.start_at(),"clockOriginMs":self.state.clock_origin,"elapsedMs":self.elapsed(time),"lifecycle":self.state.life,"bestLapMs":self.state.best_lap_ms,"naturallyFinished":self.state.natural_finish,"authoritativeFinished":self.state.authoritative_finish,"forcedElapsedMs":self.state.forced_elapsed,"boostGaugeFull":self.state.gauge_full,"lowSpeedResetStartedAtMs":self.state.low_speed_started,"resetState":{"phase":self.driver.reset_phase,"startMs":self.driver.reset_start},"warp":self.state.warp,"progress":progress,"activeAbilityAllowed":self.active_ability_allowed(),"drivingStarted":self.state.driving_started,"resultsReady":self.state.results_ready,"weather":self.state.weather,"remoteFrameUpdated":self.state.pairing.as_ref().is_some_and(|pair|pair.updated)}),
         )
     }
 }

@@ -35,7 +35,6 @@ pub struct Lifecycle {
     pub(crate) clock: Clock,
     driver: Option<openkart_simulation::race_driver::Driver>,
     recording: Option<crate::recording::BoundRecorder>,
-    ai: Option<crate::race_ai::Fleet>,
     multiplayer: Option<crate::race_multiplayer::Driving>,
     rule: Option<closed::RuleBinding>,
     warp: Option<closed::SessionWarp>,
@@ -187,7 +186,6 @@ impl Lifecycle {
             clock: Clock::new(best, skip),
             driver: None,
             recording: None,
-            ai: None,
             multiplayer: None,
             rule: None,
             warp: None,
@@ -981,45 +979,25 @@ impl ObservationOwnerParams<'_, '_> {
         };
         run(&mut driver.with_kernel(kernel)).map_err(error)
     }
+    fn scenario_handle(&self, session: u32) -> Option<u32> {
+        self.sessions.entries.iter().find_map(|(race, handle)| {
+            if handle.session != session {
+                return None;
+            }
+            let (identity, life) = self.rows.get(handle.entity).ok()?;
+            if identity.session != session || identity.handle != *race {
+                return None;
+            }
+            closed::owner_scenario(life)
+        })
+    }
     pub(crate) fn ai_pose(
         &self,
         session: u32,
         actor: u32,
         modes: &crate::race_modes::ModeParams<'_, '_>,
     ) -> Option<([f64; 3], [[f64; 3]; 3])> {
-        for (race, handle) in &self.sessions.entries {
-            if handle.session != session {
-                continue;
-            }
-            let Ok((identity, life)) = self.rows.get(handle.entity) else {
-                continue;
-            };
-            if identity.session != session || identity.handle != *race {
-                continue;
-            }
-            if let Some(id) = closed::owner_scenario(life) {
-                return modes.scenario_pose(id, actor);
-            }
-        }
-        for (race, handle) in &self.sessions.entries {
-            if handle.session != session {
-                continue;
-            }
-            let Ok((identity, life)) = self.rows.get(handle.entity) else {
-                continue;
-            };
-            if identity.session != session || identity.handle != *race {
-                continue;
-            }
-            let fleet = life
-                .ai
-                .as_ref()
-                .or_else(|| life.multiplayer.as_ref()?.ai.as_ref());
-            if let Some(pose) = fleet.and_then(|fleet| modes.ai_pose(fleet, actor)) {
-                return Some(pose);
-            }
-        }
-        None
+        modes.scenario_pose(self.scenario_handle(session)?, actor)
     }
     pub(crate) fn driving_effects_active(&self, session: u32) -> bool {
         self.sessions.entries.iter().any(|(race, handle)| {
@@ -1046,46 +1024,13 @@ impl ObservationOwnerParams<'_, '_> {
         None
     }
     pub(crate) fn ai_actor_input(
-        &mut self,
+        &self,
         session: u32,
         actor: u32,
         time: u32,
         modes: &mut crate::race_modes::ModeParams<'_, '_>,
     ) -> Option<[f64; 64]> {
-        for (race, handle) in &self.sessions.entries {
-            if handle.session != session {
-                continue;
-            }
-            let Ok((identity, life)) = self.rows.get(handle.entity) else {
-                continue;
-            };
-            if identity.session != session || identity.handle != *race {
-                continue;
-            }
-            if let Some(id) = closed::owner_scenario(life) {
-                return modes.scenario_actor_input(id, actor, time);
-            }
-        }
-        for (race, handle) in &self.sessions.entries {
-            if handle.session != session {
-                continue;
-            }
-            let Ok((identity, mut life)) = self.rows.get_mut(handle.entity) else {
-                continue;
-            };
-            if identity.session != session || identity.handle != *race {
-                continue;
-            }
-            let life = &mut *life;
-            let fleet = life
-                .ai
-                .as_mut()
-                .or_else(|| life.multiplayer.as_mut()?.ai.as_mut());
-            if let Some(fleet) = fleet {
-                return modes.ai_actor_input(fleet, actor, time);
-            }
-        }
-        None
+        modes.scenario_actor_input(self.scenario_handle(session)?, actor, time)
     }
 }
 #[derive(Component, Clone, Copy)]

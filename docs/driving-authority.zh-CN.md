@@ -41,11 +41,10 @@
 
 | 策略 | 主要实现 | 共享与差异 |
 | --- | --- | --- |
-| [普通路径 AI](ai-fleet-retirement.zh-CN.md)（仓库内未见比赛绑定调用） | [Fleet::hook_rows、Driver::update](../crates/rules/src/ai/mod.rs) | accelerate 计算速度，distance 计算行驶距离，move_path 沿路径推进。check_periodic_booster 根据时间、名次和车辆状态触发，道具队伍禁用周期加速 |
 | 普通剧情 NPC | [剧情车队](../crates/rules/src/scenario_ai/mod.rs) 持有 PathDriver，[Actor::drive](../crates/rules/src/scenario_ai/actor.rs) 走 move_route | 加速上限为路线限速或基础速度的 1.5 倍，强制停车按 4 倍基础减速度处理。保留限速变化、路线标记和课程队友触发条件 |
-| Ex 剧情 NPC | 同一 Actor::drive 的 Ex 分支 | 调用普通 AI 的 surface、distance、move_path。加速上限为 2 倍，强制停车使用基础减速度。保留道具速度修正和剧情观测状态 |
+| Ex 剧情 NPC | 同一 Actor::drive 的 Ex 分支 | 调用[共享驾驶算法](../crates/rules/src/ai/mod.rs)的 surface、distance、move_path。加速上限为 2 倍，强制停车使用基础减速度。保留道具速度修正和剧情观测状态 |
 
-两类 AI 均复用 Environment 的接触查询，但选取脚下道路时有实际差异。普通 AI 的 course_ray 有移动道路命中时优先选移动道路，按 world 决定是否再查障碍物。剧情 ScenarioWorld::course_ray 先查静态路面，移动道路更近或等距时替换，障碍物只在严格更近时替换。收拢前需核对 P3563，并覆盖静态路面更近、等距、移动平台和障碍物重叠的场景。
+[剧情驾驶](../crates/rules/src/scenario_ai/mod.rs)与道具落点都要查询路面。车辆使用 `ScenarioWorld::course_ray`，先查静态路面，移动道路更近或等距时替换，障碍物只在严格更近时替换。落地道具和地雷经 `item_placements` 调用 `Environment::ray`，有移动道路命中就优先使用，忽略障碍物。两种选法仍有生产调用，不能随旧车队一起删。
 
 ## B1　旧驾驶入口退役
 
@@ -77,7 +76,7 @@
 
 驾驶测试使用 [Driver::new_with 和 with_kernel](../crates/simulation/src/race_driver/mod.rs) 绑定当前车辆。旧的测试内核及其 48 个 Driver 入口已删除。需要复用测试世界时，在每次取得 World 访问权之后再借用内核，结束借用后才切换车辆或重置世界。
 
-[普通 AI](../crates/rules/src/ai/mod.rs) 使用 AiParams。[剧情 NPC](../crates/rules/src/scenario_ai/mod.rs) 的创建与重置由持有 World 的入口处理。逐帧查询使用 ScenarioParams 和已创建的车手，未初始化时返回错误。[剧情回归](../crates/rules/src/scenario_ai/context_tests.rs) 比较常驻查询与每次重新取得查询的观察值、路线信息和输入。
+[剧情 NPC](../crates/rules/src/scenario_ai/mod.rs) 的创建与重置由持有 World 的入口处理。逐帧查询使用 ScenarioParams 和已创建的车手，未初始化时返回错误。[剧情回归](../crates/rules/src/scenario_ai/context_tests.rs) 比较常驻查询与每次重新取得查询的观察值、路线信息和输入。
 
 | 回归位置 | 保留的依据 |
 | --- | --- |
@@ -117,14 +116,25 @@
 [剧情加载](../crates/race-host/src/story.rs)通过 `story_fleet_create` 创建 `scenario-fleet`。普通剧情 NPC 和 Ex 共用 [ScenarioFleet](../crates/rules/src/scenario_ai/mod.rs)。[比赛推进](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs)调用剧情车队的回调，Ex 继续复用 [Driver](../crates/rules/src/ai/mod.rs) 的路面检测、距离计算和路径推进。
 
 - [模式注册表](../crates/race-engine/src/race/modes/mod.rs)已移除 `ai-fleet`。只有 `scenario-fleet` 可在创建模式时传入打包路线，沿用 `decode_paths`。直接调用和[帧内调用](../crates/race-engine/src/race/modes/context.rs)均已删除独立车队的 `schedule`、`hook`、`observe`、`finishes` 分发。
-- [赛事实例绑定](../crates/race-engine/src/session_api/race_and_replay.rs)的 `race_ai_bind` 仍可通过 [bind_ai](../crates/race-engine/src/race/lifecycle/orchestrator/mod.rs) 创建普通 `Fleet`。仓库内未发现调用方。独有规则及测试去向见下方 B5.2.1。
+- 当时另有赛事实例绑定入口 `race_ai_bind`，已在 B5.3 移除。
 - [resident_owner_stats](../crates/race-engine/src/session_api/diagnostics.rs) 的模式统计删除独立 AI 车队计数，依次返回总数、比赛绑定数、独立模式数。后续诊断字段前移一位。
 
 模式测试覆盖旧入口拒绝注册、Ex 打包路线创建、初始化、观测和释放，以及帧内命令读取剧情车队状态。
 
 ## B5.2.1　普通 AI 车队退役准备
 
-[普通路径 AI 车队退役清单](ai-fleet-retirement.zh-CN.md)以 `ef50d10` 为源码基准，记录资源参数、发车与选路、排名追赶、逆行与脱困、碰撞公式和五项直接测试的去向。普通车队仍保留在代码中。这些记录只说明旧实现，尚未核实 P3563 的原版行为。
+[普通路径 AI 车队退役清单](ai-fleet-retirement.zh-CN.md)以 `ef50d10` 为源码基准，记录资源参数、发车与选路、排名追赶、逆行与脱困、碰撞公式和五项直接测试的去向。这些记录只说明旧实现，尚未核实 P3563 的原版行为。
 
-- **可随车队归档**的有普通 AI 的周期追赶、随机选路、分阶段脱困和玩家碰撞响应。未找到起跑状态 1 的激活路径，不把 1.8 倍上限当作已生效的玩法。
-- **剧情仍依赖**路线解码、路径驾驶、复位算法、接触查询、实体存储和表现输入。删除普通车队配置前，先将路线解码测试改为直接覆盖 `decode_paths`。保留路面和两项存储测试，周期追赶测试随专属规则归档。
+未找到起跑状态 1 的激活路径，不把 1.8 倍上限当作已生效的玩法。周期追赶、随机选路、分阶段脱困和玩家碰撞响应均随旧车队归档。
+
+## B5.3　普通 AI 独立车队退役
+
+仓库内没有生产调用方绑定普通车队。已删除 `race_ai_bind`、`bind_ai`、`Fleet`、`AiParams`、`AiAccess` 和车队专属规则。资源参数的解析与历史算法见[退役清单](ai-fleet-retirement.zh-CN.md)。
+
+| 比赛路径 | 当前行为 |
+| --- | --- |
+| [计时与同场车手](../crates/race-engine/src/race/lifecycle/orchestrator/resident.rs) | `TimeTrial` 直接推进，保留倒计时、起跑解锁、传送与完赛逻辑。训练与检查点不再检查已删除的车队字段 |
+| [剧情与驾照](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs) | 保留 `bindings.ai`、`scenario_hook_kernel` 和剧情观测。姿态与表现输入通过[赛事实例](../crates/race-engine/src/race/lifecycle/mod.rs)查找同一剧情车队 |
+| [多人](../crates/race-engine/src/race/multiplayer/mod.rs) | 保留远端车辆配对、起跑前锁定时钟和[回放车队磁铁候选](../crates/race-engine/src/replay/fleet.rs)。多人快照移除原本为空的 `mode.ai`，[诊断](../crates/race-engine/src/session_api/diagnostics.rs)移除 `aiActors`，保留 `scenarioActors` |
+
+[路线测试](../crates/rules/src/ai/mod.rs)直接覆盖 `decode_paths`。路面与[两项存储测试](../crates/rules/src/ai/storage.rs)保留，周期追赶测试归档。[新增回归](../crates/rules/src/scenario_ai/context_tests.rs)固定了移动道路低于静态道路时的道具落点和车辆路面选择。

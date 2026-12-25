@@ -57,56 +57,9 @@ pub(crate) fn with_driver<T>(
     native_phase::run(world, |params| params.with_driver(session, race, run))
 }
 
-pub fn bind_ai(
-    world: &mut World,
-    session: u32,
-    id: u32,
-    source: &str,
-    paths: &[f64],
-) -> Result<(), RuntimeError> {
-    if source.len() > 2_000_000 {
-        return Err(error("AI configuration budget"));
-    }
-    let config = crate::race_ai::decode_configuration(source, paths).map_err(error)?;
-    access(world, session, id, |world, life| {
-        let mut fleet = crate::race_ai::Fleet::new_in_world(world, config)?;
-        if let Some(multi) = life.multiplayer.as_mut() {
-            if multi.ai.is_some() {
-                return Err("Native AI already configured");
-            }
-            if multi.start_at() != 0. {
-                fleet.schedule_start(core::number_word(multi.start_at()))?;
-            }
-            multi.ai = Some(fleet);
-        } else {
-            if life.ai.is_some() {
-                return Err("Native AI already configured");
-            }
-            if life.word(2) != 0 {
-                fleet.schedule_start(life.word(2))?;
-            }
-            life.ai = Some(fleet);
-        }
-        Ok(())
-    })
-}
 pub fn ai_pose(world: &World, session: u32, actor: u32) -> Option<([f64; 3], [[f64; 3]; 3])> {
-    if let Some(id) = rule_driver::scenario_handle(world, session) {
-        return crate::race_modes::scenario_pose(world, id, actor);
-    }
-    for (_, generation, life) in iter(world) {
-        if generation != session {
-            continue;
-        }
-        let fleet = life
-            .ai
-            .as_ref()
-            .or_else(|| life.multiplayer.as_ref()?.ai.as_ref());
-        if let Some(pose) = fleet.and_then(|f| f.pose(world, actor)) {
-            return Some(pose);
-        }
-    }
-    None
+    let id = rule_driver::scenario_handle(world, session)?;
+    crate::race_modes::scenario_pose(world, id, actor)
 }
 
 pub fn resident_stats(world: &World) -> Vec<f64> {
@@ -442,7 +395,7 @@ pub fn configure_multiplayer(
         if life.multiplayer.is_some() {
             return Err("Native multiplayer already configured");
         }
-        let mut multi = core::with_kernel(world, |kernel| {
+        let multi = core::with_kernel(world, |kernel| {
             let mut driver = Driver::new_with(
                 kernel,
                 &values[5..5 + length],
@@ -456,7 +409,6 @@ pub fn configure_multiplayer(
                 .configure_maps(&values[5 + length..])?;
             crate::race_multiplayer::Driving::new_with(kernel, driver, &config)
         })?;
-        multi.ai = life.ai.take();
         life.driver = None;
         life.multiplayer = Some(multi);
         Ok(())

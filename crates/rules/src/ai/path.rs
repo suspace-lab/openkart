@@ -309,14 +309,6 @@ pub fn resolve(
     out.lateral_decay = f(if s.grounded { 0.05 } else { 0.5 });
     out
 }
-pub(super) fn collision_delta(velocity: f64, other: f64, mass: f64) -> f64 {
-    let restitution = f(0.1);
-    let weight = f(mass);
-    let resolved = f(f(f(f(100. - f(restitution * weight)) * velocity)
-        + f(f(f(1. + restitution) * weight) * other))
-        / f(100. + weight));
-    f(resolved - velocity)
-}
 pub fn boxes_overlap(
     first: V,
     a: &[V; 3],

@@ -1,7 +1,6 @@
 //! Actual ECS dependencies of a requested simulation phase. The renderer's
 //! App.update never runs this system and retries never replay an input request.
 use super::*;
-use crate::race_ai::AiAccess;
 use bevy::ecs::system::{SystemParam, SystemState};
 #[derive(SystemParam)]
 pub(crate) struct SimulationParams<'w, 's> {
@@ -37,13 +36,13 @@ impl SimulationParams<'_, '_> {
             .rows
             .get_mut(entity)
             .map_err(|_| error("Stale native race"))?;
-        let mut modes = self.modes.frame();
         #[cfg(not(target_arch = "wasm32"))]
         let mut field = self
             .fields
             .get_mut(entity)
             .map_err(|_| error("Missing race field"))?;
         if life.rule.is_some() {
+            let mut modes = self.modes.frame();
             let rules = rule_driver::native::Rules {
                 modes: &mut modes,
                 replay: &mut self.replay,
@@ -53,9 +52,7 @@ impl SimulationParams<'_, '_> {
             #[cfg(target_arch = "wasm32")]
             return resident::solo(&mut life, &mut self.kernel, input, rules);
         }
-        let rules = resident::trial(|fleet, stage, time, active, half, driver| {
-            modes.hook(fleet, stage, time, active, half, driver)
-        });
+        let rules = resident::TimeTrial;
         #[cfg(not(target_arch = "wasm32"))]
         let result = field.drive(&mut life, &mut self.kernel, input, rules);
         #[cfg(target_arch = "wasm32")]
@@ -110,24 +107,20 @@ impl SimulationParams<'_, '_> {
             .as_ref()
             .and_then(|m| m.pairing.as_ref())
             .map(|p| p.config.clone());
-        let mut modes = self.modes.frame();
         if let Some(pair) = pairing {
+            let mut modes = self.modes.frame();
             let mut remote = self.replay.frame(pair.fleet)?;
-            modes.with_peer_modes(
-                pair.history,
-                &pair.giant_handles,
-                |modes, history, giants| {
-                    let mut frame = crate::race_multiplayer::pairs::Frame {
-                        remote: &mut remote,
-                        history,
-                        giants,
-                    };
-                    advance_multiplayer(&mut life, &mut self.kernel, modes, input, Some(&mut frame))
-                        .map_err(error)
-                },
-            )
+            modes.with_peer_modes(pair.history, &pair.giant_handles, |history, giants| {
+                let mut frame = crate::race_multiplayer::pairs::Frame {
+                    remote: &mut remote,
+                    history,
+                    giants,
+                };
+                advance_multiplayer(&mut life, &mut self.kernel, input, Some(&mut frame))
+                    .map_err(error)
+            })
         } else {
-            advance_multiplayer(&mut life, &mut self.kernel, &mut modes, input, None).map_err(error)
+            advance_multiplayer(&mut life, &mut self.kernel, input, None).map_err(error)
         }
     }
     pub(crate) fn command_rule(
@@ -170,8 +163,7 @@ impl SimulationParams<'_, '_> {
         let raw = multiplayer
             .as_mut()
             .ok_or_else(|| error("Native multiplayer is unconfigured"))?;
-        let mut modes = self.modes.frame();
-        let mut multi = raw.with_kernel(&mut self.kernel, &mut modes);
+        let mut multi = raw.with_kernel(&mut self.kernel);
         let time = c["time"].as_f64().unwrap_or(0.);
         let result = (|| -> core::Result<serde_json::Value> {
             let mut value = serde_json::Value::Null;
@@ -292,9 +284,8 @@ impl SimulationParams<'_, '_> {
             .get_mut(entity)
             .map_err(|_| error("Stale native race"))?;
         if let Some(multi) = life.multiplayer.as_mut() {
-            let mut modes = self.modes.frame();
             return multi
-                .with_kernel(&mut self.kernel, &mut modes)
+                .with_kernel(&mut self.kernel)
                 .mode_command(kind, c)
                 .map_err(error);
         }
@@ -320,10 +311,9 @@ impl SimulationParams<'_, '_> {
         Err(error("Native mode binding is stale"))
     }
 }
-fn advance_multiplayer<K: core::Kernel, A: crate::race_ai::AiAccess>(
+fn advance_multiplayer<K: core::Kernel>(
     life: &mut Lifecycle,
     kernel: &mut K,
-    ai: &mut A,
     input_frame: &InputFrame,
     peer_frame: Option<&mut crate::race_multiplayer::pairs::Frame<'_, '_, '_>>,
 ) -> Result<MultiplayerReply, &'static str> {
@@ -336,7 +326,7 @@ fn advance_multiplayer<K: core::Kernel, A: crate::race_ai::AiAccess>(
     let multi = multiplayer
         .as_mut()
         .ok_or("Native multiplayer is unconfigured")?;
-    let mut multi = multi.with_kernel(kernel, ai);
+    let mut multi = multi.with_kernel(kernel);
     multi.driver.events.clear();
     multi.driver.acknowledge(input_frame.acknowledged)?;
     if input_frame.cancel {
@@ -400,8 +390,8 @@ fn advance_multiplayer<K: core::Kernel, A: crate::race_ai::AiAccess>(
         result: multi.take_mode_frame(input_frame.now),
     })
 }
-fn dispatch_multiplayer_edge<K: core::Kernel, A: crate::race_ai::AiAccess>(
-    multi: &mut crate::race_multiplayer::DrivingKernel<'_, K, A>,
+fn dispatch_multiplayer_edge<K: core::Kernel>(
+    multi: &mut crate::race_multiplayer::DrivingKernel<'_, K>,
     clock: &mut Clock,
     edge: crate::race_protocol::InputEdge,
     time: f64,
@@ -542,6 +532,8 @@ mod resident_tests {
             )
             .unwrap();
             let reply: serde_json::Value = serde_json::from_str(&source).unwrap();
+            assert!(reply["mode"]["progress"].is_object());
+            assert!(reply["mode"].get("ai").is_none());
             assert_eq!(reply["projection"]["kind"], "snapshot");
             assert!(reply["projection"].get("compat").is_none());
             assert_eq!(
@@ -868,19 +860,16 @@ mod resident_tests {
         .unwrap();
         world.get_mut::<Lifecycle>(entity).unwrap().multiplayer = Some(multi);
 
-        let mut access = SystemState::<(
-            crate::race_lifecycle::DriverParams,
-            core::KernelParams,
-            crate::race_modes::ModeParams,
-        )>::new(&mut world);
+        let mut access =
+            SystemState::<(crate::race_lifecycle::DriverParams, core::KernelParams)>::new(
+                &mut world,
+            );
         {
-            let (mut owners, mut kernel, mut modes) = access.get_mut(&mut world);
+            let (mut owners, mut kernel) = access.get_mut(&mut world);
             let (_, mut life) = owners.rows.get_mut(entity).unwrap();
-            let mut mode_frame = modes.frame();
             let reply = advance_multiplayer(
                 &mut life,
                 &mut kernel,
-                &mut mode_frame,
                 &InputFrame::decode(&[100., 0., 0., 0., 1., 4., 1.], true).unwrap(),
                 None,
             )
@@ -904,13 +893,11 @@ mod resident_tests {
             core::buffer(1, 0, 0, 227, 1, Some(&[0.])).unwrap();
         });
         {
-            let (mut owners, mut kernel, mut modes) = access.get_mut(&mut world);
+            let (mut owners, mut kernel) = access.get_mut(&mut world);
             let (_, mut life) = owners.rows.get_mut(entity).unwrap();
-            let mut mode_frame = modes.frame();
             let finished_reply = advance_multiplayer(
                 &mut life,
                 &mut kernel,
-                &mut mode_frame,
                 &InputFrame::decode(&[200., 0., 0., 1., 1.], true).unwrap(),
                 None,
             )
@@ -1082,7 +1069,7 @@ impl SoloAccess {
             .rows
             .get_mut(entity)
             .map_err(|_| error("Stale native race"))?;
-        if !life.is_ordinary_solo() || life.ai.is_some() || life.recording.is_some() {
+        if !life.is_ordinary_solo() || life.recording.is_some() {
             return Err(error("Training requires a solo race without recording"));
         }
         let mut field = fields
@@ -1090,12 +1077,7 @@ impl SoloAccess {
             .map_err(|_| error("Missing race field"))?;
         field.primary_frame().wrong_way = wrong_way;
         field
-            .drive(
-                &mut life,
-                &mut kernel,
-                input,
-                resident::trial(|_, _, _, _, _, _| Err("Unexpected training fleet")),
-            )
+            .drive(&mut life, &mut kernel, input, resident::TimeTrial)
             .map_err(error)?;
         Ok(*field.primary_frame())
     }

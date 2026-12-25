@@ -176,7 +176,7 @@ impl BevyRenderer {
             .iter(&world)
             .count();
         Ok(serde_json::json!({"schema":2,"entities":entities,"scenes":scenes,"models":models,"actors":actors,"sceneAssets":scene_assets,"sceneInstances":scene_instances,"viewPackets":view_packets,"completeViews":complete_views,"sceneNodeMetadataEntities":0,
-          "aiActors":world.query::<&race_ai::AiActor>().iter(&world).count(),"scenarioActors":world.query::<&scenario_ai::ScenarioActor>().iter(&world).count(),
+          "scenarioActors":world.query::<&scenario_ai::ScenarioActor>().iter(&world).count(),
           "persistentPhysicsRoots":openkart_simulation::app_runtime::physics::root_count(&world),"persistentTrackRoots":openkart_simulation::app_runtime::route::root_count(&world),
           "transitions":animation[0],"pets":animation[1],"animationBanks":asset_core_scene::bank::debug_stats(world),
           "poseCollectorResources":u32::from(world.contains_resource::<actor_model::PoseCollector>()),"publication":gpu_publication::stats(&world)}).to_string())

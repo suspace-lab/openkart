@@ -47,7 +47,6 @@ impl StaticGrid {
         {
             let driver = life.driver.as_ref().ok_or("Missing grid driver")?;
             if !life.is_ordinary_solo()
-                || life.ai.is_some()
                 || life.recording.is_some()
                 || (driver.needs_course_scene() && self.scene.is_none())
                 || driver.actor as usize != actor

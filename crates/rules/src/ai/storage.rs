@@ -134,7 +134,8 @@ impl<T: Send + Sync + 'static> Actors<T> {
             marker: PhantomData,
         }
     }
-    pub fn from_values_in(world: &mut World, values: impl IntoIterator<Item = T>) -> Self {
+    #[cfg(test)]
+    fn from_values_in(world: &mut World, values: impl IntoIterator<Item = T>) -> Self {
         let mut actors = Self::new();
         for value in values {
             actors.push_in(world, value);

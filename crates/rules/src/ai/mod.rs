@@ -1,7 +1,5 @@
-//! Resident authorized basic-AI fleet. All paths/parameters are frozen at load;
-//! frame hooks query the existing road/dynamic/route kernels in the same World.
+//! Shared path driving, road queries and actor storage for scenario karts.
 mod path;
-use bevy_ecs::system::SystemParam;
 #[cfg(test)]
 use bevy_ecs::world::World;
 use core::Kernel as _;
@@ -12,10 +10,8 @@ pub use path::{boxes_overlap, resolve};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
-use std::ops::{Deref, DerefMut};
+use std::collections::BTreeSet;
 pub mod storage;
-pub type AiActor = storage::ActorColumns<Driver>;
 type Result<T, E = &'static str> = std::result::Result<T, E>;
 pub fn f(v: f64) -> f64 {
     v as f32 as f64
@@ -107,19 +103,11 @@ pub struct Path {
     pub points: Vec<Point>,
     pub lap_markers: Vec<usize>,
 }
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Parameters {
     pub acceleration: f64,
     pub base_speed: f64,
-    pub booster_acceleration_multiplier: f64,
-    pub booster_check_gap: u32,
-    pub booster_duration: u32,
-    pub target_rank: usize,
     pub corner_low: f64,
     pub collide_factor: f64,
-    pub collide_speed_down: f64,
-    pub collide_mass: f64,
 }
 #[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,53 +140,21 @@ pub struct State {
     pub surface_deadline: u32,
     pub surface_factor: f64,
     pub boosting: bool,
-    pub hidden: bool,
-    pub eligible: bool,
     pub slope_accumulator: f64,
     pub eased_factor: f64,
     pub acceleration_eased_factor: f64,
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Initial {
-    pub player_id: String,
     pub actor: u32,
     pub parameters: Parameters,
     pub position: V,
     pub matrix: [f64; 9],
     pub up: V,
     pub path_number: usize,
-    pub now: u32,
     pub half_width: f64,
     pub half_length: f64,
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Configuration {
-    paths: Vec<Path>,
-    #[serde(default)]
-    drivers: Vec<Initial>,
-    source: Option<SourceFleet>,
-    #[serde(default)]
-    item_team: bool,
-    pub random_seed: u32,
-    pub total_laps: u32,
-    #[serde(default)]
-    moving_roads: Vec<u32>,
-    #[serde(default)]
-    obstacles: Vec<u32>,
-    #[serde(default)]
-    road_surfaces: Vec<String>,
-}
-impl Configuration {
-    pub fn with_route_paths(mut self, paths: Vec<Path>) -> Self {
-        self.paths = paths;
-        self
-    }
-}
-
 /// Decode bounded metadata separately from immutable numeric route storage.
-/// Both multiplayer AI families use the same admission path.
 pub fn decode_paths(value: &mut Value, words: &[f64]) -> Result<Vec<Path>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -245,299 +201,42 @@ pub fn decode_paths(value: &mut Value, words: &[f64]) -> Result<Vec<Path>> {
         })
         .collect())
 }
-pub fn decode_configuration(source: &str, words: &[f64]) -> Result<Configuration> {
-    let mut value: Value = serde_json::from_str(source).map_err(|_| "Invalid AI configuration")?;
-    crate::wire::decode_numbers(&mut value);
-    let paths = decode_paths(&mut value, words)?;
-    let config: Configuration =
-        serde_json::from_value(value).map_err(|_| "Invalid AI configuration")?;
-    Ok(config.with_route_paths(paths))
-}
 
 #[cfg(test)]
-mod packed_configuration_tests {
+mod packed_path_tests {
     use super::*;
-    fn metadata(count: usize) -> String {
-        json!({"paths":[{"pointCount":count,"lapMarkers":[0,18]}],"drivers":[],"randomSeed":1,"totalLaps":3}).to_string()
+
+    fn metadata(count: usize) -> Value {
+        json!({"paths":[{"pointCount":count,"lapMarkers":[0,18]}]})
     }
+
     #[test]
     fn packed_routes_preserve_every_word_and_reject_malformed_packets() {
         let mut words: Vec<f64> = (0..114).map(|i| i as f64 / 7.).collect();
         words[0] = -0.;
-        let config = decode_configuration(&metadata(19), &words).unwrap();
-        assert_eq!(
-            config.paths[0].points[0].position.x.to_bits(),
-            (-0.0f64).to_bits()
-        );
-        assert_eq!(config.paths[0].points[18].direction.z, words[113]);
-        assert_eq!(config.paths[0].lap_markers, vec![0, 18]);
-        assert!(decode_configuration(&metadata(19), &words[..113]).is_err());
+        let paths = decode_paths(&mut metadata(19), &words).unwrap();
+        assert_eq!(paths[0].points[0].position.x.to_bits(), (-0.0f64).to_bits());
+        assert_eq!(paths[0].points[18].direction.z, words[113]);
+        assert_eq!(paths[0].lap_markers, vec![0, 18]);
+        assert!(decode_paths(&mut metadata(19), &words[..113]).is_err());
+        let mut invalid = metadata(19);
+        invalid["paths"][0]["lapMarkers"] = json!([19]);
+        assert!(decode_paths(&mut invalid, &words).is_err());
         words[1] = f64::INFINITY;
-        assert!(decode_configuration(&metadata(19), &words).is_err());
-        assert!(decode_configuration(&metadata(65537), &[]).is_err());
-        assert!(decode_configuration(&metadata(18), &[]).is_err());
-        assert!(
-            decode_configuration(&metadata(19).replace("[0,18]", "[19]"), &vec![0.; 114]).is_err()
-        );
+        assert!(decode_paths(&mut metadata(19), &words).is_err());
+        assert!(decode_paths(&mut metadata(65537), &[]).is_err());
+        assert!(decode_paths(&mut metadata(18), &[]).is_err());
     }
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SourceDriver {
-    player_id: String,
-    slot: u32,
-    parameters: Parameters,
-    half_width: f64,
-    half_length: f64,
-}
-#[derive(Deserialize)]
-struct SourceStart {
-    position: V,
-    right: V,
-    forward: V,
-    up: V,
-}
-#[derive(Deserialize)]
-struct SourceFleet {
-    drivers: Vec<SourceDriver>,
-    start: SourceStart,
-    now: f64,
-}
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Finish {
-    pub player_id: String,
-    pub elapsed_ms: u32,
-}
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AiObservation {
-    actor: u32,
-    player_id: String,
-    peer: AiPeer,
-    route: crate::scenario_ai::RouteObservation,
-    state: AiState,
-    finish_elapsed_ms: Option<u32>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AiState {
-    #[serde(flatten)]
-    physics: State,
-    item_active: bool,
-    visual_scale_mode: u8,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AiPeer {
-    pose: AiPose,
-    progress: AiProgress,
-    visible: bool,
-    speed_kmh: f64,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AiPose {
-    position: V,
-    right: V,
-    forward: V,
-    up: V,
-    visual_scale: UnitScale,
-}
-
-#[derive(Serialize)]
-struct UnitScale {
-    x: u8,
-    y: u8,
-    z: u8,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AiProgress {
-    distance: f64,
-    lap: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    finish_elapsed_ms: Option<u32>,
 }
 
 pub struct Driver {
-    pub player_id: String,
     pub actor: u32,
     pub parameters: Parameters,
     pub state: State,
     pub path: usize,
-    pub last_tick: u32,
-    pub stuck_at: u32,
-    pub stuck_position: V,
-    pub course_position: V,
-    pub booster_checked_at: u32,
-    pub booster_started_at: u32,
-    pub recovery_stage: u32,
-    pub recovery_started_at: u32,
-    pub recovery_count: u32,
     pub half_width: f64,
     pub half_length: f64,
     pub obstacles: BTreeSet<u32>,
-    pub last_clear: u32,
-    pub finished: Option<u32>,
-}
-pub struct Fleet {
-    paths: Vec<Path>,
-    drivers: storage::Actors<Driver>,
-    item_team: bool,
-    random: u32,
-    total_laps: u32,
-    moving_roads: Vec<u32>,
-    obstacles: Vec<u32>,
-    road_surfaces: Vec<String>,
-    started_at: Option<u32>,
-    local_finished: Option<u32>,
-    gate_peer: Option<u32>,
-    gate_deadline: u32,
-    pending: Vec<Finish>,
-    views: BTreeMap<u32, RenderView>,
-}
-#[derive(SystemParam)]
-pub struct AiParams<'w, 's> {
-    actors: storage::ActorParams<'w, 's, Driver>,
-}
-pub trait AiAccess {
-    fn hook<K: core::Kernel>(
-        &mut self,
-        fleet: &mut Fleet,
-        phase: u32,
-        time: u32,
-        active: bool,
-        half: [f64; 2],
-        driver: &mut openkart_simulation::race_driver::DriverKernel<'_, K>,
-    ) -> Result<()>;
-    fn observe<K: core::Kernel>(
-        &mut self,
-        fleet: &Fleet,
-        kernel: &mut K,
-    ) -> Result<Vec<AiObservation>>;
-    fn magnet_rows<K: core::Kernel, T>(
-        &mut self,
-        fleet: &Fleet,
-        kernel: &mut K,
-        capture: impl FnMut(String, Option<[f64; 3]>, f64, f64) -> T,
-    ) -> Result<Vec<T>>;
-}
-impl AiParams<'_, '_> {
-    pub fn actor_input(
-        &self,
-        fleet: &mut Fleet,
-        actor: u32,
-        time: u32,
-        affect: Option<[f64; 16]>,
-    ) -> Option<[f64; 64]> {
-        let driver = self
-            .actors
-            .iter(&fleet.drivers)
-            .find(|row| row.actor == actor)?;
-        let state = &driver.state;
-        let status = if state.boosting { 1 } else { 0 };
-        Some(
-            fleet
-                .views
-                .entry(actor)
-                .or_default()
-                .input_with_affect(state, time, status, affect),
-        )
-    }
-    pub fn pose(&self, fleet: &Fleet, actor: u32) -> Option<([f64; 3], [[f64; 3]; 3])> {
-        let state = &self
-            .actors
-            .iter(&fleet.drivers)
-            .find(|row| row.actor == actor)?
-            .state;
-        Some((
-            state.position.values(),
-            std::array::from_fn(|i| axis(&state.matrix, i).values()),
-        ))
-    }
-    pub fn hook_with_kernel<K: core::Kernel>(
-        &mut self,
-        fleet: &mut Fleet,
-        kernel: &mut K,
-        phase: u32,
-        time: u32,
-        active: bool,
-        half: [f64; 2],
-    ) -> Result<()> {
-        let mut rows = self.actors.phase(&fleet.drivers)?;
-        fleet.hook_rows(&mut rows, kernel, phase, time, active, half)
-    }
-    pub fn observe_with_kernel<K: core::Kernel>(
-        &mut self,
-        fleet: &Fleet,
-        kernel: &mut K,
-    ) -> Result<Vec<AiObservation>> {
-        let rows = self.actors.phase(&fleet.drivers)?;
-        let environment = Environment {
-            kernel: RefCell::new(kernel),
-            moving: &fleet.moving_roads,
-            obstacles: &fleet.obstacles,
-            surfaces: &fleet.road_surfaces,
-        };
-        fleet.observe_rows(rows.iter().map(|row| &**row), &environment)
-    }
-}
-impl AiAccess for AiParams<'_, '_> {
-    fn hook<K: core::Kernel>(
-        &mut self,
-        fleet: &mut Fleet,
-        phase: u32,
-        time: u32,
-        active: bool,
-        half: [f64; 2],
-        driver: &mut openkart_simulation::race_driver::DriverKernel<'_, K>,
-    ) -> Result<()> {
-        self.hook_with_kernel(fleet, driver.kernel(), phase, time, active, half)
-    }
-    fn observe<K: core::Kernel>(
-        &mut self,
-        fleet: &Fleet,
-        kernel: &mut K,
-    ) -> Result<Vec<AiObservation>> {
-        self.observe_with_kernel(fleet, kernel)
-    }
-    fn magnet_rows<K: core::Kernel, T>(
-        &mut self,
-        fleet: &Fleet,
-        kernel: &mut K,
-        mut capture: impl FnMut(String, Option<[f64; 3]>, f64, f64) -> T,
-    ) -> Result<Vec<T>> {
-        let rows = self.actors.phase(&fleet.drivers)?;
-        let environment = Environment {
-            kernel: RefCell::new(kernel),
-            moving: &fleet.moving_roads,
-            obstacles: &fleet.obstacles,
-            surfaces: &fleet.road_surfaces,
-        };
-        let mut result = Vec::new();
-        for driver in rows.iter() {
-            // Query every route before selecting visible unfinished drivers so
-            // errors stay on the same boundary.
-            let route = driver.route_with(&environment)?;
-            if driver.state.hidden || driver.finished.is_some() {
-                continue;
-            }
-            let V { x, y, z } = driver.state.position;
-            let number = |value: f64| if value.is_finite() { value } else { 0. };
-            result.push(capture(
-                driver.player_id.clone(),
-                Some([number(x), number(z), -number(y)]),
-                route[4],
-                route[1],
-            ));
-        }
-        Ok(result)
-    }
 }
 // Deferred optimization (ai-shared-query): keep authored order, dynamic tie policy and
 // shared query scratch. Candidate batched rays/borrowed contacts require dynamic
@@ -567,12 +266,6 @@ pub trait AiQueries {
     }
     fn route_relocate(&self, actor: u32) -> Result<[f64; 9]> {
         self.with_kernel(|k| k.route(|r| r.relocate(actor)))
-    }
-    fn route_replace(&self, actor: u32, state: [f64; 9]) -> Result<()> {
-        self.with_kernel(|k| k.route(|r| r.replace_state(actor, state)))
-    }
-    fn route_directions(&self, actor: u32) -> Result<Vec<([f64; 3], [f64; 3])>> {
-        self.with_kernel(|k| k.route(|r| r.direction_frames(actor)))
     }
     fn route_section(&self, section: u32) -> Result<usize> {
         self.with_kernel(|k| k.route(|r| r.section_surface(section)))
@@ -752,10 +445,6 @@ impl<'a, K: core::Kernel> Environment<'a, K> {
         Ok((roads, obstacles))
     }
 }
-fn next_random(random: &mut u32) -> u32 {
-    *random = random.wrapping_mul(214013).wrapping_add(2531011);
-    (*random >> 16) & 32767
-}
 #[cfg(test)]
 mod road_binding_tests {
     use super::*;
@@ -841,308 +530,9 @@ mod road_binding_tests {
         ));
     }
 }
-impl Fleet {
-    pub fn new_in_world(world: &mut bevy_ecs::world::World, config: Configuration) -> Result<Self> {
-        let (mut fleet, rows) = core::with_kernel(world, |kernel| Self::configure(config, kernel))?;
-        fleet.drivers = storage::Actors::from_values_in(world, rows);
-        Ok(fleet)
-    }
-
-    fn configure(
-        mut config: Configuration,
-        kernel: &mut impl core::Kernel,
-    ) -> Result<(Self, Vec<Driver>)> {
-        Environment {
-            kernel: RefCell::new(&mut *kernel),
-            moving: &config.moving_roads,
-            obstacles: &config.obstacles,
-            surfaces: &config.road_surfaces,
-        }
-        .validate_bindings()?;
-        if let Some(mut source) = config.source.take() {
-            if !config.drivers.is_empty()
-                || config.paths.is_empty()
-                || source.drivers.is_empty()
-                || source.drivers.len() > 7
-                || !source.now.is_finite()
-            {
-                return Err("Invalid source AI constructor configuration");
-            }
-            source.drivers.sort_by_key(|driver| driver.slot);
-            let mut slots = BTreeSet::new();
-            let env = Environment {
-                kernel: RefCell::new(&mut *kernel),
-                moving: &config.moving_roads,
-                obstacles: &config.obstacles,
-                surfaces: &config.road_surfaces,
-            };
-            let start = source.start;
-            if [start.position, start.right, start.forward, start.up]
-                .iter()
-                .any(|v| v.values().iter().any(|n| !n.is_finite()))
-            {
-                return Err("Invalid source AI start pose");
-            }
-            for (index, driver) in source.drivers.into_iter().enumerate() {
-                if driver.slot > 7 || !slots.insert(driver.slot) {
-                    return Err("Source AI grid slot invalid");
-                }
-                let offset = f((if driver.slot & 1 != 0 {
-                    -((driver.slot >> 1) as f64 + 1.)
-                } else {
-                    (driver.slot >> 1) as f64
-                }) * f(2.));
-                let mut position = start.position.add(start.right.scale(offset));
-                let origin = V::new(position.x, f(position.y + 10.), position.z);
-                let direction = V::new(0., -100., 0.);
-                if let Some(hit) = env.course_ray(origin, direction, true)? {
-                    position = origin.add(direction.scale(hit.fraction));
-                }
-                let matrix = [
-                    start.right.x,
-                    f(-start.forward.x),
-                    start.up.x,
-                    f(-start.right.z),
-                    start.forward.z,
-                    f(-start.up.z),
-                    start.right.y,
-                    f(-start.forward.y),
-                    start.up.y,
-                ];
-                let path_number =
-                    next_random(&mut config.random_seed) as usize % config.paths.len();
-                config.drivers.push(Initial {
-                    player_id: driver.player_id,
-                    actor: index as u32 + 1,
-                    parameters: driver.parameters,
-                    position: position.ai(),
-                    matrix,
-                    up: start.up.ai(),
-                    path_number,
-                    now: core::number_word(source.now),
-                    half_width: driver.half_width,
-                    half_length: driver.half_length,
-                });
-            }
-        }
-        if config.paths.is_empty()
-            || config
-                .paths
-                .iter()
-                .any(|p| p.points.len() < 19 || p.points.len() > 65536)
-            || config.drivers.is_empty()
-            || config.drivers.len() > 7
-            || config.total_laps == 0
-        {
-            return Err("AI fleet capacity/paths");
-        }
-        let mut actors = BTreeSet::new();
-        let mut names = BTreeSet::new();
-        let mut drivers = vec![];
-        for d in config.drivers {
-            if d.actor == 0
-                || d.actor > 7
-                || !actors.insert(d.actor)
-                || !names.insert(d.player_id.clone())
-                || d.path_number >= config.paths.len()
-                || d.half_width <= 0.
-                || d.half_length <= 0.
-                || d.matrix.iter().any(|v| !v.is_finite())
-            {
-                return Err("Invalid AI fleet identity/pose");
-            }
-            kernel.route(|route| route.initialize(d.actor, d.position.course().values()))?;
-            drivers.push(Driver::shared(d));
-        }
-        Ok((
-            Self {
-                paths: config.paths,
-                drivers: storage::Actors::new(),
-                item_team: config.item_team,
-                random: config.random_seed,
-                total_laps: config.total_laps,
-                moving_roads: config.moving_roads,
-                obstacles: config.obstacles,
-                road_surfaces: config.road_surfaces,
-                started_at: None,
-                local_finished: None,
-                gate_peer: None,
-                gate_deadline: 0,
-                pending: vec![],
-                views: BTreeMap::new(),
-            },
-            drivers,
-        ))
-    }
-    pub fn set_local_finish(&mut self, elapsed: Option<u32>) {
-        self.local_finished = elapsed;
-    }
-    pub fn schedule_start(&mut self, time: u32) -> Result<()> {
-        if self.started_at.is_some() {
-            return Err("AI start already scheduled");
-        }
-        self.started_at = Some(time);
-        Ok(())
-    }
-    fn hook_rows<K: core::Kernel, D: DerefMut<Target = Driver>>(
-        &mut self,
-        drivers: &mut [D],
-        kernel: K,
-        phase: u32,
-        time: u32,
-        local_active: bool,
-        local_half: [f64; 2],
-    ) -> Result<()> {
-        let environment = Environment {
-            kernel: RefCell::new(kernel),
-            moving: &self.moving_roads,
-            obstacles: &self.obstacles,
-            surfaces: &self.road_surfaces,
-        };
-        match phase {
-            0 => {
-                for index in 0..drivers.len() {
-                    let rank = self.rank(index, drivers, &environment)?;
-                    drivers[index].update(
-                        &self.paths,
-                        &environment,
-                        &mut self.random,
-                        self.started_at,
-                        self.total_laps,
-                        time,
-                        rank,
-                        self.item_team,
-                    )?;
-                }
-            }
-            1 => {
-                for driver in drivers.iter_mut() {
-                    driver.course_with(time, &environment)?;
-                    let route = driver.route_with(&environment)?;
-                    if let Some(start) = self.started_at {
-                        if time >= start
-                            && driver.finished.is_none()
-                            && route[1] > self.total_laps as f64
-                        {
-                            let elapsed = time.wrapping_sub(start);
-                            driver.finished = Some(elapsed);
-                            self.pending.push(Finish {
-                                player_id: driver.player_id.clone(),
-                                elapsed_ms: elapsed,
-                            });
-                        }
-                    }
-                }
-            }
-            2 => {
-                for driver in drivers.iter_mut() {
-                    driver.contact_with(
-                        time,
-                        self.started_at,
-                        self.total_laps,
-                        local_active,
-                        local_half,
-                        &mut self.gate_peer,
-                        &mut self.gate_deadline,
-                        &environment,
-                    )?;
-                    driver.register_with(&self.obstacles, &environment)?;
-                }
-            }
-            _ => return Err("Unknown AI coordinator hook"),
-        }
-        Ok(())
-    }
-    fn rank<D: Deref<Target = Driver>>(
-        &self,
-        index: usize,
-        drivers: &[D],
-        queries: &impl AiQueries,
-    ) -> Result<usize> {
-        let local = queries.route_state(0)?;
-        let mut ranks = vec![(None, local[4], self.local_finished)];
-        for (i, driver) in drivers.iter().enumerate() {
-            ranks.push((Some(i), driver.route_with(queries)?[4], driver.finished));
-        }
-        ranks.sort_by(|a, b| {
-            a.2.is_none()
-                .cmp(&b.2.is_none())
-                .then_with(|| match (a.2, b.2) {
-                    (Some(a), Some(b)) => a.cmp(&b),
-                    _ => std::cmp::Ordering::Equal,
-                })
-                .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
-        });
-        Ok(ranks.iter().position(|v| v.0 == Some(index)).unwrap())
-    }
-    pub fn finish_events(&mut self) -> Vec<Finish> {
-        std::mem::take(&mut self.pending)
-    }
-
-    fn observe_rows<'a>(
-        &self,
-        drivers: impl IntoIterator<Item = &'a Driver>,
-        queries: &impl AiQueries,
-    ) -> Result<Vec<AiObservation>> {
-        drivers
-            .into_iter()
-            .map(|driver| {
-                let route =
-                    crate::scenario_ai::RouteObservation::read(&driver.route_with(queries)?);
-                let state = &driver.state;
-                let peer = AiPeer {
-                    pose: AiPose {
-                        position: state.position.course(),
-                        right: axis(&state.matrix, 0).course(),
-                        forward: axis(&state.matrix, 1).scale(-1.).course(),
-                        up: axis(&state.matrix, 2).course(),
-                        visual_scale: UnitScale { x: 1, y: 1, z: 1 },
-                    },
-                    progress: AiProgress {
-                        distance: route.distance,
-                        lap: route.lap,
-                        finish_elapsed_ms: driver.finished,
-                    },
-                    visible: !state.hidden,
-                    speed_kmh: f(state.speed * 3.6),
-                };
-                Ok(AiObservation {
-                    actor: driver.actor,
-                    player_id: driver.player_id.clone(),
-                    peer,
-                    route,
-                    state: AiState {
-                        physics: state.clone(),
-                        item_active: state.eligible && !state.hidden,
-                        visual_scale_mode: 0,
-                    },
-                    finish_elapsed_ms: driver.finished,
-                })
-            })
-            .collect()
-    }
-    /// Network and minimap pose: Z-up position and basis columns
-    /// `[right, backward, up]` in the rules Z-up coordinate basis.
-    pub fn pose(
-        &self,
-        world: &bevy_ecs::prelude::World,
-        actor: u32,
-    ) -> Option<([f64; 3], [[f64; 3]; 3])> {
-        let state = &self.drivers.iter(world).find(|d| d.actor == actor)?.state;
-        Some((
-            state.position.values(),
-            [
-                axis(&state.matrix, 0).values(),
-                axis(&state.matrix, 1).values(),
-                axis(&state.matrix, 2).values(),
-            ],
-        ))
-    }
-}
 impl Driver {
     pub fn shared(d: Initial) -> Self {
         Self {
-            player_id: d.player_id,
             actor: d.actor,
             parameters: d.parameters,
             state: State {
@@ -1174,201 +564,19 @@ impl Driver {
                 surface_deadline: 0,
                 surface_factor: 1.,
                 boosting: false,
-                hidden: false,
-                eligible: true,
                 slope_accumulator: 6.,
                 eased_factor: 1.,
                 acceleration_eased_factor: 1.,
             },
             path: d.path_number,
-            last_tick: d.now,
-            stuck_at: 0,
-            stuck_position: d.position,
-            course_position: d.position.course(),
-            booster_checked_at: 0,
-            booster_started_at: 0,
-            recovery_stage: 0,
-            recovery_started_at: 0,
-            recovery_count: 0,
             half_width: d.half_width,
             half_length: d.half_length,
             obstacles: BTreeSet::new(),
-            last_clear: 0,
-            finished: None,
         }
     }
 
     pub fn route_with(&self, queries: &impl AiQueries) -> Result<[f64; 9]> {
         queries.route_state(self.actor)
-    }
-    fn request_recovery(&mut self) {
-        self.state.speed = 0.;
-        self.state.status = 0;
-        self.state.hidden = true;
-        self.recovery_stage = 1;
-        self.recovery_started_at = 0;
-        self.recovery_count = (self.recovery_count + 1) % 6;
-    }
-    fn update(
-        &mut self,
-        paths: &[Path],
-        world: &impl AiQueries,
-        random: &mut u32,
-        started: Option<u32>,
-        total_laps: u32,
-        now: u32,
-        rank: usize,
-        item_team: bool,
-    ) -> Result<()> {
-        if started.is_none_or(|t| now < t) {
-            self.state.previous_position = self.state.position;
-            self.state.speed = 0.;
-            self.last_tick = now;
-            self.stuck_at = now;
-            self.stuck_position = self.state.position;
-            self.booster_checked_at = now;
-            return Ok(());
-        }
-        let start = started.unwrap();
-        if (self.recovery_stage != 0 || !self.state.eligible) && start > 3000 {
-            if self.recovery_stage == 1 && self.recovery_started_at == 0 {
-                self.recovery_started_at = now;
-            }
-            if self.recovery_stage == 1 && now > self.recovery_started_at.wrapping_add(500) {
-                self.relocate(paths, world, random, total_laps)?;
-                self.recovery_stage = 2;
-            }
-            if self.recovery_stage == 2 && now > self.recovery_started_at.wrapping_add(1000) {
-                self.state.hidden = false;
-                self.recovery_stage = 3;
-            }
-            if self.recovery_stage == 3 && now > self.recovery_started_at.wrapping_add(3000) {
-                self.state.eligible = true;
-                self.recovery_stage = 0;
-                self.recovery_started_at = 0;
-            }
-        }
-        if self.state.hidden {
-            self.state.previous_position = self.state.position;
-            self.state.speed = 0.;
-            self.state.boosting = false;
-            self.last_tick = now;
-            return Ok(());
-        }
-        let dt = f(f(now.wrapping_sub(self.last_tick) as f64) * f(0.001));
-        self.last_tick = now;
-        let finished = self.route_with(world)?[1] > total_laps as f64;
-        if finished {
-            self.state.speed = f(self.state.speed - f(self.parameters.acceleration * dt)).max(0.);
-            if self.state.speed != 0. {
-                self.move_path(&paths[self.path], world, f(self.state.speed * dt), dt, now)?;
-            }
-        } else {
-            if now.wrapping_sub(start) >= 2000 && self.state.status == 1 {
-                self.state.status = 0;
-            }
-            let hit = world.ray(self.state.position, 1., -12., true)?;
-            self.state.grounded = hit.is_some();
-            self.surface(now, hit.as_ref().map(|h| h.surface.as_str()), world)?;
-            if !self.state.grounded && self.state.speed < 3. {
-                self.request_recovery();
-            }
-            if self.stuck_at == 0 {
-                self.stuck_at = now;
-                self.stuck_position = self.state.position;
-            }
-            if now.wrapping_sub(self.stuck_at) > 3000 {
-                if self.state.position.sub(self.stuck_position).length() < 2. {
-                    self.request_recovery();
-                }
-                self.stuck_at = now;
-                self.stuck_position = self.state.position;
-            }
-            let wrong = self.route_with(world)?[5] as u32;
-            if wrong != 0 && wrong.wrapping_add(1000) < now {
-                self.request_recovery();
-            }
-            self.accelerate(dt);
-            let distance = self.distance(dt);
-            if distance != 0. {
-                self.move_path(&paths[self.path], world, distance, dt, now)?;
-            }
-        }
-        self.state.previous_position = self.state.position;
-        if self.state.boosting {
-            self.state.status = 3;
-            self.state.surface_factor = 1.;
-            if now.wrapping_sub(self.booster_started_at) > self.parameters.booster_duration
-                && now > self.booster_started_at
-            {
-                self.state.boosting = false;
-                self.state.status = 0;
-            }
-        }
-        if now.wrapping_sub(self.last_clear) > 3000 {
-            self.last_clear = now;
-            self.obstacles.clear();
-        }
-        self.check_periodic_booster(random, now, rank, item_team, finished);
-
-        Ok(())
-    }
-    fn check_periodic_booster(
-        &mut self,
-        random: &mut u32,
-        now: u32,
-        rank: usize,
-        item_team: bool,
-        finished: bool,
-    ) {
-        if !item_team
-            && !finished
-            && self.state.grounded
-            && !self.state.suppress_turn_status
-            && ![13, 14, 15].contains(&self.state.status)
-            && now.wrapping_sub(self.booster_checked_at) >= self.parameters.booster_check_gap
-        {
-            self.booster_checked_at = now;
-            next_random(random);
-            if rank > self.parameters.target_rank {
-                self.booster_started_at = now;
-                self.state.boosting = true;
-            }
-        }
-    }
-    fn accelerate(&mut self, dt: f64) {
-        let s = &mut self.state;
-        let p = &self.parameters;
-        let adjusted = f(p.acceleration);
-        if s.eased_factor < 1. {
-            s.eased_factor = f(f(dt * 5.) + s.eased_factor).min(1.);
-        } else if s.eased_factor > 1. {
-            s.eased_factor = f(s.eased_factor - f(dt * 5.)).max(1.);
-        }
-        s.acceleration_eased_factor = if s.acceleration_eased_factor < 1. {
-            f(f(f(adjusted / 80.) * dt) + s.acceleration_eased_factor).min(1.)
-        } else {
-            1.
-        };
-        let mut maximum = f(f(p.base_speed) * f(s.corner_factor));
-        if s.boosting || s.status == 1 {
-            maximum = f(maximum
-                * f(if s.status == 1 {
-                    1.8
-                } else if s.status == 2 {
-                    1.2
-                } else {
-                    1.5
-                }));
-            if maximum > s.speed {
-                s.speed = f(f(f(adjusted * f(p.booster_acceleration_multiplier)) * dt) + s.speed)
-                    .min(maximum);
-            }
-        } else if maximum > s.speed {
-            s.speed = f(f(adjusted * dt) + s.speed).min(maximum);
-        } else if s.speed > maximum {
-            s.speed = f(s.speed - f(f(p.acceleration) * dt));
-        }
     }
     pub fn distance(&mut self, dt: f64) -> f64 {
         let s = &mut self.state;
@@ -1598,16 +806,6 @@ impl Driver {
         self.state = state;
         Ok(())
     }
-    fn relocate(
-        &mut self,
-        paths: &[Path],
-        world: &impl AiQueries,
-        random: &mut u32,
-        total_laps: u32,
-    ) -> Result<()> {
-        self.path = next_random(random) as usize % paths.len();
-        self.relocate_selected(&paths[self.path], world, total_laps)
-    }
     pub fn relocate_selected(
         &mut self,
         path: &Path,
@@ -1684,58 +882,6 @@ impl Driver {
         self.state.velocity = V::default();
         Ok(())
     }
-    pub fn course_with(&mut self, time: u32, queries: &impl AiQueries) -> Result<()> {
-        let current = self.state.position.course();
-        let job =
-            queries.route_begin(self.actor, self.course_position.values(), current.values())?;
-        loop {
-            match queries.route_step(job) {
-                Ok(core::route::RouteStep::Complete) => break,
-                _ => {
-                    let _ = queries.route_cancel(job);
-                    return Err("AI route handler requires empty admitted surface");
-                }
-            }
-        }
-        self.course_position = current;
-        self.wrong_way_with(time, queries)
-    }
-    pub fn wrong_way_with(&self, time: u32, queries: &impl AiQueries) -> Result<()> {
-        let mut route = self.route_with(queries)?;
-        let forward = axis(&self.state.matrix, 1).scale(-1.);
-        let velocity = self.state.velocity;
-        let directions = queries.route_directions(self.actor)?;
-        let mut wrong = !directions.is_empty();
-        for (next, prev) in directions {
-            let next = V::read(&next).ai();
-            let prev = V::read(&prev).ai();
-            let direction = next.sub(prev).unit_copy();
-            if direction.dot(forward) > -0.5
-                || velocity.dot(velocity) < 5.
-                || direction.dot(velocity.unit_copy()) > -0.5
-            {
-                wrong = false;
-            }
-        }
-        if !wrong {
-            if route[5] != 0. {
-                route[8] = time as f64;
-            }
-            route[5] = 0.;
-            route[6] = 0.;
-        } else if route[6] == 0. {
-            route[6] = time as f64;
-        } else if route[5] == 0. && time.wrapping_sub(route[6] as u32) > 1000 {
-            let anchor = if route[8] != 0. && time.wrapping_sub(route[8] as u32) < 5000 {
-                time.wrapping_sub((route[8] as u32).wrapping_sub(route[7] as u32))
-            } else {
-                time
-            };
-            route[5] = anchor as f64;
-            route[7] = anchor as f64;
-        }
-        queries.route_replace(self.actor, route)
-    }
     pub fn register_with(&mut self, ids: &[u32], queries: &impl AiQueries) -> Result<()> {
         for id in ids {
             let (radius, center) = queries.obstacle_bounds(*id)?;
@@ -1746,86 +892,6 @@ impl Driver {
                 self.obstacles.insert(*id);
             }
         }
-        Ok(())
-    }
-    fn contact_with(
-        &mut self,
-        now: u32,
-        start: Option<u32>,
-        total_laps: u32,
-        local_active: bool,
-        half: [f64; 2],
-        peer: &mut Option<u32>,
-        deadline: &mut u32,
-        queries: &impl AiQueries,
-    ) -> Result<()> {
-        if start.is_none_or(|t| now < t)
-            || !local_active
-            || !self.state.eligible
-            || self.state.hidden
-            || self.route_with(queries)?[1] > total_laps as f64
-        {
-            return Ok(());
-        }
-        let body = queries.physics(|phase| Ok(phase.body()))?;
-        let position = V::read(&body.position).ai();
-        let velocity = V::read(&body.velocity).ai();
-        if !(self.state.position.sub(position).length() < f(self.half_width + self.half_length)) {
-            return Ok(());
-        }
-        let human_axes = [
-            V::read(&body.right).ai(),
-            V::read(&body.forward).scale(-1.).ai(),
-            V::read(&body.up).ai(),
-        ];
-        let ai_axes = [
-            axis(&self.state.matrix, 0),
-            axis(&self.state.matrix, 1),
-            axis(&self.state.matrix, 2),
-        ];
-        if !boxes_overlap(
-            position,
-            &human_axes,
-            [half[0], half[1], 1.],
-            self.state.position,
-            &ai_axes,
-            [f(self.half_width * f(1.1)), f(self.half_length * 2.), 1.],
-        ) || *peer == Some(self.actor)
-        {
-            if *deadline < now {
-                *peer = None;
-                *deadline = 0;
-            }
-            return Ok(());
-        }
-        let human_direction = position.sub(self.state.position).unit();
-        let human_velocity = velocity.dot(human_direction);
-        let ai_speed = self.state.velocity.dot(human_direction).abs();
-        let direction = self.state.position.sub(position).unit();
-        let strength = collision_delta(
-            self.state.velocity.dot(direction),
-            velocity.dot(direction).abs(),
-            100.,
-        );
-        self.state.contacting = true;
-        self.state.contact_deadline = 0;
-        self.state.contact_direction = direction;
-        self.state.contact_strength = strength;
-        self.state.speed = f(self.state.speed * self.parameters.collide_speed_down);
-        let delta = human_direction
-            .scale(collision_delta(
-                human_velocity,
-                ai_speed,
-                self.parameters.collide_mass,
-            ))
-            .course();
-        let result = V::read(&body.velocity).add(delta);
-        queries.physics(|phase| {
-            phase.set_velocity(result.values());
-            Ok(())
-        })?;
-        *peer = Some(self.actor);
-        *deadline = now.wrapping_add(300);
         Ok(())
     }
 }
@@ -1916,44 +982,5 @@ impl RenderView {
         out[44] = display;
         out[46] = 1.;
         out
-    }
-}
-
-#[cfg(test)]
-mod booster_tests {
-    use super::*;
-
-    #[test]
-    fn only_racing_uses_periodic_boost() {
-        let mut driver = Driver::shared(Initial {
-            player_id: "ai-1".into(),
-            actor: 1,
-            parameters: Parameters {
-                acceleration: 15.,
-                base_speed: 36.,
-                booster_acceleration_multiplier: 2.,
-                booster_check_gap: 1000,
-                booster_duration: 3000,
-                target_rank: 0,
-                corner_low: 0.7,
-                collide_factor: 1.,
-                collide_speed_down: 0.5,
-                collide_mass: 100.,
-            },
-            position: V::new(8., 22., 1.),
-            matrix: [1., 0., 0., 0., 1., 0., 0., 0., 1.],
-            up: V::new(0., 0., 1.),
-            path_number: 0,
-            now: 11000,
-            half_width: 1.,
-            half_length: 1.,
-        });
-        let mut seed = 12345;
-        driver.check_periodic_booster(&mut seed, 11000, 1, true, false);
-        assert!(!driver.state.boosting);
-        assert_eq!(seed, 12345);
-        driver.check_periodic_booster(&mut seed, 11000, 1, false, false);
-        assert!(driver.state.boosting);
-        assert_ne!(seed, 12345);
     }
 }

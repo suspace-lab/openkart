@@ -567,7 +567,7 @@ A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-eng
 
 ### A11.4 旧 AI 道具效果退役
 
-仓库内没有调用者发送 `ai-item` 或 `ai-local-effects`。前者控制普通路径 AI，后者直接改本地车辆，两者都不参与剧情 NPC 的道具结算。两条分发入口、旧状态和更新循环已删除。普通路径 AI 仍按 `item_team` 禁用周期加速，剧情 NPC 仍由[剧情动作](../crates/race-host/src/story/items/motion.rs)下发效果。车辆直接持有 [Reactions](../crates/simulation/src/race_driver/reactions.rs)，[原有 18 项回归](../crates/simulation/src/race_driver/reactions/tests.rs)随之迁移，缩小后的清理通过比赛重开验证。
+仓库内没有调用者发送 `ai-item` 或 `ai-local-effects`。前者控制普通路径 AI，后者直接改本地车辆，两者都不参与剧情 NPC 的道具结算。两条分发入口、旧状态和更新循环已删除。普通路径 AI 当时按 `item_team` 禁用周期加速，后随[独立车队](ai-fleet-retirement.zh-CN.md)在 B5.3 退役，剧情 NPC 仍由[剧情动作](../crates/race-host/src/story/items/motion.rs)下发效果。车辆直接持有 [Reactions](../crates/simulation/src/race_driver/reactions.rs)，[原有 18 项回归](../crates/simulation/src/race_driver/reactions/tests.rs)随之迁移，缩小后的清理通过比赛重开验证。
 
 以下为旧实现与用例记录，尚未据此认定 P3563 也使用这些规则。将来接入相应道具前需核对原版和实际数据。可用 `git show f096910:crates/rules/src/ai/items.rs`、`git show f096910:crates/simulation/src/race_driver/local_item_effects.rs` 查看完整算法与六项原用例，入口校验见同一提交的 `crates/race-engine/src/race/multiplayer/mod.rs`。
 
