@@ -8,20 +8,12 @@ mod input_timeline;
 pub(crate) mod native_phase;
 pub(crate) use native_phase::SimulationParams;
 pub(crate) mod resident;
-mod rule_driver;
+#[cfg(test)]
+mod sideband_tests;
 mod warp_driver;
-#[cfg(any(test, feature = "desktop"))]
-pub use rule_driver::{command_rule, configure_rule};
-pub use rule_driver::{rule_observation, RuleBinding};
 pub use warp_driver::SessionWarp;
 #[cfg(feature = "desktop")]
 pub(crate) use warp_driver::{configure_embedded_warp, validate_embedded_warp};
-pub(crate) fn rule_observation_owner(life: &mut Lifecycle) -> Option<serde_json::Value> {
-    rule_driver::observe_resident(life)
-}
-pub(crate) use rule_driver::{
-    observe_resident_sideband, RuleObservationCache, RuleSidebandObservation,
-};
 fn access<T>(
     world: &mut World,
     session: u32,
@@ -53,14 +45,6 @@ pub(crate) fn with_driver<T>(
     native_phase::run(world, |params| params.with_driver(session, race, run))
 }
 
-pub fn resident_stats(world: &World) -> Vec<f64> {
-    // Keep the positions of the following diagnostics stable.
-    let mut out = [0.; 9];
-    out[0] = iter(world)
-        .filter(|(_, _, life)| life.rule.is_some())
-        .count() as f64;
-    out.to_vec()
-}
 pub fn bind_recording(
     world: &mut World,
     session: u32,
@@ -197,16 +181,6 @@ pub fn placements(
     } else {
         Ok(vec![])
     }
-}
-pub(crate) fn coin_placements(
-    world: &World,
-    session: u32,
-) -> Result<Vec<openkart_simulation::race_driver::ScenePlacement>, RuntimeError> {
-    let Some(coins) = rule_driver::coins_handle(world, session) else {
-        return Ok(vec![]);
-    };
-    crate::race_modes::coin_scene_placements(world, coins)
-        .ok_or_else(|| error("Native coin placements owner missing"))
 }
 pub fn camera_surface(world: &mut World, session: u32) -> Result<String, RuntimeError> {
     let id = find_race(world, session, Lifecycle::has_driver)

@@ -18,7 +18,7 @@ pub(crate) use magnet::{Magnet, MagnetBody, MagnetPeer};
 pub(crate) use magnet_presentation::CrosshairSprite;
 use maze::Maze;
 pub(crate) use openkart_rules::ability::{Ability, RandomAbility, RandomAbilityIdentity};
-pub(crate) use openkart_rules::lesson::{Lesson, LessonAction, LessonObservation};
+use openkart_rules::lesson::Lesson;
 pub(crate) use openkart_rules::race_lifecycle::{
     Lifecycle, LifecycleAction, LifecycleCommand, TimingSignal,
 };
@@ -31,7 +31,7 @@ use openkart_rules::{
 mod practice_history;
 #[cfg(feature = "desktop")]
 pub(crate) use context::ModeReadParams;
-pub(crate) use context::{LegacyModeContext, ModeContext, ModeFrame, ModeKernel, ModeParams};
+pub(crate) use context::{LegacyModeContext, ModeContext, ModeParams};
 fn err(s: impl ToString) -> RuntimeError {
     RuntimeError::message(&s.to_string())
 }
@@ -168,7 +168,6 @@ enum Mode {
     Collision(crate::race_multiplayer::pairs::Framerate),
     Drift(openkart_simulation::app_runtime::DriftInfinite),
     Coins(crate::license_coins::Fleet),
-    Rule(crate::lifecycle_rules::Owner),
     Slipstream(crate::race_slipstream::Slipstream),
     Giant(crate::race_mode_physics::Giant),
     Lte(crate::race_mode_physics::Lte),
@@ -243,11 +242,6 @@ pub fn create_packed(
         "lte" => Mode::Lte(crate::race_mode_physics::Lte::default()),
         "maze-spectator" => Mode::Maze(Maze::default()),
         "slipstream" => Mode::Slipstream(crate::race_slipstream::Slipstream::new(&v)?),
-        "time-attack-lifecycle"
-        | "story-lifecycle"
-        | "license-lifecycle"
-        | "story-checkpoint"
-        | "story-knockout" => Mode::Rule(crate::lifecycle_rules::Owner::new(kind, &v)?),
         "license-targets" => Mode::LicenseTargets(crate::license_targets::Owner::new(&v)?),
         "license-arrow" => Mode::LicenseArrow(crate::race::license_arrow::Owner::new(&v)?),
         "drift-infinite" => Mode::Drift(openkart_simulation::app_runtime::DriftInfinite::new(
@@ -369,7 +363,6 @@ pub(crate) fn invoke(
         Mode::Maze(x) => x.command(&cmd),
         Mode::Giant(x) => x.command(&cmd),
         Mode::Lte(x) => x.command(&cmd),
-        Mode::Rule(x) => x.command(world, &cmd),
         Mode::LicenseTargets(x) => x.command(world, &cmd),
         Mode::LicenseArrow(x) => x.command(&mut LegacyModeContext(world), cmd),
         Mode::Collision(x) => x.command(cmd).map_err(err),
@@ -392,7 +385,6 @@ pub(crate) fn invoke(
         Mode::Maze(x) => serde_json::to_value(x),
         Mode::Giant(x) => serde_json::to_value(x),
         Mode::Lte(x) => serde_json::to_value(x),
-        Mode::Rule(x) => Ok(x.snapshot()),
         Mode::LicenseTargets(x) => Ok(x.snapshot()),
         Mode::LicenseArrow(_) => Ok(Value::Null),
         Mode::Collision(x) => serde_json::to_value(x),
@@ -406,45 +398,6 @@ pub(crate) fn invoke(
     Ok((state.map_err(err)?, result?))
 }
 
-pub(crate) fn lifecycle_rule(
-    world: &World,
-    id: u32,
-) -> Result<&crate::lifecycle_rules::Owner, RuntimeError> {
-    let owners = world
-        .get_resource::<ModeOwners>()
-        .ok_or_else(|| err("Missing native rules"))?;
-    match owners.states.get(&id) {
-        Some(Mode::Rule(owner)) => Ok(owner),
-        _ => Err(err("Foreign native rule binding")),
-    }
-}
-pub(crate) fn bind_session_warp(
-    world: &mut World,
-    id: u32,
-    session: u32,
-    race: u32,
-) -> Result<Warp, RuntimeError> {
-    let race_owner = crate::race_lifecycle::race_entity(world, session, race)
-        .ok_or_else(|| err("Stale native warp race"))?;
-    let mut owners = world
-        .get_resource_mut::<ModeOwners>()
-        .ok_or_else(|| err("Native warp registry missing"))?;
-    let owner = owners
-        .states
-        .remove(&id)
-        .ok_or_else(|| err("Stale native warp owner"))?;
-    match owner {
-        Mode::Warp(warp) => {
-            drop(owners);
-            bind_consumer(world, id, session, race, race_owner, BoundModeKind::Warp);
-            Ok(warp)
-        }
-        other => {
-            owners.states.insert(id, other);
-            Err(err("Foreign native warp owner"))
-        }
-    }
-}
 pub(crate) fn take_scenario(
     world: &mut World,
     id: u32,
@@ -600,16 +553,6 @@ pub(crate) fn magnet_visual_overlay(
     }
 }
 
-pub(crate) fn coin_scene_placements(
-    world: &World,
-    id: u32,
-) -> Option<Vec<openkart_simulation::race_driver::ScenePlacement>> {
-    match world.get_resource::<ModeOwners>()?.states.get(&id)? {
-        Mode::Coins(fleet) => Some(fleet.scene_placements()),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod entity_tests;
 
@@ -643,6 +586,25 @@ mod packed_route_admission_tests {
 
         let (_, flags) = invoke(&mut world, targets, &json!({"op":"flags"})).unwrap();
         assert_eq!(flags, before);
+    }
+
+    #[test]
+    fn retired_course_modes_cannot_register_a_second_race_clock_or_rule_owner() {
+        let mut world = World::new();
+        for kind in [
+            "story-lifecycle",
+            "license-lifecycle",
+            "time-attack-lifecycle",
+            "story-checkpoint",
+            "story-knockout",
+        ] {
+            assert_eq!(
+                create(&mut world, kind, "{}").unwrap_err().to_string(),
+                "Unknown gameplay owner",
+                "{kind}"
+            );
+        }
+        assert_eq!(stats(&world), [0.; 3]);
     }
 
     #[test]

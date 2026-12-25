@@ -161,10 +161,10 @@ pub use race::lifecycle::{RESTRICT_RACE_RECORDS, SET_RACE_RECORD_TARGET};
 pub(crate) use race::{
     ai as race_ai, audio as race_audio, coordinator as race_coordinator, frame as race_frame,
     input as race_input, item_presentation as race_item_presentation, license_coins,
-    license_targets, lifecycle as race_lifecycle, lifecycle_rules,
-    mode_physics as race_mode_physics, modes as race_modes, multiplayer as race_multiplayer,
-    physics_observation, process_fx, protocol as race_protocol, recording, scenario_ai,
-    slipstream as race_slipstream, transfer as race_transfer,
+    license_targets, lifecycle as race_lifecycle, mode_physics as race_mode_physics,
+    modes as race_modes, multiplayer as race_multiplayer, physics_observation, process_fx,
+    protocol as race_protocol, recording, scenario_ai, slipstream as race_slipstream,
+    transfer as race_transfer,
 };
 #[cfg(feature = "desktop")]
 pub(crate) use race::{

@@ -213,7 +213,6 @@ pub fn command(
                 || life.word(0) != 2 && !(paused == 1. && life.word(0) == 5)
                 || life.word(3) != 0
                 || life.multiplayer.is_some()
-                || life.rule.is_some()
                 || life.warp.as_ref().is_some_and(|w| w.state.phase != 0)
             {
                 return Err(error("Practice capture is unavailable in this race phase"));

@@ -6,8 +6,7 @@
 
 | 路径 | 入口和状态归属 | 复用边界 |
 | --- | --- | --- |
-| 单人计时和正式剧情 | [SimulationParams::advance](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs) 在未绑定旧规则时使用 `TimeTrial`。原生客户端经 [RaceField::drive](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs) 进入 [resident::advance](../crates/race-engine/src/race/lifecycle/orchestrator/resident.rs) | 正式剧情先推进玩家，再由 [Mission::update](../crates/race-host/src/story.rs) 驱动 NPC、处理道具和判胜 |
-| 显式绑定的旧课程 | 仅在 `life.rule` 存在时使用 [rule_driver::native::Rules](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs) | 处理有效时钟、关卡动作和判胜。已移除车队绑定、分阶段 NPC 调度和旧追逐绑定 |
+| 单人计时和正式剧情 | [SimulationParams::advance](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs) 使用 `TimeTrial`。原生客户端经 [RaceField::drive](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs) 进入 [resident::advance](../crates/race-engine/src/race/lifecycle/orchestrator/resident.rs) | 正式剧情先推进玩家，再由 [Mission::update](../crates/race-host/src/story.rs) 驱动 NPC、处理道具和判胜 |
 | 同场多车与房间 | [grid](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs) 收齐同一时刻的车手输入，共享本步时间采样，逐车调用 resident::advance | 每辆车各自持有驾驶和物理状态。同场车辆的配对、道具互动和比赛结果另行处理 |
 | 多人生命周期 | [advance_multiplayer](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs) 经 dispatch_multiplayer_edge 和 [DrivingKernel](../crates/race-engine/src/race/multiplayer/mod.rs) 推进 | 保留排期、提前起跑、终点、特殊能力和同伴快照的处理顺序。与单人共用按键解码及车辆协调器 |
 | 独立数值模拟 | [SimSession::advance_frame](../crates/simulation/src/session.rs) 从 ControlInput 构造车辆输入，自己持有路线和碰撞环境 | 直接调用同一套 outer_frame::advance_in。这里不负责剧情判定或多人状态 |
@@ -287,7 +286,7 @@
 
 ## B5.8　旧课程车队调度已退役
 
-B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现和回放，B5.8.4 删除旧绑定、查询和调度。**[Mission::update](../crates/race-host/src/story.rs) 通过 [story_tick](../crates/rules/src/scenario_ai/command.rs) 统一推进剧情车队。** [课程规则驱动](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs)不再从玩家车辆的协调器分三次推进 NPC。
+B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现和回放，B5.8.4 删除旧绑定、查询和调度。**[Mission::update](../crates/race-host/src/story.rs) 通过 [story_tick](../crates/rules/src/scenario_ai/command.rs) 统一推进剧情车队。** 已移除玩家车辆协调器中的旧 NPC 分阶段推进。
 
 ### 车队创建、表现与重开
 
@@ -301,7 +300,7 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 
 ### 课程边界
 
-- [初始配置与补丁](../crates/race-engine/src/race/lifecycle_rules/story_types.rs)不再解析 `aiHandle`。[关卡规则](../crates/race-engine/src/race/lifecycle_rules/story.rs)保留独立的 `aiFailed` 和 `goalsMet` 输入，移除 `aiState`。[规则结果](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/mod.rs)只发布 `state` 和 `actions`，不再复制、比较或输出整队 `ai` 观测。
+- B5.8 已移除 `aiHandle` 和 `aiState`。B6.4 退役旧动作协议后，课程核心仍区分失败输入 `ai_failed` 和目标输入 `goals_met`。
 - 原课程在玩家提交路线前行驶，玩家路线事件后更新 NPC 路线，障碍配对后登记完赛。旧发车基准来自 `life.word(2)`。共享[行驶](../crates/rules/src/scenario_ai/actor.rs)和[接触](../crates/rules/src/scenario_ai/contact.rs)仍按 `now >= base - start_tick` 检查资格，普通剧情基准为 0。
 - 玩家路面不再检查旧车队句柄。普通路线车仍精确匹配 `boostAI{index}`。驾校 15、26 的第一辆 NPC 在倒计时跨越 `boostAI` 前缀标签时也能获得 3000 ms 加速，允许 `event:` 前缀。
 
@@ -331,16 +330,16 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 
 [课程规则与测试保留清单](course-rules.zh-CN.md)记录驾照目标、教学时序、靶标、引导箭头、金币、车队判胜、结果发布及各自的输入和测试去向。
 
-- 正式剧情由 [Mission::update](../crates/race-host/src/story.rs)判胜。旧 [Story](../crates/race-engine/src/race/lifecycle_rules/story.rs) 的生命周期绑定在仓库内仅由测试建立。两者已共享检查点和淘汰赛规则。
+- 正式剧情由 [Mission::update](../crates/race-host/src/story.rs)判胜。B6.1 时旧课程绑定仅由测试建立，B6.4 已移除。
 - 驾照按 `objective.criterion` 选择目标。旧测试轮换 11 个未生效的 `examId`，实际只覆盖无目标时离开赛道。车队课程仍按 `config.exam` 选择规则。
 - [驾照判胜测试](../crates/rules/src/lesson/course/tests.rs)将 10 种目标与 10 组输入交叉验证，只有匹配的 10 组成功。每种目标再测达标、过线和离开赛道同帧时失败。无目标、碰撞上限和连续导弹提前完成另测。这些是判定用例，未验证每门课程的自然事件采集。
-- P3563 [实包回归](../crates/race-host/src/story/outcomes.rs)在 B6.1 抽测 7 个剧情关卡，B6.2 跑完 42 个默认关卡。两轮均另测同帧完赛，不计入驾照覆盖。[结果发布测试](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/sideband_tests.rs)保留重开、单次事件和多人结果。
+- P3563 [实包回归](../crates/race-host/src/story/outcomes.rs)在 B6.1 抽测 7 个剧情关卡，B6.2 跑完 42 个默认关卡。两轮均另测同帧完赛，不计入驾照覆盖。[结果发布测试](../crates/race-engine/src/race/lifecycle/orchestrator/sideband_tests.rs)保留重开、单次事件和多人结果。
 
 ## B6.2　课程判胜移入规则核心
 
 - [LicenseObjective::completed](../crates/rules/src/lesson.rs)判断单项目标。[CourseFrame::decide](../crates/rules/src/lesson/course.rs)统一处理离开赛道、教学优先、提前成功、碰撞、超时、关联阶段和过线。判定只使用当前帧，返回继续、推进教学或完赛。
-- [旧课程阶段](../crates/race-engine/src/race/lifecycle_rules/story/phases.rs)传入发车时刻与比赛计时起点，执行教学和完赛动作，继续负责圈数、提示和结果发布。正式剧情仍由 `Mission::update` 判胜。
-- [规则测试](../crates/rules/src/lesson/course/tests.rs)直接验证目标、同帧优先级及计时边界。[引擎测试](../crates/race-engine/src/race/lifecycle_rules/story.rs)保留输入解码、车辆加速器记录、驾照专属标志、回放偏移及结算动作。详见[课程保留清单](course-rules.zh-CN.md)。
+- 发车时刻、比赛计时起点、教学动作和结算边界见[课程保留清单](course-rules.zh-CN.md)。正式剧情仍由 `Mission::update` 判胜。
+- [规则测试](../crates/rules/src/lesson/course/tests.rs)直接验证目标解码、同帧优先级、偏移计时、路线提示和结果发布时间。
 
 ## B6.3.1　正式剧情淘汰赛排名
 
@@ -354,7 +353,7 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 
 [规则测试](../crates/rules/src/lifecycle_rules/knockout/tests.rs)覆盖同距、淘汰顺序、名次连续性、已淘汰对手过线、逐圈淘汰、重开和无效输入。[实包测试](../crates/race-host/src/story/outcomes.rs)用 `chapter1:11:0` 加载录像并模拟本车完赛，重开后比较完整报告。此项只验证关卡接入和结算。
 
-[旧课程驱动](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs)仍按输入顺序处理同距，经 `apply_update` 传入已有名次，共用淘汰判定。仓库内只找到测试建立旧绑定。后续退役时无需把这个顺序引入正式剧情。[回放榜单](../crates/race-hud/src/rank.rs)的完赛时间排序和[车队课程](../crates/rules/src/scenario_ai/course.rs)的同帧过线登记继续独立。
+旧课程按输入顺序处理同距的路径已随 B6.4 退役。[回放榜单](../crates/race-hud/src/rank.rs)的完赛时间排序和[车队课程](../crates/rules/src/scenario_ai/course.rs)的同帧过线登记继续独立。
 
 ## B6.3.3.3　正式剧情追逐与逃脱
 
@@ -390,7 +389,7 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 | --- | --- |
 | Tracing、Escape | 上节的 [Pursuit](../crates/rules/src/lifecycle_rules/pursuit.rs) 负责判胜。对手先过线本身不直接判负。将来若支持独立挑战者模式，需单独处理本车未过线时对手先过线的情况 |
 | Shadow | [关卡装载和判胜](../crates/race-host/src/story.rs)让本车和录像同时起跑，以录像成绩为时限。详见 B6.3.4.3 |
-| 录像与淘汰赛 | [回放路线](../crates/race-engine/src/replay/routes.rs)仍推进录像。[旧课程驱动](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs)仍通过 `route_state` 读取淘汰赛数据并按 `rank_rows` 排名。正式剧情淘汰赛见 B6.3.1 |
+| 录像与淘汰赛 | [回放路线](../crates/race-engine/src/replay/routes.rs)仍推进录像。正式剧情淘汰赛见 B6.3.1 |
 
 [赛道准入](../crates/resources/src/track_admission/mod.rs)中的 `challenger` 是资源分类，继续保留。旧协议测试去向和剩余课程覆盖见[课程规则清单](course-rules.zh-CN.md)。
 
@@ -401,3 +400,11 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 - [通用判胜](../crates/race-host/src/story.rs)允许压线过关。用时等于时限且尚未过线时继续比赛，超过时限即使同帧过线也判超时。
 
 [实包测试](../crates/race-host/src/story/outcomes.rs)用奥林匹斯第 9 关（`chapter_olympos:9:0`）和第一章第 3 关做对照。前者不再因 `-3000` 多出 3 秒，时限从 195.240 秒修正为 192.240 秒，后者保持 113.550 秒。`story_p3563_shadow_clock` 检查两关发车时均从录像第 7 秒采样，并在时限前 1 毫秒、恰好到时、超出 1 毫秒分别验证过线和未过线。`story_p3563_outcomes` 将奥林匹斯第 9 关纳入开赛、判胜和重开回归，默认共 43 关，其中 Shadow 6 关。
+
+## B6.4　旧课程运行框架已退役
+
+基线 `9419bc9`。桌面与无窗口剧情都先走普通车辆推进，再由 [Mission::update](../crates/race-host/src/story.rs)判胜。引擎已移除 `race_rule_configure`、`race_rule_command`、五个旧规则模式、独立课程时钟及其逐帧复制、专用回放查询、旧观察缓存和动作发布。单人比赛不再生成课程附加数据。多人结果、帧确认与重开仍由[正式帧发布](../crates/race-engine/src/race/frame/mod.rs)处理。
+
+- [普通驾驶](../crates/race-engine/src/race/lifecycle/orchestrator/resident.rs)保持原有推进顺序。车辆反馈在录像采样前读取，启用传送时继续在传送更新后读取最终观测。普通比赛完赛需要过线记录。单人内嵌传送和多人传送各自保留。
+- [正式剧情](../crates/race-host/src/story.rs)直接持有检查点和淘汰赛对象。仍通过 `CheckpointRequest` 绑定和重置检查点，用 `KnockoutConfig` 读取配置。引擎中删除的是旧模式封装。
+- [课程保留清单](course-rules.zh-CN.md)记录未接入正式比赛的驾照目标、教学、金币、靶标和引导规则，以及相关测试的去向。独立课程规则不会写入正式比赛时钟。

@@ -2,22 +2,12 @@
 //! checked Rust references out of this phase map; every payload stays in its
 //! original ECS Resource for the entire simulation and error path.
 use super::*;
-use crate::license_coins::CoinObservation;
-use crate::lifecycle_rules::CheckpointSurface;
 use bevy::ecs::system::SystemParam;
 use core::Kernel as _;
 use openkart_rules::lifecycle_rules::ModeBuffer;
 use openkart_simulation::app_runtime as core;
 
 pub(crate) trait ModeContext: ModeBuffer {
-    fn advance_lesson(
-        &mut self,
-        id: u32,
-        now: u32,
-        observation: &LessonObservation,
-    ) -> Result<(Lesson, Vec<LessonAction>), RuntimeError>;
-    fn linked_rule(&mut self, id: u32) -> Result<&mut crate::lifecycle_rules::Owner, RuntimeError>;
-    fn coin_observation(&self, id: u32) -> Result<CoinObservation, RuntimeError>;
     fn scene_matrix(&mut self, scene: u32, node: u32) -> Option<[f64; 16]>;
     fn project_route(&mut self) -> core::Result<()>;
     fn guidance_route(&mut self) -> core::Result<core::route::GuidanceRoute>;
@@ -26,47 +16,7 @@ pub(crate) trait ModeContext: ModeBuffer {
 }
 pub(crate) struct LegacyModeContext<'a>(pub &'a mut World);
 
-fn linked_rule(
-    mode: Option<&mut Mode>,
-) -> Result<&mut crate::lifecycle_rules::Owner, RuntimeError> {
-    match mode {
-        Some(Mode::Rule(owner)) => Ok(owner),
-        Some(_) => Err(err("Foreign native linked rule")),
-        None => Err(err("Stale gameplay owner")),
-    }
-}
-
-fn coin_observation(mode: Option<&Mode>) -> Result<CoinObservation, RuntimeError> {
-    match mode {
-        Some(Mode::Coins(fleet)) => Ok(fleet.observation()),
-        Some(_) => Err(err("Foreign native coin owner")),
-        None => Err(err("Stale gameplay owner")),
-    }
-}
-
 impl ModeContext for LegacyModeContext<'_> {
-    fn advance_lesson(
-        &mut self,
-        id: u32,
-        now: u32,
-        observation: &LessonObservation,
-    ) -> Result<(Lesson, Vec<LessonAction>), RuntimeError> {
-        match self.0.resource_mut::<ModeOwners>().states.get_mut(&id) {
-            Some(Mode::Lesson(lesson)) => {
-                let actions = lesson.advance(now, observation);
-                Ok((lesson.clone(), actions))
-            }
-            Some(_) => Err(err("Foreign driving lesson owner")),
-            None => Err(err("Stale gameplay owner")),
-        }
-    }
-    fn linked_rule(&mut self, id: u32) -> Result<&mut crate::lifecycle_rules::Owner, RuntimeError> {
-        let owners = self.0.resource_mut::<ModeOwners>().into_inner();
-        linked_rule(owners.states.get_mut(&id))
-    }
-    fn coin_observation(&self, id: u32) -> Result<CoinObservation, RuntimeError> {
-        coin_observation(self.0.resource::<ModeOwners>().states.get(&id))
-    }
     fn scene_matrix(&mut self, s: u32, n: u32) -> Option<[f64; 16]> {
         core::scenes::matrix(self.0, s, n)
     }
@@ -120,11 +70,13 @@ impl ModeReadParams<'_> {
 pub(crate) struct ModeParams<'w, 's> {
     owners: ResMut<'w, ModeOwners>,
     scenario: crate::scenario_ai::ScenarioParams<'w, 's>,
+    #[cfg(test)]
     identities: Query<'w, 's, &'static crate::race_lifecycle::RaceIdentity>,
 }
-pub(crate) struct ModeFrame<'a, 'w, 's> {
+pub(crate) struct ModeFrame<'a> {
     states: ModeReferences<'a>,
-    identities: &'a Query<'w, 's, &'static crate::race_lifecycle::RaceIdentity>,
+    #[cfg(test)]
+    identities: Vec<&'a crate::race_lifecycle::RaceIdentity>,
 }
 /// Authoritative values stay in ModeOwners. One sorted contiguous allocation
 /// replaces per-node tree allocation; empty slots still reject recursive reentry.
@@ -133,12 +85,9 @@ impl<'a> ModeReferences<'a> {
     fn slot(&self, id: &u32) -> Option<usize> {
         self.0.binary_search_by_key(id, |row| row.0).ok()
     }
+    #[cfg(test)]
     fn get(&self, id: &u32) -> Option<&&'a mut Mode> {
         self.0.get(self.slot(id)?)?.1.as_ref()
-    }
-    fn get_mut(&mut self, id: &u32) -> Option<&mut &'a mut Mode> {
-        let at = self.slot(id)?;
-        self.0[at].1.as_mut()
     }
     fn remove(&mut self, id: &u32) -> Option<&'a mut Mode> {
         let at = self.slot(id)?;
@@ -212,7 +161,7 @@ impl<'w, 's> ModeParams<'w, 's> {
     // Optimization note (mode-phase-reference-arena): one contiguous reference array
     // still covers all admitted modes. Persistent/scoped storage is NOT_MEASURED;
     // preserve linked dispatch, reentry rejection and resident payloads.
-    pub(crate) fn frame<'a>(&'a mut self) -> ModeFrame<'a, 'w, 's> {
+    pub(crate) fn frame<'a>(&'a mut self) -> ModeFrame<'a> {
         ModeFrame {
             states: ModeReferences(
                 self.owners
@@ -221,11 +170,13 @@ impl<'w, 's> ModeParams<'w, 's> {
                     .map(|(id, value)| (*id, Some(value)))
                     .collect(),
             ),
-            identities: &self.identities,
+            #[cfg(test)]
+            identities: self.identities.iter().collect(),
         }
     }
 }
-impl ModeFrame<'_, '_, '_> {
+impl ModeFrame<'_> {
+    #[cfg(test)]
     pub(crate) fn with_coins<R>(
         &mut self,
         id: u32,
@@ -241,23 +192,6 @@ impl ModeFrame<'_, '_, '_> {
         };
         self.states.insert(id, value);
         result
-    }
-    pub(crate) fn validate_coins(&mut self, id: u32) -> Result<(), RuntimeError> {
-        self.with_coins(id, |_, _| Ok(()))
-    }
-    pub(crate) fn coins_hook_kernel<K: core::Kernel>(
-        &mut self,
-        id: u32,
-        stage: u32,
-        now: u32,
-        phase: u32,
-        driver: &mut openkart_simulation::race_driver::DriverKernel<'_, K>,
-    ) -> core::Result<()> {
-        match self.states.get_mut(&id) {
-            Some(Mode::Coins(fleet)) => fleet.hook_kernel(stage, now, phase, driver),
-            Some(_) => Err("Foreign native coin owner"),
-            None => Err("Stale native coin owner"),
-        }
     }
     pub(crate) fn with_peer_modes<R>(
         &mut self,
@@ -306,45 +240,6 @@ impl ModeFrame<'_, '_, '_> {
         }
         result
     }
-    pub(crate) fn with_story_rule<K: core::Kernel, R>(
-        &mut self,
-        kernel: &mut K,
-        id: u32,
-        run: impl FnOnce(
-            &mut crate::lifecycle_rules::Story,
-            &mut ModeKernel<'_, '_, '_, '_, K>,
-        ) -> Result<R, RuntimeError>,
-    ) -> Result<(crate::lifecycle_rules::StorySnapshot, R), RuntimeError> {
-        let value = self
-            .states
-            .remove(&id)
-            .ok_or_else(|| err("Stale gameplay owner"))?;
-        let result = match &mut *value {
-            Mode::Rule(crate::lifecycle_rules::Owner::Story(story)) => {
-                let mut context = ModeKernel {
-                    frame: self,
-                    kernel,
-                };
-                run(story, &mut context).map(|result| (story.diagnostics(), result))
-            }
-            _ => Err(err("Foreign native story rule")),
-        };
-        self.states.insert(id, value);
-        result
-    }
-
-    pub(crate) fn checkpoint_surface(
-        &mut self,
-        id: u32,
-        input: CheckpointSurface<'_>,
-    ) -> Result<bool, RuntimeError> {
-        let owner = linked_rule(self.states.get_mut(&id).map(|mode| &mut **mode))?;
-        let crate::lifecycle_rules::Owner::Checkpoint(checkpoint) = owner else {
-            return Err(err("Foreign native checkpoint binding"));
-        };
-        checkpoint.surface(input).map_err(err)
-    }
-
     #[cfg(test)]
     pub(crate) fn invoke_with_kernel<K: core::Kernel>(
         &mut self,
@@ -392,7 +287,6 @@ impl ModeFrame<'_, '_, '_> {
                 Mode::Maze(x) => x.command(cmd),
                 Mode::Giant(x) => x.command(cmd),
                 Mode::Lte(x) => x.command(cmd),
-                Mode::Rule(x) => x.command_with(&mut context, cmd),
                 Mode::LicenseTargets(x) => x.command_with(&mut context, cmd),
                 Mode::LicenseArrow(x) => x.command(&mut context, cmd),
                 Mode::Slipstream(x) => x.command_with(&mut context, cmd),
@@ -416,7 +310,6 @@ impl ModeFrame<'_, '_, '_> {
             Mode::Maze(x) => serde_json::to_value(x),
             Mode::Giant(x) => serde_json::to_value(x),
             Mode::Lte(x) => serde_json::to_value(x),
-            Mode::Rule(x) => Ok(x.snapshot()),
             Mode::LicenseTargets(x) => Ok(x.snapshot()),
             Mode::LicenseArrow(_) => Ok(Value::Null),
             Mode::Collision(x) => serde_json::to_value(x),
@@ -429,32 +322,13 @@ impl ModeFrame<'_, '_, '_> {
         Ok((state.map_err(err)?, result?))
     }
 }
-pub(crate) struct ModeKernel<'a, 'm, 'w, 's, K: core::Kernel> {
-    frame: &'a mut ModeFrame<'m, 'w, 's>,
+#[cfg(test)]
+pub(crate) struct ModeKernel<'a, 'm, K: core::Kernel> {
+    frame: &'a mut ModeFrame<'m>,
     kernel: &'a mut K,
 }
-impl<K: core::Kernel> ModeContext for ModeKernel<'_, '_, '_, '_, K> {
-    fn advance_lesson(
-        &mut self,
-        id: u32,
-        now: u32,
-        observation: &LessonObservation,
-    ) -> Result<(Lesson, Vec<LessonAction>), RuntimeError> {
-        match self.frame.states.get_mut(&id).map(|mode| &mut **mode) {
-            Some(Mode::Lesson(lesson)) => {
-                let actions = lesson.advance(now, observation);
-                Ok((lesson.clone(), actions))
-            }
-            Some(_) => Err(err("Foreign driving lesson owner")),
-            None => Err(err("Stale gameplay owner")),
-        }
-    }
-    fn linked_rule(&mut self, id: u32) -> Result<&mut crate::lifecycle_rules::Owner, RuntimeError> {
-        linked_rule(self.frame.states.get_mut(&id).map(|mode| &mut **mode))
-    }
-    fn coin_observation(&self, id: u32) -> Result<CoinObservation, RuntimeError> {
-        coin_observation(self.frame.states.get(&id).map(|mode| &**mode))
-    }
+#[cfg(test)]
+impl<K: core::Kernel> ModeContext for ModeKernel<'_, '_, K> {
     fn scene_matrix(&mut self, s: u32, n: u32) -> Option<[f64; 16]> {
         self.kernel.scene_matrix(s, n)
     }
@@ -489,7 +363,8 @@ impl<K: core::Kernel> ModeContext for ModeKernel<'_, '_, '_, '_, K> {
     }
 }
 
-impl<K: core::Kernel> ModeBuffer for ModeKernel<'_, '_, '_, '_, K> {
+#[cfg(test)]
+impl<K: core::Kernel> ModeBuffer for ModeKernel<'_, '_, K> {
     fn buffer(
         &mut self,
         d: u32,
@@ -507,69 +382,6 @@ impl<K: core::Kernel> ModeBuffer for ModeKernel<'_, '_, '_, '_, K> {
 mod tests {
     use super::*;
     use bevy::ecs::system::SystemState;
-    #[test]
-    fn resident_checkpoint_contacts_match_the_public_commands() {
-        let mut world = World::new();
-        crate::replay_runtime::initialize_fleets(&mut world);
-        let config = r#"{"kind":"TimeAttack","values":[2000,3000,5000],"laps":2}"#;
-        let wire = super::super::create(&mut world, "story-checkpoint", config).unwrap();
-        let resident = super::super::create(&mut world, "story-checkpoint", config).unwrap();
-        for id in [wire, resident] {
-            super::super::invoke(
-                &mut world,
-                id,
-                &json!({
-                    "op": "bind", "surfaces": ["checkPoint1", "checkPoint2"],
-                }),
-            )
-            .unwrap();
-        }
-        let mut access = SystemState::<ModeParams>::new(&mut world);
-        for (tag, lap, sample, accepted, bonus) in [
-            ("checkPoint0", 1., None, false, 0),
-            ("checkPoint1:in:next:extra", 1., None, false, 0),
-            ("checkPoint1:in:next", -1., None, true, 0),
-            ("checkPoint1:out:next", 1., None, true, 0),
-            ("checkPoint2:in:next", 1., None, true, 0),
-            ("checkPoint1:in:prev", 1., Some((301.75, 120)), true, 2000),
-            ("checkPoint1:in:next", 1., None, true, 2000),
-            ("checkPoint2", 1., Some((303.75, 135)), true, 5000),
-            ("checkPoint1:in:next", 2., Some((308.25, 220)), true, 10000),
-            ("checkPoint2:in:next", 2., None, true, 10000),
-        ] {
-            let speed = sample.map(|(speed, _)| speed);
-            let elapsed = sample.map(|(_, time)| f64::from(time));
-            let (expected, result) = super::super::invoke(
-                &mut world,
-                wire,
-                &json!({
-                    "op": "surface", "tag": tag, "lap": lap, "speed": speed, "elapsedMs": elapsed,
-                }),
-            )
-            .unwrap();
-            assert_eq!(result, json!(accepted));
-            assert_eq!(expected["bonus"], json!(f64::from(bonus)));
-            let actual = access
-                .get_mut(&mut world)
-                .frame()
-                .checkpoint_surface(
-                    resident,
-                    CheckpointSurface {
-                        tag,
-                        lap,
-                        speed,
-                        elapsed,
-                    },
-                )
-                .unwrap();
-            assert_eq!(actual, accepted);
-            let state = super::super::invoke(&mut world, resident, &json!({"op": "snapshot"}))
-                .unwrap()
-                .0;
-            assert_eq!(state, expected, "{tag} at lap {lap}");
-        }
-    }
-
     #[test]
     fn scheduled_modes_match_cold_commands_and_keep_partial_owner_mutations() {
         let mut expected = World::new();

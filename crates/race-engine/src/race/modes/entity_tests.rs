@@ -65,7 +65,7 @@ fn race_release_revokes_bound_consumers_but_preserves_unrelated_shared_modes() {
     let race = crate::race_lifecycle::create(&mut world, 7, &[], true).unwrap();
     let bound = create(&mut world, "warp", "{}").unwrap();
     let shared = create(&mut world, "warp", "{}").unwrap();
-    let _owned_warp = bind_session_warp(&mut world, bound, 7, race).unwrap();
+    bind_driving_aliases(&mut world, 7, race, &json!({"warp": bound})).unwrap();
     let consumer = bound_entity(&world, bound);
     assert!(consumer_is_live(&world, consumer, 7, race));
     assert_eq!(world.query::<&BoundConsumer>().iter(&world).count(), 1);
@@ -92,7 +92,7 @@ fn consumer_records_the_exact_generational_owner_entity() {
     });
     let race = crate::race_lifecycle::create(&mut world, 7, &[], true).unwrap();
     let bound = create(&mut world, "warp", "{}").unwrap();
-    let _warp = bind_session_warp(&mut world, bound, 7, race).unwrap();
+    bind_driving_aliases(&mut world, 7, race, &json!({"warp": bound})).unwrap();
     let consumer = bound_entity(&world, bound);
     let entity = crate::race_lifecycle::race_entity(&world, 7, race).unwrap();
     world.despawn(entity);
@@ -119,7 +119,7 @@ fn race_release_revokes_handle_when_consumer_has_already_despawned() {
     });
     let race = crate::race_lifecycle::create(&mut world, 7, &[], true).unwrap();
     let bound = create(&mut world, "warp", "{}").unwrap();
-    bind_session_warp(&mut world, bound, 7, race).unwrap();
+    bind_driving_aliases(&mut world, 7, race, &json!({"warp": bound})).unwrap();
     let consumer = bound_entity(&world, bound);
     world.despawn(consumer);
     assert!(!consumer_is_live(&world, consumer, 7, race));

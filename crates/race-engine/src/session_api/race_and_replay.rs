@@ -196,23 +196,6 @@ impl BevyRenderer {
     ) -> Result<String, RuntimeError> {
         race_lifecycle::closed::advance_multiplayer(&mut *self.main_world()?, session, id, values)
     }
-    pub fn race_rule_command(
-        &mut self,
-        session: u32,
-        id: u32,
-        source: &str,
-    ) -> Result<String, RuntimeError> {
-        race_lifecycle::closed::command_rule(&mut *self.main_world()?, session, id, source)
-    }
-    pub fn race_rule_configure(
-        &mut self,
-        session: u32,
-        id: u32,
-        source: &str,
-    ) -> Result<(), RuntimeError> {
-        race_lifecycle::closed::configure_rule(&mut *self.main_world()?, session, id, source)
-    }
-
     pub fn race_attach_drivers(
         &mut self,
         session: u32,

@@ -15,7 +15,6 @@ pub(crate) mod license_arrow;
 pub(crate) mod license_coins;
 pub(crate) mod license_targets;
 pub(crate) mod lifecycle;
-pub(crate) mod lifecycle_rules;
 pub(crate) mod mode_physics;
 pub(crate) mod modes;
 pub(crate) mod multiplayer;

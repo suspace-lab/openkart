@@ -482,3 +482,43 @@ fn story_checkpoints_keep_speed_anchor_but_restart_time() -> Result<(), String> 
     }
     Ok(())
 }
+
+#[test]
+fn ordered_contacts_award_each_time_gate_once_across_laps() {
+    let config = CheckpointConfig::from_wire(&serde_json::json!({
+        "kind":"TimeAttack","values":[2000,3000,5000],"laps":2
+    }))
+    .unwrap();
+    let mut checkpoint = Checkpoint::new(config);
+    checkpoint
+        .apply(CheckpointRequest::from_wire(&serde_json::json!({
+            "op":"bind","surfaces":["checkPoint1","checkPoint2"]
+        })))
+        .unwrap();
+    for (tag, lap, sample, accepted, bonus) in [
+        ("checkPoint0", 1., None, false, 0),
+        ("checkPoint1:in:next:extra", 1., None, false, 0),
+        ("checkPoint1:in:next", -1., None, true, 0),
+        ("checkPoint1:out:next", 1., None, true, 0),
+        ("checkPoint2:in:next", 1., None, true, 0),
+        ("checkPoint1:in:prev", 1., Some((301.75, 120)), true, 2000),
+        ("checkPoint1:in:next", 1., None, true, 2000),
+        ("checkPoint2", 1., Some((303.75, 135)), true, 5000),
+        ("checkPoint1:in:next", 2., Some((308.25, 220)), true, 10000),
+        ("checkPoint2:in:next", 2., None, true, 10000),
+    ] {
+        let speed = sample.map(|(speed, _)| speed);
+        let elapsed = sample.map(|(_, time)| f64::from(time));
+
+        let actual = checkpoint
+            .surface(CheckpointSurface {
+                tag,
+                lap,
+                speed,
+                elapsed,
+            })
+            .unwrap();
+        assert_eq!(actual, accepted, "{tag} at lap {lap}");
+        assert_eq!(checkpoint.bonus, f64::from(bonus), "{tag} at lap {lap}");
+    }
+}

@@ -835,7 +835,7 @@ impl RaceField {
                     request - 1,
                     self.grid_slots[i],
                     driver.gate_passes(),
-                    R::GATE_FINISH && output.finish_ms.is_some(),
+                    output.finish_ms.is_some(),
                 )?;
             }
         }
@@ -1181,7 +1181,7 @@ impl RaceField {
         ) {
             for (binding, life) in &mut self.peers {
                 kernel.with_vehicle(*binding, |k| {
-                    Ok(resident::control(life, k, control, None, field_running))
+                    Ok(resident::control(life, k, control, field_running))
                 })??;
             }
             self.pending.clear();

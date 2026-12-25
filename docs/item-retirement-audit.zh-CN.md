@@ -108,8 +108,8 @@ A9.3 基准 `88970ac9979c768a7eb4c8744078886c3433a6b4` 有核心独测 43 条、
 
 | 位置 | A9.4 处理结果 |
 | --- | --- |
-| [课程](../crates/race-engine/src/race/lifecycle_rules/story.rs)与[靶标](../crates/race-engine/src/race/license_targets.rs) | 移除 `itemAuthorityHandle`、旧考核结果转换和 `itemState`。保留独立靶标查询和课程输入，直接验证缺失靶标的原序号与磁铁使用码 |
-| [规则驱动](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs) | 移除服务专用路面回调和 `serviceEvents`，保留 `state`、`actions`、`ai` 及一次性动作的读取和重置 |
+| [课程](course-rules.zh-CN.md)与[靶标](../crates/race-engine/src/race/license_targets.rs) | 移除 `itemAuthorityHandle`、旧考核结果转换和 `itemState`。B6.4 保留靶标查询，缺失靶位与磁铁码见课程清单 |
+| 旧规则驱动 | A9.4 移除服务专用路面回调和 `serviceEvents`。B6.4 移除剩余旧课程动作和观测，单次确认和多人发布另有[正式入口测试](../crates/race-engine/src/race/lifecycle/orchestrator/sideband_tests.rs) |
 | [引擎模式](../crates/race-engine/src/race/modes/mod.rs)与[回放](../crates/race-engine/src/replay/client.rs) | 移除 `story-item-authority` 创建、查询、分发、快照和专用上下文。`resident_owner_stats` 去掉旧服务的 6 项统计。回放不再单列 `p872-item` |
 | [车队](../crates/rules/src/scenario_ai/mod.rs) | 移除仅供旧服务消费的路线施放队列和适配器。保留队友加速、力场、落点、陷阱分配与认领、路线标签和支援命令 |
 | [规则入口](../crates/rules/src/lib.rs) | 删除 `story_item_authority/`、`special_slot.rs` 和相应导出。保留独立课程、剧情 `AttackSlot`、地图碰撞和正式道具核心 |

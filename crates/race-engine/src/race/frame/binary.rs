@@ -290,15 +290,11 @@ fn encode_projected(
 
 pub(super) fn encode_race_reply(
     frame_result: &FrameResult,
-    has_rule: bool,
     projected: &ProjectedInputs<'_>,
 ) -> Vec<f64> {
     let mut env_flags: u32 = 0;
     if frame_result.origin.is_some() {
         env_flags |= ENVELOPE_FLAG_HAS_ORIGIN;
-    }
-    if has_rule {
-        env_flags |= ENVELOPE_FLAG_HAS_SIDEBAND;
     }
     let envelope_words =
         7 + frame_result.life.len() + frame_result.input.len() + frame_result.actions.len() * 5;
@@ -461,12 +457,9 @@ mod tests {
             event_rows: &rows,
             expired_events: &expired,
         };
-        let words = encode_race_reply(&frame_result, true, &projected);
+        let words = encode_race_reply(&frame_result, &projected);
         assert_eq!(words[0], ENVELOPE_RACE);
-        assert_eq!(
-            words[1] as u32,
-            ENVELOPE_FLAG_HAS_ORIGIN | ENVELOPE_FLAG_HAS_SIDEBAND
-        );
+        assert_eq!(words[1] as u32, ENVELOPE_FLAG_HAS_ORIGIN);
         assert_eq!(words[2], 1234.5);
         assert_eq!(words[3], 100.);
         assert_eq!(words[4], 4.);
@@ -517,7 +510,7 @@ mod tests {
             booster_hud_event: None,
             ..projected
         };
-        let packet = encode_race_reply(&frame_result, false, &quiet);
+        let packet = encode_race_reply(&frame_result, &quiet);
         assert_eq!(packet.len(), 46 + PROJECTED_FIXED_WORDS);
         assert_eq!(packet.capacity(), packet.len());
 
@@ -531,7 +524,7 @@ mod tests {
             (&[12.; 6], false),
         ];
         quiet.event_rows = &events;
-        let packet = encode_race_reply(&frame_result, false, &quiet);
+        let packet = encode_race_reply(&frame_result, &quiet);
         let tail = 46 + PROJECTED_FIXED_WORDS;
         assert_eq!(&packet[tail - 3..tail], &[0., 2., 2.]);
         assert_eq!(

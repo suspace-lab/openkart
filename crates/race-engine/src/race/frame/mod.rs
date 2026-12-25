@@ -25,15 +25,12 @@ struct MultiplayerSideband {
 #[derive(Resource, Default)]
 struct Sideband {
     pending: BTreeMap<(u32, u32), String>,
-    rule: BTreeMap<(u32, u32), crate::race_lifecycle::closed::RuleObservationCache>,
     multiplayer: BTreeMap<(u32, u32), MultiplayerSideband>,
 }
 #[cfg(test)]
 pub(crate) mod test_probe {
     use std::sync::atomic::AtomicUsize;
     use std::sync::{Mutex, MutexGuard};
-    pub(crate) static RULE_SERIALIZATIONS: AtomicUsize = AtomicUsize::new(0);
-    pub(crate) static RULE_VALUE_BUILDS: AtomicUsize = AtomicUsize::new(0);
     pub(crate) static MULTIPLAYER_SERIALIZATIONS: AtomicUsize = AtomicUsize::new(0);
     static SERIAL: Mutex<()> = Mutex::new(());
     pub(crate) fn exclusive() -> MutexGuard<'static, ()> {
@@ -247,8 +244,7 @@ impl ObservationParams<'_, '_> {
         out: FrameResult,
     ) -> Result<String, RuntimeError> {
         let frame = self.project(session, race, &out.driver, out.time, out.input[19], true)?;
-        let rule = self.actors.rule_observation(session, race)?;
-        let source = serde_json::to_string(&observation_value(&out, frame, rule, None))
+        let source = serde_json::to_string(&observation_value(&out, frame))
             .map_err(|_| error("Observation serialization failed"))?;
         self.seal_delivery(session, race)?;
         Ok(source)
@@ -330,49 +326,15 @@ impl ObservationParams<'_, '_> {
         race: u32,
         out: FrameResult,
     ) -> Result<Vec<f64>, RuntimeError> {
-        let generation = self
-            .frames
-            .revision(session, race)
-            .map_err(error)?
-            .generation;
-        let observation = self.actors.rule_sideband(
-            session,
-            race,
-            generation,
-            self.sideband.rule.get(&(session, race)),
-        )?;
-        let rule_json = match observation {
-            crate::race_lifecycle::closed::RuleSidebandObservation::Absent => {
-                self.sideband.rule.remove(&(session, race));
-                None
-            }
-            crate::race_lifecycle::closed::RuleSidebandObservation::Unchanged => None,
-            crate::race_lifecycle::closed::RuleSidebandObservation::Emit { value, cache } => {
-                #[cfg(test)]
-                test_probe::RULE_SERIALIZATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let source = serde_json::to_string(&value)
-                    .map_err(|_| error("Observation rule serialization failed"))?;
-                self.sideband.rule.insert((session, race), cache);
-                Some(source)
-            }
-        };
-        let has_rule = rule_json.is_some();
         let words = self.prepare_binary_projection(
             session,
             race,
             &out.driver,
             out.time,
             out.input[19],
-            |projected| Ok(binary::encode_race_reply(&out, has_rule, projected)),
+            |projected| Ok(binary::encode_race_reply(&out, projected)),
         )?;
-        match rule_json {
-            Some(source) => {
-                self.sideband.pending.insert((session, race), source);
-            }
-            None => {
-                self.sideband.pending.remove(&(session, race));
-            }
-        }
+        self.sideband.pending.remove(&(session, race));
         self.seal_delivery(session, race)?;
         Ok(words)
     }
@@ -448,7 +410,6 @@ impl ObservationParams<'_, '_> {
         Ok(words)
     }
     pub(crate) fn invalidate_sideband(&mut self, session: u32, race: u32) {
-        self.sideband.rule.remove(&(session, race));
         self.sideband.multiplayer.remove(&(session, race));
     }
     fn seal_delivery(&mut self, session: u32, race: u32) -> Result<(), RuntimeError> {
@@ -627,21 +588,11 @@ impl ObservationParams<'_, '_> {
         .map_err(|_| error("Native projected frame encoding"))
     }
 }
-/// One public envelope for ordinary, rule and warp callback observations.
 /// Compatibility words are produced only by the explicit raw public adapter.
-pub(crate) fn observation_value(
-    out: &FrameResult,
-    frame: Value,
-    rule: Option<Value>,
-    result: Option<Value>,
-) -> Value {
-    let mut value = json!({"revision":frame["revision"],"time":out.time,"origin":out.origin,
+fn observation_value(out: &FrameResult, frame: Value) -> Value {
+    json!({"revision":frame["revision"],"time":out.time,"origin":out.origin,
         "lowSpeed":out.low_speed,"life":out.life,"input":out.input,
-        "actions":out.action_words(),"elapsed":out.elapsed,"frame":frame,"rule":rule});
-    if let Some(result) = result {
-        value["result"] = result;
-    }
-    value
+        "actions":out.action_words(),"elapsed":out.elapsed,"frame":frame})
 }
 pub fn frame(
     world: &mut World,
@@ -671,7 +622,6 @@ pub fn take_sideband(
 /// emits a fresh sideband on the next observed frame.
 pub(crate) fn invalidate_sideband(world: &mut World, session: u32, race: u32) {
     if let Some(mut sideband) = world.get_resource_mut::<Sideband>() {
-        sideband.rule.remove(&(session, race));
         sideband.multiplayer.remove(&(session, race));
     }
 }
@@ -688,7 +638,6 @@ pub fn clear(world: &mut World) {
     }
     if let Some(mut sideband) = world.get_resource_mut::<Sideband>() {
         sideband.pending.clear();
-        sideband.rule.clear();
         sideband.multiplayer.clear();
     }
 }
@@ -703,7 +652,6 @@ pub fn release(world: &mut World, session: u32, race: u32) {
     }
     if let Some(mut sideband) = world.get_resource_mut::<Sideband>() {
         sideband.pending.remove(&(session, race));
-        sideband.rule.remove(&(session, race));
         sideband.multiplayer.remove(&(session, race));
     }
 }

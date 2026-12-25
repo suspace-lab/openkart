@@ -1,4 +1,4 @@
-//! A single driver step for ordinary races and scripted objectives. Clock, Driver, warp and
+//! A single driver step for ordinary races. Clock, Driver, warp and
 //! recorder fields stay in their owning ECS component for the complete phase.
 use super::{
     input_timeline::{AcceptedEdge, InputTimeline},
@@ -10,7 +10,6 @@ use openkart_simulation::race_driver::DriverKernel;
 /// either the lifecycle component or its Driver to satisfy a World borrow.
 pub(super) struct State<'a> {
     pub clock: &'a mut Clock,
-    pub rule: &'a mut Option<RuleBinding>,
     pub warp: &'a mut Option<SessionWarp>,
     pub recording: &'a mut Option<crate::recording::BoundRecorder>,
 }
@@ -30,7 +29,6 @@ pub(super) fn split(life: &mut Lifecycle) -> Result<(State<'_>, &mut Driver), &'
         clock,
         driver,
         recording,
-        rule,
         warp,
         ..
     } = life;
@@ -38,7 +36,6 @@ pub(super) fn split(life: &mut Lifecycle) -> Result<(State<'_>, &mut Driver), &'
     Ok((
         State {
             clock,
-            rule,
             warp,
             recording,
         },
@@ -75,11 +72,7 @@ pub(super) fn reset<K: core::Kernel>(
     actions: &mut Vec<[f64; 5]>,
 ) -> Result<(), &'static str> {
     if life.word(0) == 2 && life.word(3) == 0 && driver.request_reset(manual)? {
-        if let Some(rule) = life.rule.as_mut() {
-            rule.note_reset();
-        } else {
-            actions.push([17., 0., 0., 0., 0.]);
-        }
+        actions.push([17., 0., 0., 0., 0.]);
     }
     Ok(())
 }
@@ -89,28 +82,8 @@ pub(super) fn view<K: core::Kernel>(
     time: f64,
     actions: &[[f64; 5]],
 ) -> Result<FrameResult, &'static str> {
-    view_with_consumption(life, driver, time, actions, true)
-}
-pub(super) fn read_view<K: core::Kernel>(
-    life: &mut Clock,
-    driver: &mut DriverKernel<'_, K>,
-    time: f64,
-) -> Result<FrameResult, &'static str> {
-    view_with_consumption(life, driver, time, &[], false)
-}
-fn view_with_consumption<K: core::Kernel>(
-    life: &mut Clock,
-    driver: &mut DriverKernel<'_, K>,
-    time: f64,
-    actions: &[[f64; 5]],
-    consume: bool,
-) -> Result<FrameResult, &'static str> {
     let input = life.input.snapshot();
-    let driver = if consume {
-        driver.observe_frame()?
-    } else {
-        driver.read_frame()?
-    };
+    let driver = driver.observe_frame()?;
     // Elapsed evaluation remains after the consuming Driver observation.
     let elapsed = life.execute(12, &[time])?.0;
     Ok(FrameResult {
@@ -162,8 +135,6 @@ impl WorldStep {
 pub(super) trait RaceRules<K: core::Kernel> {
     type Error: From<&'static str>;
     type Events: Default;
-    const GATE_FINISH: bool;
-    const OBSERVE_BEFORE_RECORDING: bool;
     fn sample(
         &mut self,
         life: &mut Lifecycle,
@@ -178,9 +149,6 @@ pub(super) trait RaceRules<K: core::Kernel> {
         step: &WorldStep,
         actions: &mut Vec<[f64; 5]>,
     ) -> Result<PreparedFrame, Self::Error>;
-    fn validate_bindings(&mut self, _life: &State<'_>) -> Result<(), Self::Error> {
-        Ok(())
-    }
     fn booster_window(
         &mut self,
         life: &mut State<'_>,
@@ -216,8 +184,7 @@ pub(super) trait RaceRules<K: core::Kernel> {
 pub(super) struct PreparedFrame {
     pub(super) raw: f64,
     pub(super) time: f64,
-    pub(super) before_lap: Option<f64>,
-    pub(super) deferred: bool,
+    pub(super) before_lap: f64,
     pub(super) cancel: bool,
     pub(super) timed: bool,
 }
@@ -263,8 +230,6 @@ pub(super) struct TimeTrial;
 impl<K: core::Kernel> RaceRules<K> for TimeTrial {
     type Error = &'static str;
     type Events = ();
-    const GATE_FINISH: bool = true;
-    const OBSERVE_BEFORE_RECORDING: bool = true;
     fn sample(
         &mut self,
         life: &mut Lifecycle,
@@ -300,8 +265,7 @@ impl<K: core::Kernel> RaceRules<K> for TimeTrial {
         let frame = PreparedFrame {
             raw: shared.raw,
             time,
-            before_lap: Some(lap),
-            deferred: false,
+            before_lap: lap,
             cancel: input.cancel,
             timed,
         };
@@ -348,7 +312,7 @@ impl<K: core::Kernel> RaceRules<K> for TimeTrial {
         actions: &mut Vec<[f64; 5]>,
     ) -> core::Result<()> {
         let (after, total) = driver.lap_progress()?;
-        if Some(after) != prepared.before_lap {
+        if after != prepared.before_lap {
             let (_, frame) = life.execute(2, &[prepared.raw, after, after, total, total])?;
             emit_actions(life.clock, driver, &frame, actions)?;
         }
@@ -404,7 +368,6 @@ pub(super) fn advance<K: core::Kernel, R: RaceRules<K>>(
         }
         driver.synchronize_clock(time, driver.check_framerate)?;
     } else {
-        rules.validate_bindings(&life)?;
         let mut timeline = InputTimeline::new(input, &mut driver, time as u32, frame.timed)?;
         let mut events = R::Events::default();
         let segment = |rules: &mut R,
@@ -481,12 +444,8 @@ pub(super) fn advance<K: core::Kernel, R: RaceRules<K>>(
     }
     let finished = life.state[3] != 0.;
     // Time trial feedback consumes the driver's one-shot effects before the
-    // recorder and warp tick. Script verdicts are read after those effects.
-    let snapshot = if R::OBSERVE_BEFORE_RECORDING {
-        Some(rules.result(&mut life, &mut driver, time, &actions)?)
-    } else {
-        None
-    };
+    // recorder and warp tick. A warp can change the final observation.
+    let snapshot = rules.result(&mut life, &mut driver, time, &actions)?;
     if (2..=3).contains(&life.word(0)) {
         if let Some(recorder) = life.recording.as_ref() {
             if finished {
@@ -510,33 +469,22 @@ pub(super) fn advance<K: core::Kernel, R: RaceRules<K>>(
     }
     if let Some(warp) = life.warp.as_mut() {
         warp.tick_native(&mut driver, time, finished)?;
-    } else if let Some(snapshot) = snapshot {
-        return Ok(snapshot);
+        return rules.result(&mut life, &mut driver, time, &actions);
     }
-    rules.result(&mut life, &mut driver, time, &actions)
+    Ok(snapshot)
 }
 
 /// Control commands share acknowledgement, input cancellation and vehicle
-/// state. Only the pause verdict, restart objective and result are rule-owned.
+/// state.
 pub(super) fn control<K: core::Kernel>(
     life: &mut Lifecycle,
     kernel: &mut K,
     control: &ControlFrame,
-    mut rules: Option<rule_driver::native::Rules<'_, '_, '_, '_, '_, '_>>,
     field_running: bool,
 ) -> Result<FrameResult, RuntimeError> {
     let (mut life, driver) = split(life)?;
     let mut driver = driver.with_kernel(kernel);
-    if let Some(binding) = life.rule.as_mut() {
-        if rules.is_none() {
-            return Err(error("Missing control rules"));
-        }
-        binding.clear_actions();
-    }
     if control.kind == ControlKind::RestoreObservation {
-        if rules.is_some() {
-            return Err(error("Invalid native rule control"));
-        }
         return Ok(view(
             life.clock,
             &mut driver,
@@ -550,18 +498,14 @@ pub(super) fn control<K: core::Kernel>(
     match control.kind {
         ControlKind::Pause => {
             let raw = life.execute(10, &[control.now, 0.])?.0;
-            if let Some(rules) = rules.as_mut() {
-                rules.pause(&mut life, &mut driver, raw, control)?;
-            } else {
-                let frame = life.toggle_pause(
-                    core::number_word(raw),
-                    control.allow_countdown,
-                    field_running,
-                );
-                if !frame.is_empty() {
-                    cancel(life.clock, &mut driver, control.flag)?;
-                    emit_actions(life.clock, &mut driver, &frame, &mut actions)?;
-                }
+            let frame = life.toggle_pause(
+                core::number_word(raw),
+                control.allow_countdown,
+                field_running,
+            );
+            if !frame.is_empty() {
+                cancel(life.clock, &mut driver, control.flag)?;
+                emit_actions(life.clock, &mut driver, &frame, &mut actions)?;
             }
         }
         ControlKind::Cancel => cancel(life.clock, &mut driver, control.flag)?,
@@ -572,17 +516,10 @@ pub(super) fn control<K: core::Kernel>(
                 warp.reset_native(&mut driver)?;
             }
             driver.restart()?;
-            if let Some(rules) = rules.as_mut() {
-                rules.restart(&mut life, &mut driver)?;
-            } else {
-                let (_, frame) = life.execute(1, &[])?;
-                emit_actions(life.clock, &mut driver, &frame, &mut actions)?;
-            }
+            let (_, frame) = life.execute(1, &[])?;
+            emit_actions(life.clock, &mut driver, &frame, &mut actions)?;
         }
         ControlKind::RestoreObservation => unreachable!(),
-    }
-    if let Some(mut rules) = rules {
-        return rules.result(&mut life, &mut driver, control.observation_time, &actions);
     }
     Ok(view(
         life.clock,

@@ -39,7 +39,7 @@ fn license_crossing_requires_the_configured_objective_and_staying_on_course() {
     let empty = Input::default();
     let cases = [
         (
-            DamageTargets,
+            "damage-targets",
             Input {
                 targets: &[
                     HIT,
@@ -52,7 +52,7 @@ fn license_crossing_requires_the_configured_objective_and_staying_on_course() {
             },
         ),
         (
-            StruckTargets,
+            "struck-targets",
             Input {
                 targets: &[TargetFlags {
                     damage: false,
@@ -63,56 +63,56 @@ fn license_crossing_requires_the_configured_objective_and_staying_on_course() {
             },
         ),
         (
-            MagnetUse,
+            "magnet-use",
             Input {
                 magnet_used: true,
                 ..empty
             },
         ),
         (
-            ShieldDefense,
+            "shield-defense",
             Input {
                 shield_blocked: true,
                 ..empty
             },
         ),
         (
-            DevilEncounter,
+            "devil-encounter",
             Input {
                 devil_encountered: true,
                 ..empty
             },
         ),
         (
-            WaterSequence,
+            "water-sequence",
             Input {
                 water_sequence_entered: true,
                 ..empty
             },
         ),
         (
-            SpeedBoosterUse,
+            "speed-booster-use",
             Input {
                 speed_booster_used: true,
                 ..empty
             },
         ),
         (
-            SlotReorder,
+            "slot-reorder",
             Input {
                 slots_reordered: true,
                 ..empty
             },
         ),
         (
-            ItemChange,
+            "item-change",
             Input {
                 item_changed: true,
                 ..empty
             },
         ),
         (
-            Goals,
+            "goals",
             Input {
                 goals_met: true,
                 ..empty
@@ -120,13 +120,9 @@ fn license_crossing_requires_the_configured_objective_and_staying_on_course() {
         ),
     ]
     .map(|(criterion, input)| {
-        (
-            LicenseObjective {
-                criterion,
-                finish_early: false,
-            },
-            input,
-        )
+        let objective: LicenseObjective =
+            serde_json::from_value(serde_json::json!({"criterion": criterion})).unwrap();
+        (objective, input)
     });
     for (i, (objective, met)) in cases.iter().enumerate() {
         let mut frame = crossing();
@@ -242,7 +238,7 @@ fn departure_then_lesson_then_early_win_precede_ordinary_failures() {
         left_course: true,
         has_lesson: true,
         collision_limit: 1.,
-        elapsed_origin_ms: 650,
+        elapsed_origin_ms: super::elapsed_origin(1000, 350),
         limit_ms: 1000.,
         ai_failed: true,
         ..crossing()
@@ -338,5 +334,90 @@ fn linked_completion_still_requires_the_objective_and_no_failure() {
         },
     ] {
         assert_eq!(frame.decide(None, met), Ok(FAIL));
+    }
+}
+
+#[test]
+fn accepted_inventory_boost_only_counts_at_the_course_finish() {
+    let objective = LicenseObjective {
+        criterion: SpeedBoosterUse,
+        finish_early: false,
+    };
+    for (progress, used, expected) in [
+        (1., true, Continue),
+        (
+            2.,
+            false,
+            Finish {
+                passed: false,
+                elapsed_ms: 1350,
+            },
+        ),
+        (
+            2.,
+            true,
+            Finish {
+                passed: true,
+                elapsed_ms: 1350,
+            },
+        ),
+    ] {
+        let frame = CourseFrame {
+            progress,
+            elapsed_origin_ms: super::elapsed_origin(1000, 350),
+            ..crossing()
+        };
+        let input = Input {
+            speed_booster_used: used,
+            ..Input::default()
+        };
+        assert_eq!(frame.decide(Some(&objective), input), Ok(expected));
+    }
+    assert_eq!(super::elapsed_origin(0, 350), 0);
+    assert_eq!(super::elapsed_origin(1000, -350), 1350);
+}
+
+#[test]
+fn course_result_is_delivered_once_strictly_after_five_seconds() {
+    let frame = CourseFrame {
+        progress: 0.,
+        limit_ms: 999.,
+        ..crossing()
+    };
+    let timeout = frame.decide(None, Input::default()).unwrap();
+    assert_eq!(timeout, FAIL);
+    let mut pending = Some((timeout, 3));
+    assert_eq!(super::take_result(&mut pending, 100, 5100), None);
+    assert_eq!(super::take_result(&mut pending, 100, 5101), Some((FAIL, 3)));
+    assert_eq!(super::take_result(&mut pending, 100, 5102), None);
+}
+
+#[test]
+fn course_hints_require_registered_events_in_either_direction() {
+    use super::{route_hint, RouteHint::*};
+    let hints = [
+        ("turn".into(), "left".into()),
+        ("a2".into(), "invalid".into()),
+    ]
+    .into();
+    for direction in ["next", "prev"] {
+        assert_eq!(
+            route_hint(&format!("event:turn:in:{direction}"), &hints),
+            Some(Show("left"))
+        );
+        assert_eq!(
+            route_hint(&format!("event:turn:out:{direction}"), &hints),
+            Some(Clear)
+        );
+    }
+    for tag in [
+        "event:a2:in:prev",
+        "event:turn:in:next:",
+        "event:turn:in:bad",
+        "event:no:out:next",
+        "event:turn:pass:prev",
+        "checkPoint1",
+    ] {
+        assert_eq!(route_hint(tag, &hints), None, "{tag}");
     }
 }

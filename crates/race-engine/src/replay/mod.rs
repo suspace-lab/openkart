@@ -1289,8 +1289,6 @@ fn presentation_matrix(pose: &ActorPose, affect: crate::actor_math::M) -> [f64; 
 // NOT_MEASURED; require model matrices, seek, rolling-only wheels, ghost flags,
 // linked/affect admission and independent full-frame CPU/GPU A/B before extending.
 
-pub use openkart_race_hud::rank::rank_rows;
-
 #[cfg(test)]
 mod presentation_tests {
     use super::*;

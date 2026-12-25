@@ -33,21 +33,6 @@ impl FleetParams<'_, '_> {
             None => Err("Released native ghost route"),
         }
     }
-    pub fn route_state<K: openkart_simulation::app_runtime::Kernel>(
-        &mut self,
-        id: u32,
-        kernel: &mut K,
-    ) -> Option<[f64; 9]> {
-        let handle = self.route_handle(id).ok()?;
-        if self.active_session() != Some(handle.session) {
-            return None;
-        }
-        let state = self.routes.get(handle.entity).ok()?;
-        if state.id != id || state.world != self.world {
-            return None;
-        }
-        kernel.route(|phase| phase.replay_state(handle.actor)).ok()
-    }
     pub(crate) fn route_command<K: openkart_simulation::app_runtime::Kernel>(
         &mut self,
         id: u32,

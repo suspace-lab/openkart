@@ -1,5 +1,4 @@
-//! Original LteCoin slot12/slot13 in the existing Driver coordinator. No
-//! host collision/radius/clock/rotation computation remains in native mode.
+//! License coin collection and presentation. The course supplies stage and pose samples.
 use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use openkart_simulation::app_runtime as core;
@@ -19,6 +18,13 @@ pub struct Configuration {
     radius: f64,
     eaten_life_ms: u32,
 }
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Course scene IDs are retained with the tested coin placement rules"
+    )
+)]
 struct Binding {
     stay: u32,
     eaten: u32,
@@ -47,6 +53,7 @@ pub(crate) struct CoinObservation {
     used: Vec<bool>,
 }
 
+#[cfg(test)]
 impl CoinObservation {
     pub(crate) fn used_count(&self) -> usize {
         self.used.iter().filter(|&&used| used).count()
@@ -83,22 +90,6 @@ impl Fleet {
             eaten_life: config.eaten_life_ms,
             events: vec![],
         })
-    }
-    pub(crate) fn hook_kernel<K: core::Kernel>(
-        &mut self,
-        stage: u32,
-        time: u32,
-        phase: u32,
-        driver: &mut openkart_simulation::race_driver::DriverKernel<'_, K>,
-    ) -> Result<(), &'static str> {
-        let p = driver.kernel().buffer(1, 0, 0, 0, 3, None)?;
-        let position = [p[0], p[1], p[2]];
-        let collector = if stage == 3 && self.coins.iter().any(|coin| matches!(coin.state, 1 | 2)) {
-            crate::race_item_presentation::systems::place_world_matrix(driver.kart_anchor(false)?)
-        } else {
-            Self::position_anchor(position)
-        };
-        self.stage(stage, time, phase, driver.reset_phase, position, collector)
     }
     fn position_anchor(position: [f64; 3]) -> [f64; 16] {
         let mut anchor = crate::race_item_presentation::identity_mat4();
@@ -218,6 +209,13 @@ impl Fleet {
         };
         Some((root, !c.used, c.used, c.state != 3 && !c.destroyed))
     }
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Retained for standalone license coin presentation until a course supplies scene bindings"
+        )
+    )]
     pub fn scene_placements(&self) -> Vec<ScenePlacement> {
         let mut out = vec![];
         for (index, coin) in self.coins.iter().enumerate() {

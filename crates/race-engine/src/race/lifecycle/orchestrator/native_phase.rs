@@ -41,17 +41,6 @@ impl SimulationParams<'_, '_> {
             .fields
             .get_mut(entity)
             .map_err(|_| error("Missing race field"))?;
-        if life.rule.is_some() {
-            let mut modes = self.modes.frame();
-            let rules = rule_driver::native::Rules {
-                modes: &mut modes,
-                replay: &mut self.replay,
-            };
-            #[cfg(not(target_arch = "wasm32"))]
-            return field.drive(&mut life, &mut self.kernel, input, rules);
-            #[cfg(target_arch = "wasm32")]
-            return resident::solo(&mut life, &mut self.kernel, input, rules);
-        }
         let rules = resident::TimeTrial;
         #[cfg(not(target_arch = "wasm32"))]
         let result = field.drive(&mut life, &mut self.kernel, input, rules);
@@ -83,12 +72,7 @@ impl SimulationParams<'_, '_> {
         };
         #[cfg(target_arch = "wasm32")]
         let field_running = false;
-        let mut modes = self.modes.frame();
-        let rules = life.rule.is_some().then_some(rule_driver::native::Rules {
-            modes: &mut modes,
-            replay: &mut self.replay,
-        });
-        resident::control(&mut life, &mut self.kernel, control, rules, field_running)
+        resident::control(&mut life, &mut self.kernel, control, field_running)
     }
     pub(crate) fn multiplayer(
         &mut self,
@@ -122,27 +106,6 @@ impl SimulationParams<'_, '_> {
         } else {
             advance_multiplayer(&mut life, &mut self.kernel, input, None).map_err(error)
         }
-    }
-    pub(crate) fn command_rule(
-        &mut self,
-        session: u32,
-        race: u32,
-        command: &serde_json::Value,
-    ) -> Result<(FrameResult, serde_json::Value), RuntimeError> {
-        let entity = self.owners.entity(session, race)?;
-        let (_, mut life) = self
-            .owners
-            .rows
-            .get_mut(entity)
-            .map_err(|_| error("Stale native race"))?;
-        let (mut state, driver) = resident::split(&mut life).map_err(error)?;
-        let mut driver = driver.with_kernel(&mut self.kernel);
-        let mut modes = self.modes.frame();
-        rule_driver::native::Rules {
-            modes: &mut modes,
-            replay: &mut self.replay,
-        }
-        .command(&mut state, &mut driver, command)
     }
     pub(crate) fn command_multiplayer(
         &mut self,
@@ -217,52 +180,6 @@ impl SimulationParams<'_, '_> {
             result,
         })
     }
-    pub(crate) fn command_warp(
-        &mut self,
-        session: u32,
-        race: u32,
-        c: &serde_json::Value,
-    ) -> Result<(FrameResult, serde_json::Value), RuntimeError> {
-        let entity = self.owners.entity(session, race)?;
-        let (_, mut life) = self
-            .owners
-            .rows
-            .get_mut(entity)
-            .map_err(|_| error("Stale native race"))?;
-        let (mut state, driver) = resident::split(&mut life).map_err(error)?;
-        let mut driver = driver.with_kernel(&mut self.kernel);
-        let value = match c["op"].as_str().unwrap_or("") {
-            "configure-warp" => serde_json::Value::Null,
-            "warp-actions" => state
-                .warp
-                .as_mut()
-                .ok_or_else(|| error("Native warp is not configured"))?
-                .take_actions(),
-            "warp-reset" => {
-                let warp = state
-                    .warp
-                    .as_mut()
-                    .ok_or_else(|| error("Native warp is not configured"))?;
-                warp.reset_native(&mut driver).map_err(error)?;
-                serde_json::json!({"state":warp.state})
-            }
-            _ => crate::race_multiplayer::driver_command_native(&mut driver, None, c)
-                .map_err(error)?
-                .ok_or_else(|| error("Unregistered native gameplay command"))?,
-        };
-        let time = c["observationTime"].as_f64().unwrap_or(0.);
-        let out = if state.rule.is_some() {
-            let mut modes = self.modes.frame();
-            rule_driver::native::Rules {
-                modes: &mut modes,
-                replay: &mut self.replay,
-            }
-            .result_view(&mut state, &mut driver, time)?
-        } else {
-            resident::view(state.clock, &mut driver, time, &[]).map_err(error)?
-        };
-        Ok((out, value))
-    }
     pub(crate) fn bound_mode(
         &mut self,
         session: u32,
@@ -288,25 +205,6 @@ impl SimulationParams<'_, '_> {
                 .with_kernel(&mut self.kernel)
                 .mode_command(kind, c)
                 .map_err(error);
-        }
-        if kind == crate::race_modes::BoundModeKind::Warp {
-            let warp = life
-                .warp
-                .as_mut()
-                .ok_or_else(|| error("Native warp binding is stale"))?;
-            let command = openkart_rules::warp::WarpCommand::from_wire(c, warp.state.phase == 0)
-                .map_err(|_| error("Native warp alias command rejected"))?;
-            let result = serde_json::to_value(warp.state.apply(command))
-                .map_err(|_| error("Native warp alias command rejected"))?;
-            let state = serde_json::to_value(&warp.state)
-                .map_err(|_| error("Native warp observation encoding"))?;
-            let mutation = crate::race_multiplayer::mutation::classify(
-                kind,
-                c["op"].as_str().unwrap_or(""),
-                0,
-            )
-            .ok_or_else(|| error("Unknown warp commit classification"))?;
-            return Ok((state, result, mutation));
         }
         Err(error("Native mode binding is stale"))
     }
@@ -789,7 +687,6 @@ mod resident_tests {
                 acknowledged: 0,
                 allow_countdown: false,
             },
-            None,
             false,
         );
         assert_eq!(
@@ -911,16 +808,16 @@ mod resident_tests {
         core::in_world(&mut world, core::reset);
     }
     #[test]
-    fn rule_advance_reorders_without_using_booster_when_throttle_is_released() {
+    fn solo_advance_reorders_without_using_booster_when_throttle_is_released() {
         check_driver_edges(false, [14., 6.]);
     }
 
     #[test]
-    fn rule_advance_consumes_one_booster_with_throttle_held() {
+    fn solo_advance_consumes_one_booster_with_throttle_held() {
         check_driver_edges(true, [14., -1.]);
     }
 
-    fn configured_rule() -> (World, u32) {
+    fn configured_solo() -> (World, u32) {
         let (mut world, race, entity) = fixture();
         crate::race_frame::configure(
             &mut world,
@@ -936,27 +833,9 @@ mod resident_tests {
             r#"{"surfaces":[""],"events":[],"movingRoadId":null,"railCaptureDistance":null}"#,
         )
         .unwrap();
-        let rule_handle = crate::race_modes::create(
-            &mut world,
-            "time-attack-lifecycle",
-            r#"{"previousBestMs":null}"#,
-        )
-        .unwrap();
-        super::super::configure_rule(
-            &mut world,
-            7,
-            race,
-            &serde_json::json!({
-                "handle": rule_handle,
-                "config": {},
-                "surfaces": [""],
-                "deferAdmission": false
-            })
-            .to_string(),
-        )
-        .unwrap();
         {
             let mut life = world.get_mut::<Lifecycle>(entity).unwrap();
+            life.clock.state[0] = 0.;
             let driver = life.driver.as_mut().unwrap();
             driver.set_collision_effect_scale([1.; 3]);
             driver.configure_body_scale(1.).unwrap();
@@ -977,7 +856,7 @@ mod resident_tests {
         (world, race)
     }
 
-    fn advance_rule(world: &mut World, race: u32, words: &[f64]) -> FrameResult {
+    fn advance_solo(world: &mut World, race: u32, words: &[f64]) -> FrameResult {
         let input = InputFrame::decode(words, false).unwrap();
         run(world, |params| params.advance(7, race, &input)).unwrap()
     }
@@ -987,24 +866,20 @@ mod resident_tests {
         let start = countdown.life[2] - countdown.time;
         // The countdown emits at most one cue per advance.
         for remaining in [6000., 3000., 2000., 1000.] {
-            advance_rule(world, race, &[start - remaining, 0., 0.]);
+            advance_solo(world, race, &[start - remaining, 0., 0.]);
         }
-        let racing = advance_rule(world, race, &[start, 0., 0.]);
+        let racing = advance_solo(world, race, &[start, 0., 0.]);
         assert_eq!(racing.life[0], 2.);
         start
     }
 
     #[test]
-    fn rule_rejects_retired_commands_and_accepts_reset_on_the_input_timeline() {
-        let (mut world, race) = configured_rule();
-        for command in RETIRED_COMMANDS {
-            let err = super::super::command_rule(&mut world, 7, race, command).unwrap_err();
-            assert_eq!(err.to_string(), "Unregistered native Rule gameplay command");
-        }
-        let countdown = advance_rule(&mut world, race, &[0., 0., 0., 11., 1.]);
+    fn solo_accepts_reset_on_the_input_timeline() {
+        let (mut world, race) = configured_solo();
+        let countdown = advance_solo(&mut world, race, &[0., 0., 0., 11., 1.]);
         assert_eq!(countdown.driver.reset_phase, 0.);
         let start = finish_countdown(&mut world, race, &countdown);
-        let reset = advance_rule(
+        let reset = advance_solo(
             &mut world,
             race,
             &[start + 16., 0., 0., f64::NEG_INFINITY, 11., 1., start + 8.],
@@ -1014,12 +889,12 @@ mod resident_tests {
     }
 
     fn check_driver_edges(throttle: bool, expected_slots: [f64; 2]) {
-        let (mut world, race) = configured_rule();
-        let countdown = advance_rule(&mut world, race, &[0., 0., 0.]);
+        let (mut world, race) = configured_solo();
+        let countdown = advance_solo(&mut world, race, &[0., 0., 0.]);
         // Stay outside the start boost window when testing ordinary boosters.
         let at = finish_countdown(&mut world, race, &countdown) + 112.;
         let forward = f64::from(throttle);
-        let out = advance_rule(
+        let out = advance_solo(
             &mut world,
             race,
             &[at, 0., 0., 0., 1., 2., forward, 4., 1., 5., 1., 6., 1.],
@@ -1032,8 +907,15 @@ mod resident_tests {
         let slots = core::in_world(&mut world, || core::buffer(1, 0, 0, 240, 2, None)).unwrap();
         assert_eq!(slots, expected_slots);
 
+        // The license boost objective reads accepted uses, not the key edge.
+        let used = run(&mut world, |params| {
+            params.with_driver(7, race, |driver| driver.has_used_speed_booster())
+        })
+        .unwrap();
+        assert_eq!(used, throttle);
+
         // A following empty frame must not replay any of the pressed keys.
-        advance_rule(&mut world, race, &[at + 16., 0., 0.]);
+        advance_solo(&mut world, race, &[at + 16., 0., 0.]);
         let slots = core::in_world(&mut world, || core::buffer(1, 0, 0, 240, 2, None)).unwrap();
         assert_eq!(slots, expected_slots);
         core::in_world(&mut world, core::reset);

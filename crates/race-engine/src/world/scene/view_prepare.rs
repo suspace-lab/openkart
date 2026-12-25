@@ -133,10 +133,7 @@ fn prepare_kart(
     }
     if native.is_some() {
         let session = get_model(world, view).unwrap().session;
-        let mut placements = crate::race_lifecycle::closed::placements(world, session)?;
-        placements.extend(crate::race_lifecycle::closed::coin_placements(
-            world, session,
-        )?);
+        let placements = crate::race_lifecycle::closed::placements(world, session)?;
         if !placements.is_empty() {
             apply_scene_placements(world, view, &placements)?;
         }

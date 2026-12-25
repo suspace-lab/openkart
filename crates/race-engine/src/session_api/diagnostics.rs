@@ -81,7 +81,7 @@ impl BevyRenderer {
         let mut out = crate::replay_runtime::stats(world);
         out.extend(crate::race_modes::stats(world));
         out.extend(crate::race_modes::detail_stats(world));
-        out.extend(crate::race_lifecycle::closed::resident_stats(world));
+        out.extend([0.; 9]); // Reserved positions in the diagnostics vector.
         out.extend(crate::ui_completion::stats(world));
         out.extend(crate::ui_tree::stats(world));
         out.extend(crate::camera_owner::stats(world));

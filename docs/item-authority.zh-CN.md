@@ -549,12 +549,12 @@ Ex 复用现有行驶倍率。雪人和油迹同时生效时目标为 0.25。倍
 
 ## 旧客户端与剧情服务的边界
 
-A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-engine/src/race/multiplayer/mod.rs)和[规则驱动](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs)都拒绝 `item-authority-configure` 与 `item-authority`。仓库内的直连房间和剧情 AI 赛原先都没有创建这个客户端。仓库外直接调用这些接口的程序需要调整。
+A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-engine/src/race/multiplayer/mod.rs)拒绝 `item-authority-configure` 与 `item-authority`。B6.4 已删除旧课程命令入口。
 
 - [输入分发](../crates/race-engine/src/race/lifecycle/orchestrator/input_timeline.rs)保留原先未创建客户端时的行为，使用加速器和换位仍交给车辆驱动。多人磁铁视距直接读取车身坐标，按分量将非有限值置零，在转成单精度瞄准向量前按 30 单位筛选。
 - [回放](../crates/race-engine/src/replay/io.rs)仍通过 `ItemPoseRow` 读取参与者姿态。引擎不再为旧客户端拼装剧情车、靶标和回放姿态，也不再从它取远端角色的受击矩阵。
 - A9.4 已从[引擎模式](../crates/race-engine/src/race/modes/mod.rs)移除 `story-item-authority`。课程不再绑定 `itemAuthorityHandle`，旧快照 `itemState` 和事件 `serviceEvents` 随之移除。
-- [lesson](../crates/rules/src/lesson.rs)保留靶标结果 `TargetFlags` 和观测 `TargetObservation`。[靶标](../crates/race-engine/src/race/license_targets.rs)仍可独立查询。[课程判定](../crates/race-engine/src/race/lifecycle_rules/story.rs)直接读取考核输入，保留缺失靶标的原序号和道具使用码。
+- [lesson](../crates/rules/src/lesson.rs)保留靶标结果 `TargetFlags` 和观测 `TargetObservation`。[靶标](../crates/race-engine/src/race/license_targets.rs)仍可独立查询。缺失靶位和道具使用码见[课程清单](course-rules.zh-CN.md)。
 - [车队](../crates/rules/src/scenario_ai/mod.rs)保留队友加速、力场和陷阱等独立命令。旧路线施放队列没有其他消费者，已移除。地图接触和剧情 NPC 继续走正式比赛入口。
 
 ### A11.3 旧道具命令退役
@@ -596,7 +596,7 @@ A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-eng
 | 区域飞碟、EMP 和持续接触 | 旧飞行处理（旧 `modern/flight.rs`）记录飞碟刷新、爆炸持续期间迟入、逐车去重与过期 | **部分共用**。见[接触对照](#a87-护盾持续接触与命中结算)和[区域飞碟回归](#区域飞碟回归)。保留刷新频率和路线炸弹首次命中后的差异 |
 | 盾、警笛、陷阱和地图道具 | 保护登记（旧 `rules.rs`）、事件用例（旧 `tests/authority_vectors.rs`）记录实例消耗、地图来源、首次有效命中与奖励顺序 | **已移除重复护盾期限**。[正式防御](../crates/rules/src/race_items/tests/defense.rs)和[陷阱](../crates/rules/src/race_items/tests/traps.rs)已有相应用例。见[地图与玩家投放的差异](#a88-投射物陷阱与地图接触) |
 | 剧情 NPC 和关卡脚本 | [旧服务行为归档](#旧服务行为归档)记录先筛敌车再抽道具、整数抽取与旧距离加权。脚本（旧 `modern/scenario.rs`）保留道具箱原始序号及发射者 | **旧决策已退役**。[正式调度](#正式调度和施放)以 P3563 为准，所有资源包均跳过距离加权。课程专属脚本仍需单独核对 |
-| 驾照目标和重试 | 驾照事件（旧 `license.rs`）和关卡测试（旧 `tests.rs`）记录盾防御回执、恶魔触发次序、五个起跑路线落点、水苍蝇后续触发及重试重置 | **保留课程语义**。用 `story_flags_preserve_missing_targets_and_used_item_codes` 核对课程输入。独立验证考核结果的缺项与布尔值 |
+| 驾照目标和重试 | 驾照事件（旧 `license.rs`）和关卡测试（旧 `tests.rs`）记录盾防御回执、恶魔触发次序、五个起跑路线落点、水苍蝇后续触发及重试重置 | **保留课程语义**。缺失靶位与道具使用码见[课程清单](course-rules.zh-CN.md)。由 `license_target_ordinals_survive_strikes_and_reset` 和十项目标交叉测试分别核对序号与判定 |
 | 特殊槽、换位卡与回调 | 旧 `special_slot.rs`、服务测试（旧 `tests.rs`）记录尝试次数和持久库存的区别、调用重入与重试只能扣费一次 | **区分玩法与协议**。保留消耗、重试与抽取顺序。暂停回调、旧消息格式和回执序列化留在历史提交，剧情 `AttackSlot` 另行验证 |
 
 ### 旧客户端行为记录
@@ -646,7 +646,7 @@ A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-eng
 
 ```sh
 cargo test --locked -p openkart-rules --lib -- item_vectors:: lesson:: scenario_ai:: race_items:: item_presentation::
-cargo test --locked -p openkart-race-engine --lib -- license_targets:: story_flags_preserve_missing_targets sideband_tests:: slipstream::
+cargo test --locked -p openkart-race-engine --lib -- license_targets:: license_target_ordinals license_coins:: sideband_tests:: slipstream::
 cargo test --locked -p openkart-simulation --features test-fixtures --lib -- race_driver::maps::
 ```
 

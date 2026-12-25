@@ -36,12 +36,11 @@ pub struct Lifecycle {
     driver: Option<openkart_simulation::race_driver::Driver>,
     recording: Option<crate::recording::BoundRecorder>,
     multiplayer: Option<crate::race_multiplayer::Driving>,
-    rule: Option<closed::RuleBinding>,
     warp: Option<closed::SessionWarp>,
 }
 impl Lifecycle {
     pub(crate) fn is_ordinary_solo(&self) -> bool {
-        self.multiplayer.is_none() && self.rule.is_none()
+        self.multiplayer.is_none()
     }
 
     pub(crate) fn menu_phases(&self) -> (u32, u32) {
@@ -55,7 +54,7 @@ impl Lifecycle {
     ) -> Option<openkart_race_hud::presentation::PauseCommand> {
         use openkart_race_hud::presentation::{PauseCommand, PauseIntent};
 
-        if self.multiplayer.is_some() || self.rule.is_some() {
+        if self.multiplayer.is_some() {
             return (intent == PauseIntent::Escape).then_some(PauseCommand::Leave);
         }
         // A personal finish does not end the shared driving menu.
@@ -147,7 +146,7 @@ impl Lifecycle {
             orchestrator::RaceResults,
         };
 
-        if self.multiplayer.is_some() || self.rule.is_some() || self.word(3) == 0 {
+        if self.multiplayer.is_some() || self.word(3) == 0 {
             return None;
         }
         let phase = self.word(0);
@@ -187,7 +186,6 @@ impl Lifecycle {
             driver: None,
             recording: None,
             multiplayer: None,
-            rule: None,
             warp: None,
         }
     }
@@ -858,7 +856,7 @@ impl ObservationOwnerParams<'_, '_> {
         if let Some(m) = life.multiplayer.as_ref() {
             m.warp.phase != 0 || !m.warp_actions.is_empty()
         } else if let Some(w) = life.warp.as_ref() {
-            w.active_or_pending()
+            w.state.phase != 0
         } else {
             false
         }
@@ -929,34 +927,6 @@ impl ObservationOwnerParams<'_, '_> {
                 .ok_or_else(|| error("Native race is unconfigured"))?
         };
         Ok(driver.collision_scale())
-    }
-    pub(crate) fn rule_observation(
-        &mut self,
-        session: u32,
-        race: u32,
-    ) -> Result<Option<serde_json::Value>, RuntimeError> {
-        let entity = self.entity(session, race)?;
-        let (_, mut life) = self
-            .rows
-            .get_mut(entity)
-            .map_err(|_| error("Stale native race"))?;
-        Ok(closed::rule_observation_owner(&mut life))
-    }
-    pub(crate) fn rule_sideband(
-        &mut self,
-        session: u32,
-        race: u32,
-        generation: u32,
-        cached: Option<&closed::RuleObservationCache>,
-    ) -> Result<closed::RuleSidebandObservation, RuntimeError> {
-        let entity = self.entity(session, race)?;
-        let (_, mut life) = self
-            .rows
-            .get_mut(entity)
-            .map_err(|_| error("Stale native race"))?;
-        Ok(closed::observe_resident_sideband(
-            &mut life, generation, cached,
-        ))
     }
     pub(crate) fn with_driver<K: core::Kernel, T>(
         &mut self,
@@ -1152,7 +1122,7 @@ pub(crate) fn edit_driver_local<T>(
     run(driver).map_err(error)
 }
 /// Cold registration only: constructing Driver/AI owners still needs the legacy
-/// constructor's explicit World scope. Native advance/control/warp/rule/network
+/// constructor's explicit World scope. Native advance/control/warp/network
 /// and observation phases borrow the resident Lifecycle through DriverParams.
 /// Cold Result failures restore the same authoritative component.
 fn with_lifecycle<T>(

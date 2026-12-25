@@ -2,6 +2,56 @@
 use super::{LicenseObjective, LicenseObjectiveObservation};
 use crate::wire::tick;
 
+/// Early decisions use launch time. Ordinary finishes also include the replay lead.
+pub fn elapsed_origin(start_ms: u32, offset_ms: i32) -> u32 {
+    if start_ms == 0 {
+        0
+    } else {
+        start_ms.wrapping_sub(offset_ms as u32)
+    }
+}
+
+/// The caller owns the pending result. Taking it prevents a second publication.
+pub fn take_result<T>(pending: &mut Option<T>, finished_ms: u32, now_ms: u32) -> Option<T> {
+    if now_ms > finished_ms.wrapping_add(5000) {
+        pending.take()
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RouteHint<'a> {
+    Show(&'a str),
+    Clear,
+}
+
+/// Both travel directions use the same registered course hints.
+pub fn route_hint<'a>(
+    tag: &str,
+    hints: &'a std::collections::BTreeMap<String, String>,
+) -> Option<RouteHint<'a>> {
+    let mut parts = tag.split(':');
+    let (Some("event"), Some(key), Some(edge), Some("next" | "prev"), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return None;
+    };
+    if key.is_empty() || !key.bytes().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let name = hints.get(key)?;
+    match edge {
+        "in" => Some(RouteHint::Show(name)),
+        "out" => Some(RouteHint::Clear),
+        _ => None,
+    }
+}
+
 #[cfg_attr(test, derive(Default))]
 pub struct CourseFrame {
     pub left_course: bool,
