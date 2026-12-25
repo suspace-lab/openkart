@@ -507,36 +507,6 @@ impl ModeFrame<'_, '_, '_> {
                     .scenario
                     .command(x, context.kernel, cmd)
                     .map_err(err),
-                Mode::Ai(x) => AiModeCommand::from_wire(cmd).and_then(|command| match command {
-                    AiModeCommand::Schedule(time) => {
-                        x.schedule_start(time).map(|_| Value::Null).map_err(err)
-                    }
-                    AiModeCommand::Hook {
-                        phase,
-                        time,
-                        local_active,
-                        half_extents,
-                    } => context
-                        .frame
-                        .ai
-                        .hook_with_kernel(
-                            x,
-                            context.kernel,
-                            phase,
-                            time,
-                            local_active,
-                            half_extents,
-                        )
-                        .map(|_| Value::Null)
-                        .map_err(err),
-                    AiModeCommand::Observe => context
-                        .frame
-                        .ai
-                        .observe_with_kernel(x, context.kernel)
-                        .map_err(err)
-                        .and_then(|rows| serde_json::to_value(rows).map_err(err)),
-                    AiModeCommand::Finishes => Ok(json!(x.finish_events())),
-                }),
                 Mode::Bound { .. } => Err(err("Bound mode requires its resident driving owner")),
             }
         };
@@ -560,7 +530,7 @@ impl ModeFrame<'_, '_, '_> {
             Mode::Drift(x) => Ok(x.snapshot()),
             Mode::Coins(x) => Ok(x.snapshot()),
             Mode::Slipstream(x) => Ok(x.snapshot()),
-            Mode::Ai(_) | Mode::Scenario(_) | Mode::Bound { .. } => Ok(Value::Null),
+            Mode::Scenario(_) | Mode::Bound { .. } => Ok(Value::Null),
         };
         self.states.insert(id, value);
         Ok((state.map_err(err)?, result?))
@@ -769,7 +739,7 @@ mod tests {
             );
         }
         {
-            let (mut modes, _, _) = access.get_mut(&mut actual);
+            let (mut modes, _, mut kernel) = access.get_mut(&mut actual);
             let mut frame = modes.frame();
             let outcome: Result<(), RuntimeError> = frame.with_scenario(scenario, |_, fleet| {
                 fleet.contacts = 17;
@@ -778,8 +748,9 @@ mod tests {
             assert!(outcome.is_err());
             assert_eq!(
                 frame
-                    .with_scenario(scenario, |_, fleet| Ok(fleet.contacts))
-                    .unwrap(),
+                    .invoke_with_kernel(&mut kernel, scenario, &json!({"op":"info"}))
+                    .unwrap()
+                    .1["contacts"],
                 17
             );
         }

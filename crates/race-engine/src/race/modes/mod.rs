@@ -35,42 +35,6 @@ pub(crate) use context::{LegacyModeContext, ModeContext, ModeFrame, ModeKernel, 
 fn err(s: impl ToString) -> RuntimeError {
     RuntimeError::message(&s.to_string())
 }
-enum AiModeCommand {
-    Schedule(u32),
-    Hook {
-        phase: u32,
-        time: u32,
-        local_active: bool,
-        half_extents: [f64; 2],
-    },
-    Observe,
-    Finishes,
-}
-
-impl AiModeCommand {
-    fn from_wire(wire: &Value) -> Result<Self, RuntimeError> {
-        let time = || tick(number_or_zero(&wire["time"]));
-        match wire["op"].as_str() {
-            Some("schedule") => Ok(Self::Schedule(time())),
-            Some("hook") => Ok(Self::Hook {
-                phase: number_or_zero(&wire["phase"]) as u32,
-                time: time(),
-                local_active: boolean_or_nonzero(&wire["localActive"]),
-                half_extents: [
-                    number_or_zero(&wire["halfWidth"]),
-                    number_or_zero(&wire["halfLength"]),
-                ],
-            }),
-            Some("observe") => Ok(Self::Observe),
-            Some("finishes") => Ok(Self::Finishes),
-            _ => Err(err("Unknown AI fleet command")),
-        }
-    }
-}
-
-fn tick(v: f64) -> u32 {
-    openkart_simulation::app_runtime::number_word(v)
-}
 pub(crate) use openkart_rules::wire::decode_numbers;
 #[derive(Resource, Default)]
 pub struct ModeOwners {
@@ -198,7 +162,6 @@ enum Mode {
     Magnet(Magnet),
     MagnetVisual(magnet_presentation::Owner),
     Maze(Maze),
-    Ai(crate::race_ai::Fleet),
     Scenario(crate::scenario_ai::ScenarioFleet),
     LicenseTargets(crate::license_targets::Owner),
     LicenseArrow(crate::race::license_arrow::Owner),
@@ -241,7 +204,7 @@ pub fn create_packed(
     let packed_paths = if routes.is_empty() {
         None
     } else {
-        if !["scenario-fleet", "ai-fleet"].contains(&kind) {
+        if kind != "scenario-fleet" {
             return Err(err("Unexpected native mode route words"));
         }
         Some(crate::race_ai::decode_paths(&mut v, routes).map_err(err)?)
@@ -304,14 +267,6 @@ pub fn create_packed(
                 config.paths = paths;
             }
             Mode::Scenario(crate::scenario_ai::ScenarioFleet::new(config).map_err(err)?)
-        }
-        "ai-fleet" => {
-            let mut config: crate::race_ai::Configuration =
-                serde_json::from_value(v).map_err(err)?;
-            if let Some(paths) = packed_paths {
-                config = config.with_route_paths(paths);
-            }
-            Mode::Ai(crate::race_ai::Fleet::new_in_world(world, config).map_err(err)?)
         }
         _ => return Err(err("Unknown gameplay owner")),
     };
@@ -427,25 +382,6 @@ pub(crate) fn invoke(
             .map_err(err)
             .and_then(|response| serde_json::to_value(response).map_err(err)),
         Mode::Bound { .. } => unreachable!("Bound modes dispatch through the race owner"),
-        Mode::Ai(x) => AiModeCommand::from_wire(cmd).and_then(|command| match command {
-            AiModeCommand::Schedule(time) => {
-                x.schedule_start(time).map(|_| Value::Null).map_err(err)
-            }
-            AiModeCommand::Hook {
-                phase,
-                time,
-                local_active,
-                half_extents,
-            } => with_ai_kernel(world, |ai, kernel| {
-                ai.hook_with_kernel(x, kernel, phase, time, local_active, half_extents)?;
-                Ok(Value::Null)
-            }),
-            AiModeCommand::Observe => {
-                with_ai_kernel(world, |ai, kernel| ai.observe_with_kernel(x, kernel))
-                    .and_then(|rows| serde_json::to_value(rows).map_err(err))
-            }
-            AiModeCommand::Finishes => Ok(json!(x.finish_events())),
-        }),
     };
     let state = match &mode {
         Mode::PracticeHistory(_) => Ok(Value::Null),
@@ -468,7 +404,6 @@ pub(crate) fn invoke(
         Mode::Coins(x) => Ok(x.snapshot()),
         Mode::Slipstream(x) => Ok(x.snapshot()),
         Mode::Bound { .. } => unreachable!("Bound modes observe the race owner"),
-        Mode::Ai(_) => Ok(Value::Null),
         Mode::Scenario(_) => Ok(Value::Null),
     };
     world.resource_mut::<ModeOwners>().states.insert(id, mode);
@@ -514,21 +449,6 @@ pub(crate) fn bind_session_warp(
         }
     }
 }
-fn with_ai_kernel<T>(
-    world: &mut World,
-    run: impl FnOnce(
-        &mut crate::race_ai::AiParams<'_, '_>,
-        &mut openkart_simulation::app_runtime::KernelParams<'_, '_>,
-    ) -> Result<T, &'static str>,
-) -> Result<T, RuntimeError> {
-    let mut state = bevy::ecs::system::SystemState::<(
-        crate::race_ai::AiParams,
-        openkart_simulation::app_runtime::KernelParams,
-    )>::new(world);
-    let (mut ai, mut kernel) = state.get_mut(world);
-    run(&mut ai, &mut kernel).map_err(err)
-}
-
 pub(crate) fn take_scenario(
     world: &mut World,
     id: u32,
@@ -630,22 +550,20 @@ pub fn giant_scale(world: &World, id: u32) -> Option<[f64; 3]> {
         _ => None,
     }
 }
-/// Generic rules/aliases are explicit owners; fleets live in Lifecycle/Driving.
+/// Total mode owners, bound race aliases and standalone owners.
 pub fn stats(world: &World) -> Vec<f64> {
     let Some(owners) = world.get_resource::<ModeOwners>() else {
-        return vec![0.; 4];
+        return vec![0.; 3];
     };
-    let mut stats = vec![owners.states.len() as f64, 0., 0., 0.];
-    for mode in owners.states.values() {
-        match mode {
-            Mode::Bound { .. } => stats[1] += 1.,
-            Mode::Ai(_) => stats[2] += 1.,
-            _ => stats[3] += 1.,
-        }
-    }
-    stats
+    let total = owners.states.len();
+    let bound = owners
+        .states
+        .values()
+        .filter(|mode| matches!(mode, Mode::Bound { .. }))
+        .count();
+    vec![total as f64, bound as f64, (total - bound) as f64]
 }
-/// Separate from the stable four generic counts: finite retained state details.
+
 pub fn detail_stats(world: &World) -> Vec<f64> {
     let mut scenario = [0.; 6];
     let mut magnet_visual = [0.; 4];
@@ -731,16 +649,41 @@ mod packed_route_admission_tests {
     }
 
     #[test]
+    fn retired_ai_fleet_cannot_register_an_owner_or_supply_route_words() {
+        let mut world = World::new();
+        assert_eq!(
+            create(&mut world, "ai-fleet", "{}")
+                .unwrap_err()
+                .to_string(),
+            "Unknown gameplay owner"
+        );
+        assert_eq!(
+            create_packed(&mut world, "ai-fleet", "{}", &[0.])
+                .unwrap_err()
+                .to_string(),
+            "Unexpected native mode route words"
+        );
+        assert_eq!(stats(&world), [0.; 3]);
+    }
+
+    #[test]
     fn scenario_uses_packed_authored_paths_in_the_same_mode_owner() {
         let mut world = World::new();
+        crate::scenario_ai::test_fixtures::prepare_course(&mut world, false);
         let source = json!({"drivers":[{"speed":36.,"accel":15.,"startTick":0,"team":2,"mass":100.,"halfWidth":1.,"halfLength":2.,"ex":true}],
-            "totalLaps":3,"start":{"position":{"x":0.,"y":0.,"z":0.},"forward":{"x":0.,"y":1.,"z":0.},"up":{"x":0.,"y":0.,"z":1.}},
+            "totalLaps":3,"surfaces":[""],"roadSurfaces":[""],
+            "start":{"position":{"x":0.,"y":0.,"z":0.},"forward":{"x":0.,"y":0.,"z":1.},"up":{"x":0.,"y":1.,"z":0.}},
             "paths":[{"pointCount":19,"lapMarkers":[0,18]}]}).to_string();
-        let id = create_packed(&mut world, "scenario-fleet", &source, &vec![0.; 114]).unwrap();
+        let id = create_packed(&mut world, "scenario-fleet", &source, &[0.; 114]).unwrap();
         assert!(matches!(
             world.resource::<ModeOwners>().states.get(&id),
             Some(Mode::Scenario(_))
         ));
+        assert_eq!(stats(&world), [1., 0., 1.]);
+        invoke(&mut world, id, &json!({"op":"initialize"})).unwrap();
+        let (_, rows) = invoke(&mut world, id, &json!({"op":"observe"})).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["ex"], true);
         drop_owner(&mut world, id);
         assert!(world.resource::<ModeOwners>().states.is_empty());
     }

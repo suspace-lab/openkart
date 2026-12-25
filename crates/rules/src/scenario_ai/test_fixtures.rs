@@ -4,7 +4,7 @@ use bevy_ecs::world::World;
 pub(super) fn setup(world: &mut World) -> ScenarioFleet {
     setup_route(world, false)
 }
-pub(super) fn setup_route(world: &mut World, tagged: bool) -> ScenarioFleet {
+pub fn prepare_course(world: &mut World, tagged: bool) {
     core::in_world(world, || {
         core::prepare();
         assert_eq!(core::batch(&[1], &[1., 4.]).unwrap(), vec![0.]);
@@ -91,6 +91,12 @@ pub(super) fn setup_route(world: &mut World, tagged: bool) -> ScenarioFleet {
         )
         .unwrap();
         core::route::initialize(0, [0., 1., 0.]).unwrap();
+    });
+}
+
+pub(super) fn setup_route(world: &mut World, tagged: bool) -> ScenarioFleet {
+    prepare_course(world, tagged);
+    core::in_world(world, || {
         let config:Configuration=serde_json::from_value(json!({"drivers":[{"speed":10.,"accel":2.,"startTick":0,"mass":100.,"halfWidth":0.7,"halfLength":1.4}],"totalLaps":2,"start":{"position":{"x":0.,"y":0.,"z":0.},"forward":{"x":0.,"y":0.,"z":1.},"up":{"x":0.,"y":1.,"z":0.}},"surfaces":if tagged{vec!["","event:swaterbomb"]}else{vec![""]},"roadSurfaces":[""]})).unwrap();
         let mut fleet = ScenarioFleet::new(config).unwrap();
         fleet.initialize().unwrap();

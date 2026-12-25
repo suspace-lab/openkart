@@ -41,7 +41,7 @@
 
 | 策略 | 主要实现 | 共享与差异 |
 | --- | --- | --- |
-| 普通路径 AI | [Fleet::hook_rows、Driver::update](../crates/rules/src/ai/mod.rs) | accelerate 计算速度，distance 计算行驶距离，move_path 沿路径推进。check_periodic_booster 根据时间、名次和车辆状态触发，道具队伍禁用周期加速 |
+| 普通路径 AI（仓库内未见比赛绑定调用） | [Fleet::hook_rows、Driver::update](../crates/rules/src/ai/mod.rs) | accelerate 计算速度，distance 计算行驶距离，move_path 沿路径推进。check_periodic_booster 根据时间、名次和车辆状态触发，道具队伍禁用周期加速 |
 | 普通剧情 NPC | [剧情车队](../crates/rules/src/scenario_ai/mod.rs) 持有 PathDriver，[Actor::drive](../crates/rules/src/scenario_ai/actor.rs) 走 move_route | 加速上限为路线限速或基础速度的 1.5 倍，强制停车按 4 倍基础减速度处理。保留限速变化、路线标记和课程队友触发条件 |
 | Ex 剧情 NPC | 同一 Actor::drive 的 Ex 分支 | 调用普通 AI 的 surface、distance、move_path。加速上限为 2 倍，强制停车使用基础减速度。保留道具速度修正和剧情观测状态 |
 
@@ -111,3 +111,13 @@
 | 91 | 超级盾牌与警灯的旧加速判定只在该入口可达，详见[道具清单中的 B4 记录](item-authority.zh-CN.md#b4-超级盾牌与警灯的加速依据)。未改动正式比赛的道具效果 |
 
 [能力测试](../crates/simulation/src/kart/capability_tests.rs)直接调用计时、集气、充能和双加速算法。[按键测试](../crates/simulation/src/race_driver/observation_tests.rs)覆盖抓地模式、漂移方向、松油门保护区间和瞬间加速阈值。[受击测试](../crates/simulation/src/race_driver/reactions/tests.rs)继续核对磁铁力与雪人阻力。[尾流测试](../crates/race-engine/src/race/slipstream.rs)使用仅在测试夹具中启用的纵向力探针。
+
+## B5.1　独立 AI 车队模式退役
+
+[剧情加载](../crates/race-host/src/story.rs)通过 `story_fleet_create` 创建 `scenario-fleet`。普通剧情 NPC 和 Ex 共用 [ScenarioFleet](../crates/rules/src/scenario_ai/mod.rs)。[比赛推进](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs)调用剧情车队的回调，Ex 继续复用 [Driver](../crates/rules/src/ai/mod.rs) 的路面检测、距离计算和路径推进。
+
+- [模式注册表](../crates/race-engine/src/race/modes/mod.rs)已移除 `ai-fleet`。只有 `scenario-fleet` 可在创建模式时传入打包路线，沿用 `decode_paths`。直接调用和[帧内调用](../crates/race-engine/src/race/modes/context.rs)均已删除独立车队的 `schedule`、`hook`、`observe`、`finishes` 分发。
+- [赛事实例绑定](../crates/race-engine/src/session_api/race_and_replay.rs)的 `race_ai_bind` 仍可通过 [bind_ai](../crates/race-engine/src/race/lifecycle/orchestrator/mod.rs) 创建普通 `Fleet`。仓库内未发现调用方。退役这条路径前需核对名次加速、起跑、脱困和碰撞等独有规则及测试。
+- [resident_owner_stats](../crates/race-engine/src/session_api/diagnostics.rs) 的模式统计删除独立 AI 车队计数，依次返回总数、比赛绑定数、独立模式数。后续诊断字段前移一位。
+
+模式测试覆盖旧入口拒绝注册、Ex 打包路线创建、初始化、观测和释放，以及帧内命令读取剧情车队状态。
