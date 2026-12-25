@@ -108,13 +108,6 @@ impl Reactions {
         if name == "areaUfo" && phase == "area" {
             return ItemReaction::AreaUfo { until };
         }
-        if name == "lockdownRocket" {
-            match phase {
-                "sub" => return ItemReaction::LockdownDrag(Some(until)),
-                "empSpecial" => return ItemReaction::LockdownDrag(None),
-                _ => {}
-            }
-        }
         if name == "talisman" && phase == "escape" {
             return ItemReaction::EscapeTalisman { until };
         }
@@ -135,7 +128,8 @@ impl Reactions {
                     longitudinal,
                 }
             }
-            Impact::Stun if phase == "sub" => return ItemReaction::Drag { until, ufo: false },
+            Impact::LockdownDrag => return ItemReaction::LockdownDrag(Some(until)),
+            Impact::ClearLockdown => return ItemReaction::LockdownDrag(None),
             Impact::Stun => false,
             Impact::Spin => true,
         };
@@ -193,9 +187,7 @@ impl MotionBank {
         let mut scenes = BTreeMap::new();
         for (name, reactions) in &mut self.0 {
             for (phase, track) in &mut reactions.tracks {
-                if *phase == "sub"
-                    || !matches!(phase_impact(name, phase), Impact::Spin | Impact::Stun)
-                {
+                if !matches!(phase_impact(name, phase), Impact::Spin | Impact::Stun) {
                     continue;
                 }
                 let scene = match scenes.get(&track.path) {

@@ -184,7 +184,7 @@ pub(crate) fn variant(name: &str) -> (&str, usize) {
         "rainbowCloud" => ("cloud", 2),
         "guideRocket" => ("rocket", 1),
         "superMagnet" => ("superMag", 0),
-        "blockRocket" => ("rocket", 3),
+        "blockRocket" => ("lockdownRocket", 1),
         "protectShield" => ("goldShield", 1),
         "superShield" => ("shield", 1),
         "candyRocket" => ("goldRocket", 1),

@@ -47,7 +47,7 @@ fn magnet_force_stops_on_lost_target_and_timeout() -> Result<(), String> {
 
 #[test]
 fn rocket_balloon_replaces_countdown_and_emp() -> Result<(), String> {
-    for item in [Item::CokeRocket, Item::LockdownRocket] {
+    for item in [Item::CokeRocket, Item::LockdownRocket, Item::BlockRocket] {
         let rules = test_rules(item);
         check_balloon(&rules, item, 1000)?;
         for (ready, prob, effect, pop) in [(95, 100, 1, false), (94, 1, 1, true), (94, 1, 0, false)]
@@ -67,7 +67,7 @@ fn rocket_balloon_replaces_countdown_and_emp() -> Result<(), String> {
             );
             assert_eq!(
                 game.casts[0].phase,
-                if item == Item::LockdownRocket {
+                if item != Item::CokeRocket {
                     "countdown"
                 } else {
                     "hit"
@@ -80,7 +80,13 @@ fn rocket_balloon_replaces_countdown_and_emp() -> Result<(), String> {
 
 #[test]
 fn lockdown_launcher_feedback_precedes_defenses_and_latches_on_entry() -> Result<(), String> {
-    let item = Item::LockdownRocket;
+    for item in [Item::LockdownRocket, Item::BlockRocket] {
+        check_launcher_feedback(item)?;
+    }
+    Ok(())
+}
+
+fn check_launcher_feedback(item: Item) -> Result<(), String> {
     let mut rules = test_rules(item);
     rules.defs.get_mut(item.name()).unwrap().duration.extend([
         ("set", 1000),
@@ -143,6 +149,7 @@ fn lockdown_launcher_feedback_precedes_defenses_and_latches_on_entry() -> Result
         assert!(actions.is_empty());
         assert_eq!(state.events.len(), 1);
         let event = &state.events[0];
+        assert_eq!(event.item, item);
         assert_eq!(
             (event.owner, event.target, event.cast, event.outcome),
             (1, 1, Some(id), Outcome::Blocked)
@@ -164,10 +171,17 @@ fn lockdown_launcher_feedback_precedes_defenses_and_latches_on_entry() -> Result
 
 #[test]
 fn lockdown_special_stops_countdown_or_secondary_without_spending_shield() -> Result<(), String> {
-    let mut rules = test_rules(Item::LockdownRocket);
+    for item in [Item::LockdownRocket, Item::BlockRocket] {
+        check_special_shield(item)?;
+    }
+    Ok(())
+}
+
+fn check_special_shield(item: Item) -> Result<(), String> {
+    let mut rules = test_rules(item);
     rules
         .defs
-        .get_mut("lockdownRocket")
+        .get_mut(item.name())
         .unwrap()
         .duration
         .extend([("rocketSpecial", 2000), ("empSpecial", 2000)]);
@@ -179,7 +193,7 @@ fn lockdown_special_stops_countdown_or_secondary_without_spending_shield() -> Re
     ] {
         let mut cars = field();
         let mut game = ItemState::new(3, 0, 42);
-        game.cars[1].slot = Some(Item::LockdownRocket);
+        game.cars[1].slot = Some(item);
         cars[1].pressed = true;
         game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
         cars[1].pressed = false;
@@ -197,6 +211,10 @@ fn lockdown_special_stops_countdown_or_secondary_without_spending_shield() -> Re
         game.cars[slot].shield_until = 180;
         let actions = game.tick(&rules, &cars, at, (at / 16).into(), 0, fixed_destination)?;
         assert_eq!(game.cars[slot].shield_until, 180);
+        assert!(game
+            .events
+            .iter()
+            .any(|e| e.target as usize == slot && e.item == item && e.outcome == Outcome::Blocked));
         let index = game
             .casts
             .iter()
@@ -219,10 +237,17 @@ fn lockdown_special_stops_countdown_or_secondary_without_spending_shield() -> Re
 
 #[test]
 fn lockdown_late_shield_stops_primary_without_suppressing_secondary() -> Result<(), String> {
-    let rules = test_rules(Item::LockdownRocket);
+    for item in [Item::LockdownRocket, Item::BlockRocket] {
+        check_late_shield(item)?;
+    }
+    Ok(())
+}
+
+fn check_late_shield(item: Item) -> Result<(), String> {
+    let rules = test_rules(item);
     let mut cars = field();
     let mut game = ItemState::new(3, 0, 42);
-    game.cars[1].slot = Some(Item::LockdownRocket);
+    game.cars[1].slot = Some(item);
     cars[1].pressed = true;
     game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
     cars[1].pressed = false;
@@ -247,5 +272,52 @@ fn lockdown_late_shield_stops_primary_without_suppressing_secondary() -> Result<
         .active
         .iter()
         .any(|c| c.phase == "countdown" || c.phase == "hit"));
+    Ok(())
+}
+
+#[test]
+fn lockdown_variants_keep_distinct_rewards_and_share_the_pulse() -> Result<(), String> {
+    for (item, reward) in [
+        (Item::LockdownRocket, Item::Shield),
+        (Item::BlockRocket, Item::Booster),
+    ] {
+        let mut rules = test_rules(item);
+        let fired = &mut rules.bonuses.entry(0).or_default().fired;
+        fired.insert("lockdownRocket".into(), ("shield".into(), 100));
+        fired.insert("blockRocket".into(), ("booster".into(), 100));
+        let mut cars = field();
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[1].slot = Some(item);
+        cars[1].pressed = true;
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        let id = game.casts[0].id;
+        cars[1].pressed = false;
+        for at in [1504, 2000] {
+            let actions = game.tick(&rules, &cars, at, (at / 16).into(), 0, fixed_destination)?;
+            assert!(actions.is_empty());
+            assert_eq!(game.casts[0].phase, "countdown");
+        }
+        // The pulse follows the primary until deployed. The secondary is on the boundary.
+        cars[0] = racer(0, 30.);
+        cars[2] = racer(2, 32.);
+        game.tick(&rules, &cars, 2016, 126, 0, fixed_destination)?;
+        assert_eq!(game.events.len(), 2);
+        for (slot, phase) in [(0, "hit"), (2, "sub")] {
+            assert_eq!(game.cars[slot].slot, Some(reward));
+            assert!(game.casts.iter().any(|c| c.id == id
+                && c.target == slot
+                && c.phase == phase
+                && c.name == item.name()));
+            assert!(game.events.iter().any(|e| e.target as usize == slot
+                && e.item == item
+                && e.cast == Some(id)
+                && e.outcome == Outcome::Hit));
+        }
+        assert!(game.cars[0].hit_until > 126);
+        assert_eq!(game.cars[2].hit_until, 0);
+        game.tick(&rules, &cars, 2032, 127, 0, fixed_destination)?;
+        assert!(game.events.is_empty());
+        assert_eq!(game.awards, 2);
+    }
     Ok(())
 }

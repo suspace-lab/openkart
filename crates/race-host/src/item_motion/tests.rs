@@ -266,13 +266,22 @@ fn special_impact_profiles_do_not_inherit_their_base_models_abilities() {
         hit("rocket", "hit"),
         ItemReaction::Hit { spin: false, .. }
     ));
-    assert!(matches!(
-        hit("blockRocket", "hit"),
-        ItemReaction::Drag {
-            ufo: false,
-            until: 500
+    for name in ["lockdownRocket", "blockRocket"] {
+        for phase in ["hit", "small"] {
+            assert!(matches!(
+                hit(name, phase),
+                ItemReaction::Hit { spin: false, .. }
+            ));
         }
-    ));
+        assert!(matches!(
+            hit(name, "sub"),
+            ItemReaction::LockdownDrag(Some(500))
+        ));
+        assert!(matches!(
+            hit(name, "empSpecial"),
+            ItemReaction::LockdownDrag(None)
+        ));
+    }
     assert!(matches!(
         hit("ufo", "hit"),
         ItemReaction::Drag {
@@ -281,10 +290,6 @@ fn special_impact_profiles_do_not_inherit_their_base_models_abilities() {
         }
     ));
     assert!(matches!(hit("emp", "hit"), ItemReaction::ClearUfo));
-    assert!(matches!(
-        hit("lockdownRocket", "sub"),
-        ItemReaction::LockdownDrag(Some(500))
-    ));
     assert!(matches!(
         hit("lionMaskRocket", "hit"),
         ItemReaction::Hit { spin: true, .. }

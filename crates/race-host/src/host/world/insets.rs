@@ -79,8 +79,8 @@ fn cut(view: &ItemView, focus: usize, e: &PhaseEvent) -> Option<(usize, Shot)> {
         ) => Shot::follow(victim),
         (WaterMine, "hit") if victim != focus => Shot::follow(victim),
         (
-            Rocket | CokeRocket | GoldRocket | TigerRocket | LockdownRocket | DinoClawRocket
-            | DeliveryRocket | LionMaskRocket | PantherRocket,
+            Rocket | CokeRocket | GoldRocket | TigerRocket | LockdownRocket | BlockRocket
+            | DinoClawRocket | DeliveryRocket | LionMaskRocket | PantherRocket,
             "hit" | "small",
         ) => Shot {
             slot: victim,

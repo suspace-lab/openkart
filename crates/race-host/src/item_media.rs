@@ -384,10 +384,9 @@ impl RaceItems {
                 .collect();
             let def = definition::parse(&name, &profiles)?;
             if matches!(self.purpose, Purpose::Story | Purpose::Grid) {
-                // The attached bomb supplies the reaction. A borrowed block contributes only its hit.
+                // For waterbombFly the attached bomb is the last profile and supplies the hit.
                 let source = profiles
-                    .iter()
-                    .rfind(|p| p.root != "block")
+                    .last()
                     .ok_or_else(|| format!("{name}: missing hit profile"))?;
                 self.motion
                     .0

@@ -223,7 +223,7 @@ impl ScenarioFleet {
                 let mut actors = access.phase(&self.actors)?;
                 let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
                 let item = item?;
-                if matches!(item, 3 | 26 | 104) {
+                if matches!(item, 3 | 26 | 104 | 117) {
                     a.clear_speed_item(item);
                 }
                 Ok(ScenarioReply::Empty)

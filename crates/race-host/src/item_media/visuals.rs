@@ -361,13 +361,11 @@ impl ItemMedia {
             // Only merge duplicate roles within that event.
             let independent = match c.phase.as_str() {
                 "use" => c.cast.is_some(),
-                "countdown" => matches!(item, Item::WaterbombFly | Item::LockdownRocket),
+                "countdown" => item == Item::WaterbombFly || item.lockdown(),
                 "set" => {
-                    item.bomb()
-                        || item.timer()
-                        || matches!(item, Item::WaterbombFly | Item::LockdownRocket)
+                    item.bomb() || item.timer() || item == Item::WaterbombFly || item.lockdown()
                 }
-                "sub" | "guard" | "empShield" | "empIgnore" => item == Item::LockdownRocket,
+                "sub" | "guard" | "empShield" | "empIgnore" => item.lockdown(),
                 _ => false,
             };
             let mut event = Vec::new();

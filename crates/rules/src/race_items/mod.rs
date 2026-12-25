@@ -296,6 +296,8 @@ pub fn should_warn(cast: &Cast, now: u32) -> bool {
 pub enum Impact {
     Other,
     Drag,
+    LockdownDrag,
+    ClearLockdown,
     Shrink,
     Stun,
     Spin,
@@ -319,12 +321,12 @@ pub fn impact(name: &str) -> Impact {
         ForceZone => Impact::Push,
         Devil | NewDevil => Impact::Reverse(item == NewDevil),
         Ufo | AreaUfo | TigerRocket | DeliveryRocket | DinoClawRocket | PantherRocket
-        | HoneyBee | BlockRocket => Impact::Drag,
+        | HoneyBee => Impact::Drag,
         Snowman => Impact::Shrink,
         Siren | SirenShield | LionMaskRocket | Banana | BigBanana => Impact::Spin,
         Rocket | WaterFly | WaterBomb | CandyRocket | CokeBomb | CokeRocket
         | CokeRocketWorldCup | DinoEggRocket | FoxTailRocket | GoldRocket | InfectedBomb
-        | InfectedWaterFly | LockdownRocket | PrisonBomb | PumpkinBomb | SnowBomb
+        | InfectedWaterFly | LockdownRocket | BlockRocket | PrisonBomb | PumpkinBomb | SnowBomb
         | SnowWaterFly | SuperMagnet | Talisman | Thunderbolt | WaterbombFly | GuideRocket
         | Mine | WaterMine | DuckMine | GoldEggMine | EggMine | SpringMine | CogWheelMine
         | Barricade | AbyssBarricade | TimeBomb | TimeCokeBomb | TimeInfectedBomb
@@ -333,12 +335,10 @@ pub fn impact(name: &str) -> Impact {
 }
 
 pub fn phase_impact(name: &str, phase: &str) -> Impact {
-    // Block rocket's full hit deploys a slowdown. Its balloon reaction
-    // uses the same firedkart motion as the other reduced rockets.
-    if name == "blockRocket" && phase == "small" {
-        Impact::Stun
-    } else {
-        impact(name)
+    match phase {
+        "sub" if Item::parse(name).is_some_and(Item::lockdown) => Impact::LockdownDrag,
+        "empSpecial" if Item::parse(name).is_some_and(Item::lockdown) => Impact::ClearLockdown,
+        _ => impact(name),
     }
 }
 
@@ -420,17 +420,21 @@ impl Item {
         }
     }
 
+    /// Both variants arm an EMP field after the projectile reaches its target.
+    pub fn lockdown(self) -> bool {
+        matches!(self, Self::LockdownRocket | Self::BlockRocket)
+    }
+
     fn balloon_rocket(self) -> bool {
-        matches!(
-            self,
-            Self::Rocket
-                | Self::GuideRocket
-                | Self::CokeRocket
-                | Self::CokeRocketWorldCup
-                | Self::LockdownRocket
-                | Self::BlockRocket
-                | Self::RandomRocket
-        )
+        self.lockdown()
+            || matches!(
+                self,
+                Self::Rocket
+                    | Self::GuideRocket
+                    | Self::CokeRocket
+                    | Self::CokeRocketWorldCup
+                    | Self::RandomRocket
+            )
     }
     fn persistent(self) -> bool {
         matches!(self, Self::Angel | Self::GoldShield | Self::ProtectShield)
@@ -1567,7 +1571,7 @@ impl ItemState {
                 }
             } else if item.balloon_rocket() {
                 if !self.blocked(field, c, item, bank) {
-                    self.rocket_impact(bank, field, c, actions);
+                    self.rocket_impact(bank, field, c, item, actions);
                 }
                 return;
             } else if item.fly() {
@@ -1622,13 +1626,13 @@ impl ItemState {
         }
         // Special protection can interrupt an armed rocket or an active
         // secondary slowdown. The deployed area remains independent.
-        if item == Item::LockdownRocket
+        if item.lockdown()
             && matches!(c.phase, "countdown" | "sub")
             && self.cars[j].special_shield_until > self.step
             && (now < c.end || c.phase == "countdown")
         {
             let secondary = c.phase == "sub";
-            self.lockdown_special(field, c, d, secondary);
+            self.lockdown_special(field, c, item, d, secondary);
             if secondary {
                 actions.push(Action::Impact(self.casts.len()));
             }
@@ -1777,7 +1781,7 @@ impl ItemState {
             let mut hit = c.clone();
             hit.hit = true;
             hit.target = k;
-            let secondary = item == Item::LockdownRocket && k != c.target;
+            let secondary = item.lockdown() && k != c.target;
             if secondary && k == c.owner {
                 // The launcher gets shield feedback once per pulse, before
                 // any defense rolls, shield consumption or impact rewards.
@@ -1824,12 +1828,19 @@ impl ItemState {
         true
     }
 
-    fn lockdown_special(&mut self, field: &[Racer], c: &mut Cast, d: &Definition, emp: bool) {
+    fn lockdown_special(
+        &mut self,
+        field: &[Racer],
+        c: &mut Cast,
+        item: Item,
+        d: &Definition,
+        emp: bool,
+    ) {
         let phase = if emp { "empSpecial" } else { "rocketSpecial" };
         self.emit(
             &field[c.owner],
             &field[c.target],
-            Item::LockdownRocket,
+            item,
             Outcome::Blocked,
             Some(c.id),
         );
@@ -1857,11 +1868,9 @@ impl ItemState {
 
     fn blocked(&mut self, field: &[Racer], c: &mut Cast, item: Item, bank: &ItemRules) -> bool {
         let target = &field[c.target];
-        if item == Item::LockdownRocket
-            && target.active
-            && self.cars[c.target].special_shield_until > self.step
+        if item.lockdown() && target.active && self.cars[c.target].special_shield_until > self.step
         {
-            self.lockdown_special(field, c, &bank.defs[&c.name], c.phase == "set");
+            self.lockdown_special(field, c, item, &bank.defs[&c.name], c.phase == "set");
             return true;
         }
         let inv = self.cars[c.target];
@@ -2003,7 +2012,7 @@ impl ItemState {
                 self.consume_shield(c.target);
             }
             let d = &bank.defs[&c.name];
-            let phase = if item == Item::LockdownRocket && c.phase == "set" {
+            let phase = if item.lockdown() && c.phase == "set" {
                 if shield {
                     "empShield"
                 } else {
@@ -2036,10 +2045,11 @@ impl ItemState {
         bank: &ItemRules,
         field: &[Racer],
         c: &mut Cast,
+        item: Item,
         actions: &mut Vec<Action>,
     ) {
         let j = c.target;
-        let lockdown = c.name == Item::LockdownRocket.name();
+        let lockdown = item.lockdown();
         let balloon = field[j]
             .balloon
             .filter(|(p, _)| *p > 0 && self.cars[j].balloon_ready <= self.step);
@@ -2143,9 +2153,7 @@ impl ItemState {
         }
         if target.parameters.contact_drag(item) {
             self.cars[j].contact_until = Some(c.end);
-        } else if matches!(phase_impact(&c.name, phase), Impact::Stun | Impact::Spin)
-            && phase != "sub"
-        {
+        } else if matches!(phase_impact(&c.name, phase), Impact::Stun | Impact::Spin) {
             self.cars[j].hit_until = self.step + steps(life);
             c.impact_anchor = Some(target.anchor);
         }

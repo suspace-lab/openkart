@@ -6,7 +6,7 @@ use openkart_rules::race_items::{Item, ItemView};
 
 fn pulse(item: Item, phase: &str, now: u32, at: u32) -> Option<u32> {
     let rgb = match (item, phase) {
-        (Item::LockdownRocket, "countdown" | "sub") => 0xffffff,
+        (_, "countdown" | "sub") if item.lockdown() => 0xffffff,
         (Item::InfectedBomb | Item::TimeInfectedBomb, "post") => {
             return Some(infected_post_color(now.into(), at.into(), false))
         }
@@ -345,19 +345,21 @@ mod tests {
 
     #[test]
     fn phase_switches_are_receiver_scoped() {
-        for phase in [
-            "use",
-            "set",
-            "hit",
-            "empIgnore",
-            "empShield",
-            "guard",
-            "small",
-        ] {
-            assert_eq!(pulse(Item::LockdownRocket, phase, 513, 0), None);
-        }
-        for phase in ["countdown", "sub"] {
-            assert_eq!(pulse(Item::LockdownRocket, phase, 513, 0), Some(0xffffffff));
+        for item in [Item::LockdownRocket, Item::BlockRocket] {
+            for phase in [
+                "use",
+                "set",
+                "hit",
+                "empIgnore",
+                "empShield",
+                "guard",
+                "small",
+            ] {
+                assert_eq!(pulse(item, phase, 513, 0), None);
+            }
+            for phase in ["countdown", "sub"] {
+                assert_eq!(pulse(item, phase, 513, 0), Some(0xffffffff));
+            }
         }
         for item in [Item::InfectedBomb, Item::TimeInfectedBomb] {
             assert_eq!(pulse(item, "hit", 1000, 1000), None);

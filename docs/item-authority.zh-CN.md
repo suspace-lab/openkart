@@ -30,6 +30,7 @@
 | 瞄准、释放、失手 | `aim_at`、`target`、`tick_items` | [MagnetBody](../crates/rules/src/magnet.rs) 计算瞄准分数，比赛选择符合条件的对象 |
 | [剧情 NPC 施放](#剧情-npc-决策) | [StoryAi::decide](../crates/rules/src/race_items/story_ai.rs) → `tick_items` | 有对手的普通 AI 道具赛定时直接施放，跳过库存、瞄准和发射奖励。调度和拾取推进同一个 `rng` |
 | 导弹双发与抵抗 | [race_items::rocket](../crates/rules/src/race_items/rocket.rs) 的 `double_launch`、`block` | [双发与抵抗独立判定](#导弹施放与命中)，每一发独立结算 |
+| 封锁导弹与路障导弹 | [Item::lockdown、rocket_impact、contact](../crates/rules/src/race_items/mod.rs) | 104、117 共用倒计时和范围结算，各自保留资源、事件及奖励键。见 A10.4.4 |
 | 施放与受击奖励 | `tick_items`、`ItemState::reward` | 发射者和受击者各自读取赛车能力。库存奖励从实际发奖时起等待 500 ms |
 | 路线采样 | [race_items::geometry](../crates/rules/src/race_items/geometry.rs) 的 `route_ahead` | [房间](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs)、[桌面剧情](../crates/race-engine/src/desktop_api.rs)和[无窗口剧情](../crates/race-engine/src/session_api/race_and_replay.rs)共用前方采样 |
 | 地面投放与地雷 | [race_items::geometry](../crates/rules/src/race_items/geometry.rs) 的 `ground_item_point`、`room_mine_placements`、`mine_placements` | 房间保留落点法线和发射轨迹。[剧情车队](../crates/rules/src/scenario_ai/mod.rs)的落点查询保留单点与三点投放 |
@@ -106,8 +107,8 @@ P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用
 [RaceItems::load_gear](../crates/race-host/src/item_media.rs) 根据道具池、赛车转换、开局赠送和奖励确定需要的道具。[剧情](../crates/race-host/src/story/items.rs)可另行加载 NPC 指定道具。两者都调用 `RaceItems::load_items`，跳过已加载的定义和由车辆推进系统处理的两种氮气。
 
 1. [definition::Profile](../crates/race-host/src/item_tables/definition.rs) 按原始状态名分别计数，选中当前变体对应的行，保留文件顺序。选完才合并别名，例如 `Affect` 和 `StateAffect` 都映射为命中。
-2. `definition::parse` 读取时间、半径和水苍蝇发射参数，调用规则核心校验。`waterbombFly` 的飞行时间取自本体，倒计时取自 `timeFlyBomb` 的 `Use`。当前路障导弹 `blockRocket` 借用 `block` 的命中阶段。P3563 的实际装配差异见 A10.4.3。
-3. [item_motion](../crates/race-host/src/item_motion.rs) 读取受击控制器 `firedkart` 和 `AfterBoost`。控制器存放在模型文件中，会改变车辆运动，其内容和节点编号进入[房间摘要](../crates/race-host/src/item_digest.rs)。`waterbombFly` 使用附着炸弹的受击动作，路障导弹使用导弹自己的动作。
+2. `definition::parse` 读取时间、半径和水苍蝇发射参数，调用规则核心校验。`waterbombFly` 的飞行时间取自本体，倒计时取自 `timeFlyBomb` 的 `Use`。封锁导弹和路障导弹分别使用 `lockdownRocket` 的第一、第二组状态，见 A10.4.4。
+3. [item_motion](../crates/race-host/src/item_motion.rs) 读取受击控制器 `firedkart` 和 `AfterBoost`。控制器存放在模型文件中，会改变车辆运动，其内容和节点编号进入[房间摘要](../crates/race-host/src/item_digest.rs)。`waterbombFly` 使用附着炸弹的受击动作，两种封锁型导弹从各自选中的状态组加载主目标与气球减伤动作。
 4. [visuals](../crates/race-host/src/item_media/visuals.rs) 绑定模型和屏幕特效，[audio](../crates/race-host/src/item_media/audio.rs) 绑定音效及收听对象。音效还会读取瞄准、预警等专用状态，沿用可乐导弹的数字音效键。
 
 | 装配用途 | 解析并校验道具定义 | 读取受击动作 | 绑定表现资源 |
@@ -383,13 +384,13 @@ Ex 复用现有行驶倍率。雪人和油迹同时生效时目标为 0.25。倍
 | honeyBee（132） | `0x722379` | `0x722C36` |
 | pantherRocket（136） | `0x72A304` | `0x72B11E` |
 
-**范围。** 封锁导弹副目标（104）、路障导弹（117，也称方块导弹）和区域飞碟（26）仍沿用行驶倍率。状态 4 对应气球减伤，副目标对应状态 11，详见 A10.4.3。Ex、玩家和直连房间沿用各自的驾驶规则。
+**范围。** 封锁导弹（104）和路障导弹（117，也称方块导弹）的副目标，以及区域飞碟（26）仍沿用行驶倍率。状态 4 对应气球减伤，副目标对应状态 11，详见 A10.4.3。Ex、玩家和直连房间沿用各自的驾驶规则。
 
 [车队测试](../crates/rules/src/scenario_ai/context_tests.rs)覆盖七种道具的低速、超速和到期，以及重复事件、交错恢复、加速器、EMP 和 Ex 叠加。[剧情测试](../crates/race-host/src/story/items/motion.rs)使用 P3563 定义，在 `Castle_Episode1:5:0` 定向施加普通飞碟及五种减速道具，检查首辆 NPC 达到巡航速度后受击仍能行驶且车速减半。定向命中不代表关卡自然抽取结果。
 
 ## A10.4.3 封锁导弹、路障导弹与区域飞碟
 
-**结论。** 104 和 117 可以共用发射、倒计时、布设与分目标结算。三种道具均无充分依据加入 A10.4.2 的普通剧情车限速规则。这次只核对 P3563 CN 的静态调用和实际资源，保留现有玩法。以下为后续对齐依据，未在原版实机逐帧验证。
+**结论。** 104 和 117 可以共用发射、倒计时、布设与分目标结算，已在 A10.4.4 接入。三种道具均无充分依据加入 A10.4.2 的普通剧情车限速规则。这次只核对 P3563 CN 的静态调用和实际资源，保留现有玩法。以下为后续对齐依据，未在原版实机逐帧验证。
 
 ### 104 和 117 共用封锁导弹流程
 
@@ -398,7 +399,7 @@ Ex 复用现有行驶倍率。雪人和油迹同时生效时目标为 0.25。倍
 - **更正状态 4。** `0xA95758` 的第 4 号入口 `0xA94A38` 对应 `Balloon`（1000 ms）。此处的上限减半（`0xA94BD5`）和退出时翻倍（`0xA95EE5`）不能用于解释副目标。普通剧情车在 `0xA95B3A` 读取气球概率参数，剧情创建传零时走状态 5 进入倒计时。
 - **副目标驾驶。** 状态 11 进入 `0xA953CD`，同一目标和状态重复命中增加计数，最后一次退出才恢复（`0xA95736`、`0xA963D0`）。Ex 在 `0xA956F9` 将加速度系数 `+0x634` 置 0，在 `0xA9666F` 恢复为 1。该值参与正常加速、加速器和行驶倍率回升（`0xB63DE7`、`0xB63F10`、`0xB63CFC`），没有直接将车速减半。普通剧情车继承 `GoPlayKart`，先匹配该类并写入 `+0xBC4`（`0xA956C3`、`0xA96628`），跳过后面的 `+0x1024` 写入。普通路线行驶读取的是 `+0x1024`（`0xCA0EAC`、`0xCA0F55`），尚未证实它使用 `+0xBC4`。
 
-**OpenKart 差异。** [资源选择](../crates/race-host/src/item_tables.rs)和[阶段解析](../crates/race-host/src/item_tables/definition.rs)将 117 选为 `rocket` 第四组加 `block` 的 `Affect`。它的普通命中减速 1000 ms，气球动作 200 ms。[比赛核心](../crates/rules/src/race_items/mod.rs)只给 104 开启倒计时和范围结算。[剧情分发](../crates/race-host/src/story/items/motion.rs)把 104 副目标和 117 普通命中都交给[车队](../crates/rules/src/scenario_ai/mod.rs)按独立事件乘 0.5。后续先让 117 复用 104 的流程，保留编号和资源变体，核对防御、奖励、动作与音效。再单独处理 Ex 副目标的加速和重叠解除，普通剧情车先验证驾驶读取路径。
+**迁移前的差异。** 117 曾从 `rocket` 第四组和 `block` 的 `Affect` 拼接资源，普通命中直接减速 1000 ms，气球动作 200 ms，没有倒计时或范围攻击。A10.4.4 已移除该路径。
 
 ### 区域飞碟（26）
 
@@ -411,7 +412,22 @@ Ex 复用现有行驶倍率。雪人和油迹同时生效时目标为 0.25。倍
 
 [范围判定和续期](../crates/rules/src/race_items/area_ufo.rs)保留独立职责。现有两种剧情车都用行驶倍率，Ex 的倍率方向与原版一致。普通路线驾驶未确认读取上述玩家字段，也未发现普通飞碟的上限写入路径。不能把字段乘 4 直接换算为车速变为四分之一。
 
-**验证范围。** [资源测试](../crates/race-host/src/item_tables/definition.rs) `p3563_lockdown_variants_and_area_ufo_states` 直接检查两组状态顺序、时长与半径，独立于当前 117 的生产选表。该测试不代表 117 已接入封锁导弹流程。现有剧情测试 `npc_area_deadline_uses_race_time` 验证 OpenKart 的范围续期和 EMP 行为。
+现有剧情测试 `npc_area_deadline_uses_race_time` 验证 OpenKart 的范围续期和 EMP 行为。区域飞碟不参与下述导弹流程。
+
+## A10.4.4 封锁导弹与路障导弹的统一结算
+
+**生产入口。** [资源选择](../crates/race-host/src/item_tables.rs)将 `lockdownRocket`（104）和 `blockRocket`（117）分别映射到 `lockdownRocket` 的变体 0 和 1。[阶段解析](../crates/race-host/src/item_tables/definition.rs)按同名状态的出现顺序选行。[比赛核心](../crates/rules/src/race_items/mod.rs)通过 `Item::lockdown` 判断两种导弹是否共用流程。只有资源表共用名称，库存、图标、奖励、防御事件和表现仍使用发射时的道具身份。
+
+| 阶段 | 两种导弹的共同规则 |
+| --- | --- |
+| 飞行命中 | `blocked` 先判防御，`rocket_impact` 再判气球。气球减伤进入 `small`，不再布设。未减伤则进入 `countdown`。 |
+| 布设与接触 | 倒计时结束时取主目标当前位置为中心，进入 `set`。范围持续期间允许晚进入，同一次布设对每辆车只结算一次。发射者得到 `empIgnore` 提示，不消耗护盾或发受击奖励。 |
+| 主副目标 | `contact` 对主目标结算 `hit`，对其他车辆结算 `sub`。各自判防御和奖励。主目标或气球减伤走受击动作，副目标减速且不占用通用受击锁。 |
+| 特殊盾 | `lockdown_special` 可以中断倒计时或解除正在生效的副目标减速，已布设的范围仍独立存在。普通盾在布设后挡住主目标，也不阻止副目标结算。 |
+
+**驾驶与表现。** `phase_impact` 统一区分主目标受击、副目标减速和特殊盾解除。[动作分发](../crates/race-host/src/item_motion.rs)与[剧情车队](../crates/rules/src/scenario_ai/command.rs)沿用 104 的现有反应。模型、受击动作和音效从同一变体加载。此次没有把 Ex 副目标改为暂停加速，普通剧情车对 `+0xBC4` 的读取也仍待确认，见 A10.4.3。
+
+**回归。** [规则测试](../crates/rules/src/race_items/tests/projectiles.rs)对两种导弹分别检查气球、晚进入、双目标、奖励身份、发射者和特殊盾。[资源测试](../crates/race-host/src/item_tables/definition.rs)核对 P3563 两组状态的编号、时长、半径和生产选表。[全道具测试](../crates/race-host/src/item_media/sweep.rs)逐项核对模型绑定、主副目标表现和提示音。上述时长来自资源，比赛逻辑不写死 P3563 数值。
 
 ## 其他道具的判定边界
 

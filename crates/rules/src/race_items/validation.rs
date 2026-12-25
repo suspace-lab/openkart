@@ -32,7 +32,8 @@ impl Definition {
         if item.ground()
             || item.bomb()
             || item.timer()
-            || matches!(item, SuperMagnet | WaterbombFly | LockdownRocket)
+            || matches!(item, SuperMagnet | WaterbombFly)
+            || item.lockdown()
         {
             require("set")?;
             if !item.cloud() && item != SuperMagnet {
@@ -46,14 +47,14 @@ impl Definition {
         if matches!(item, Devil | NewDevil | Thunderbolt) {
             require("pre")?;
         }
-        if matches!(item, WaterbombFly | LockdownRocket) {
+        if item == WaterbombFly || item.lockdown() {
             require("countdown")?;
         }
         match item {
             Talisman => require("escape")?,
             Thunderbolt => require("warn")?,
             SirenShield => require("siren")?,
-            LockdownRocket => {
+            _ if item.lockdown() => {
                 require("sub")?;
                 require("empIgnore")?;
                 require("rocketSpecial")?;

@@ -103,12 +103,8 @@ fn model_columns(c: &mut Client<'_>, bank: &RaceItems, name: &str) -> Result<usi
     let (root, index) = variant(name);
     let mut count = 0;
     let mut sources: Vec<(&str, usize, &[&str])> = vec![(root, index, &[])];
-    // A waterbomb fly deploys a separate timed bomb. A block rocket
-    // borrows only the contact from the independent ground obstacle.
-    match name {
-        "waterbombFly" => sources.push(("timeFlyBomb", 0, &["Set", "Affect"])),
-        "blockRocket" => sources.push(("block", 0, &["Affect"])),
-        _ => (),
+    if name == "waterbombFly" {
+        sources.push(("timeFlyBomb", 0, &["Set", "Affect"]));
     }
     for (root, index, states) in sources {
         let doc = table(c, root)?;
@@ -314,6 +310,15 @@ fn all_item_stages() -> Result<(), String> {
                 assert!(sounds.iter().any(|s| s.contains("-hit")));
             }
         }
+        if matches!(item, Item::BlockRocket | Item::LockdownRocket) {
+            assert_eq!(outcomes, [Outcome::Cast, Outcome::Hit, Outcome::Hit]);
+            for phase in ["hit", "sub", "set"] {
+                assert!(stages.contains(&format!("{name}-{phase}")));
+            }
+            for phase in ["countdown", "set", "hit"] {
+                assert!(sounds.contains(&format!("{name}-{phase}")));
+            }
+        }
         if item.ground() {
             assert!(
                 stages.contains(&format!("{name}-set")),
@@ -332,7 +337,7 @@ fn all_item_stages() -> Result<(), String> {
             "outcomes":outcomes
         }));
     }
-    assert_eq!(columns, 297, "unexpected number of authored model bindings");
+    assert_eq!(columns, 300, "unexpected number of authored model bindings");
     if let Some(path) = std::env::var_os("OPENKART_ITEM_REPORT") {
         let summary = json!({
             "levels":levels,"missions":missions,"storyPool":pool,"individualPool":direct[0],"teamPool":direct[1],
@@ -1118,13 +1123,15 @@ fn pack_balloon_and_mode_rewards() -> Result<(), String> {
         Item::BlockRocket,
         Item::RandomRocket,
     ] {
-        let life = if item == Item::BlockRocket { 200 } else { 1000 };
+        let life = 1000;
         assert_eq!(bank.rules.defs[item.name()].small_ms, Some(life));
         check_balloon(&bank.rules, item, life)?;
     }
-    let lockdown = &bank.rules.defs["lockdownRocket"];
-    assert_eq!(lockdown.life("rocketSpecial"), 2000);
-    assert_eq!(lockdown.life("empSpecial"), 2000);
+    for name in ["lockdownRocket", "blockRocket"] {
+        let d = &bank.rules.defs[name];
+        assert_eq!(d.life("rocketSpecial"), 2000);
+        assert_eq!(d.life("empSpecial"), 2000);
+    }
     let mut docs = vec![];
     for suffix in ["", "@cn"] {
         let file = c

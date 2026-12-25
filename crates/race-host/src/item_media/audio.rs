@@ -65,7 +65,6 @@ pub(super) fn bind(
             ("timeFlyBomb", "use") => ("countdown", ":target"),
             ("timeFlyBomb", "set") => ("set", ":target"),
             ("timeFlyBomb", _) if phase != "hit" => continue,
-            ("block", _) if phase != "hit" => continue,
             _ => (phase, ""),
         };
         let base = key(name, phase);

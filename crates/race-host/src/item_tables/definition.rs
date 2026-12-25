@@ -23,12 +23,9 @@ pub(crate) fn sources<'a>(
         (root, table(c, root).map_err(|e| format!("{name}: {e}"))?)
     };
     let mut docs = vec![(root, index, doc)];
-    let extra = match name {
-        "waterbombFly" => "timeFlyBomb",
-        "blockRocket" => "block",
-        _ => return Ok(docs),
-    };
-    docs.push((extra, 0, table(c, extra)?));
+    if name == "waterbombFly" {
+        docs.push(("timeFlyBomb", 0, table(c, "timeFlyBomb")?));
+    }
     Ok(docs)
 }
 
@@ -78,7 +75,6 @@ impl<'a> Profile<'a> {
                 ("timeFlyBomb", "use") => "countdown",
                 ("timeFlyBomb", p) if !matches!(p, "set" | "hit") => return None,
                 ("waterbombFly", "countdown") => return None,
-                ("block", p) if p != "hit" => return None,
                 (_, p) => p,
             };
             Some((stage, row))
@@ -153,7 +149,7 @@ mod tests {
     use serde_json::json;
 
     // Native state numbers index the document in order. Check that order
-    // independently of the production variant selection and phase aliases.
+    // and ensure production selects the right group for each rocket.
     #[test]
     #[ignore = "requires OPENKART_TEST_P3563_DATA"]
     fn p3563_lockdown_variants_and_area_ufo_states() -> Result<(), String> {
@@ -164,13 +160,14 @@ mod tests {
             .map(|row| attr(row, "name").unwrap())
             .collect::<Vec<_>>();
         // GoItemLockdownRocket adds 12 to the state index for item 117.
-        for index in [0, 1] {
+        for (index, name) in ["lockdownRocket", "blockRocket"].into_iter().enumerate() {
+            assert_eq!(variant(name), ("lockdownRocket", index));
             assert_eq!(
                 [4, 5, 6, 10, 11].map(|state| states[index * 12 + state]),
                 ["Balloon", "CountDown", "SetEmp", "AffectMain", "AffectSub"],
             );
             let profile = Profile::new("lockdownRocket", index, &rockets);
-            let d = parse("lockdownRocket", &[profile])?;
+            let d = parse(name, &[profile])?;
             assert_eq!(d.radius, 15.);
             assert_eq!(
                 ["use", "small", "countdown", "set", "hit", "sub"].map(|stage| d.life(stage)),
@@ -254,24 +251,33 @@ mod tests {
     }
 
     #[test]
-    fn block_rocket_borrows_only_the_obstacle_hit() {
-        let rocket = doc(&[("Use", "1300", ""), ("AffectSmall", "250", "")]);
-        let block = doc(&[
-            ("Use", "5", ""),
-            ("Set", "200", "4"),
-            ("Affect", "750", ""),
-            ("Balloon", "30", ""),
+    fn block_rocket_requires_the_second_lockdown_profile() {
+        let mut states = vec![];
+        for life in ["1000", "2000"] {
+            states.extend([
+                ("Use", "1500", ""),
+                ("Balloon", "1000", ""),
+                ("CountDown", "500", ""),
+                ("SetEmp", "1000", "15"),
+                ("AffectMain", life, ""),
+                ("AffectSub", "3000", ""),
+                ("EmpIgnore", "1000", ""),
+                ("RocketSpecialShield", "2000", ""),
+                ("EmpSpecialShield", "2000", ""),
+            ]);
+        }
+        let (root, index) = variant("blockRocket");
+        assert_eq!(root, "lockdownRocket");
+        let data = doc(&states);
+        let d = parse("blockRocket", &[Profile::new(root, index, &data)]).unwrap();
+        assert_eq!(d.affect_ms, 2000);
+        assert_eq!(d.life("sub"), 3000);
+        let old = doc(&[
+            ("Use", "1500", ""),
+            ("Affect", "1000", ""),
+            ("AffectSmall", "200", ""),
         ]);
-        let d = parse(
-            "blockRocket",
-            &[
-                Profile::new("rocket", 0, &rocket),
-                Profile::new("block", 0, &block),
-            ],
-        )
-        .unwrap();
-        assert_eq!((d.use_ms, d.affect_ms, d.small_ms), (1300, 750, Some(250)));
-        assert!(!d.duration.contains_key("set"));
+        assert!(parse("blockRocket", &[Profile::new("rocket", 0, &old)]).is_err());
     }
 
     #[test]

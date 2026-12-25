@@ -569,6 +569,28 @@ fn route_ufo_clamps_once_when_boost_crosses_the_limit_then_emp_releases_it() {
 }
 
 #[test]
+fn lockdown_clear_only_releases_the_matching_secondary() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        for item in [104, 117] {
+            fleet
+                .command(
+                    &json!({"op":"item","index":0,"item":item,"eventId":7,"at":0,"until":3000}),
+                )
+                .unwrap();
+        }
+        for (item, remaining) in [(117, 1), (117, 1), (104, 0)] {
+            fleet
+                .command(&json!({"op":"clear-item","index":0,"item":item}))
+                .unwrap();
+            let actors = fleet.actors.phase().unwrap();
+            assert_eq!(actors[0].speed_effects.len(), remaining);
+        }
+    });
+}
+
+#[test]
 fn route_each_expiry_resets_the_current_limit_and_emp_only_removes_ufo() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
