@@ -37,13 +37,15 @@
 
 ## 复跑
 
+先将环境变量 `OPENKART_P3563_DATA` 设为本机 P3563 数据包的 `Data` 目录并导出。
+
 ```sh
 cargo build -p openkart-cli
-python3 tools/check-story.py target/debug/openkart /workspace/p3563/Data
-python3 tools/check-story.py target/debug/openkart /workspace/p3563/Data --all
-python3 tools/check-story.py target/debug/openkart /workspace/p3563/Data --scripted
-python3 tools/check-story.py target/debug/openkart /workspace/p3563/Data --scripted --all
-OPENKART_P3563_DATA=/workspace/p3563/Data cargo test -p openkart-race-host --features desktop --lib story_p3563_pack -- --ignored
+python3 tools/check-story.py target/debug/openkart "$OPENKART_P3563_DATA"
+python3 tools/check-story.py target/debug/openkart "$OPENKART_P3563_DATA" --all
+python3 tools/check-story.py target/debug/openkart "$OPENKART_P3563_DATA" --scripted
+python3 tools/check-story.py target/debug/openkart "$OPENKART_P3563_DATA" --scripted --all
+cargo test -p openkart-race-host --features desktop --lib story_p3563_pack -- --ignored
 cargo test -p openkart-race-host -p openkart-race-engine -p openkart-simulation -p openkart-rules -p openkart-resources -p openkart-cli --features desktop --lib --no-fail-fast
 ```
 

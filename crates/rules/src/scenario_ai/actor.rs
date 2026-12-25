@@ -125,8 +125,8 @@ impl Actor {
         let mut count = 0;
         for (source, _) in &self.speed_effects {
             match source {
-                // GoAiKart +0x634 gates both propulsion and drag recovery
-                // until the last AffectSub on this driver ends.
+                // Pause propulsion and drag recovery until the last overlapping
+                // AffectSub on this driver expires.
                 SpeedSource::PauseAcceleration { .. } => accel = 0.,
                 SpeedSource::RouteLimit { .. } => {}
                 SpeedSource::Drag { .. } | SpeedSource::Contact | SpeedSource::AreaUfo => {
