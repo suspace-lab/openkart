@@ -47,17 +47,38 @@ impl Actor {
             self.item_factors.push((key, until));
         }
     }
-    /// StoryAiDriver.itemSpeedFactor: target 0.5^n; oil clamps down at once,
+    fn expire_route_snowmen(&mut self, now: u32) {
+        if self.route_snowmen.iter().any(|&(_, end)| now >= end) {
+            self.route_snowmen.clear();
+            self.route_limit_changed = false;
+        }
+    }
+    pub(super) fn snowman(&mut self, event: i64, now: u32, until: u32) {
+        if until <= now {
+            return;
+        }
+        self.shrink_until = self.shrink_until.max(until);
+        if self.source.ex {
+            self.set_factor(format!("snowman:{event}"), until);
+        } else {
+            self.expire_route_snowmen(now);
+            if !self.route_snowmen.iter().any(|&(id, _)| id == event) {
+                self.route_snowmen.push((event, until));
+                self.route_limit_changed = true;
+            }
+        }
+    }
+    /// StoryAiDriver.itemSpeedFactor: target 0.5^n; clamp down at once,
     /// recovery approaches the target by accel/80 per second.
     pub(super) fn item_speed_factor(&mut self, accel: f64, dt: f64, now: u32) -> f64 {
         self.item_factors.retain(|(_, until)| now < *until);
         let target = f(0.5f64.powi(self.item_factors.len() as i32));
-        self.oil_factor = if self.oil_factor > target {
+        self.item_factor = if self.item_factor > target {
             target
         } else {
-            target.min(f(self.oil_factor + accel / 80. * dt))
+            target.min(f(self.item_factor + accel / 80. * dt))
         };
-        self.oil_factor
+        self.item_factor
     }
     fn offset(&self, dt: f64, now: u32) -> V {
         let Some(at) = self.contact else {
@@ -180,7 +201,13 @@ impl Actor {
             self.contact = None
         }
         let boosted = self.boosted(now);
-        let maximum = f(self.source.speed
+        self.expire_route_snowmen(now);
+        let limit = if self.route_snowmen.is_empty() {
+            self.source.speed
+        } else {
+            f(self.source.speed * 0.5f64.powi(self.route_snowmen.len() as i32))
+        };
+        let maximum = f(limit
             * if boosted {
                 if self.source.ex {
                     2.
@@ -257,8 +284,13 @@ impl Actor {
                 self.shared.state.position = self.shared.state.position.add(self.offset(dt, now));
             }
         } else {
+            // GoScenarioAiKart clamps to the new, unboosted cap once before
+            // resuming normal acceleration, even if a booster is still active.
+            let changed = std::mem::take(&mut self.route_limit_changed);
             self.shared.state.speed = if self.shared.state.force_stop {
                 f(self.shared.state.speed - f(accel * 4.)).max(0.)
+            } else if changed && self.shared.state.speed > limit {
+                limit
             } else {
                 f(self.shared.state.speed + accel).min(maximum)
             };
@@ -323,7 +355,7 @@ impl Actor {
             self.fall_speed = 0.
         }
         self.shared.state.velocity = direction.unit().scale(f(self.shared.state.speed
-            * self.oil_factor
+            * self.item_factor
             * if self.contact.is_none() { 1. } else { 0.5 }));
         self.shared.state.grounded = hit.is_some();
         let (roads, obstacles) = w.contacts(&self.shared, proposed, &self.shared.state.matrix)?;

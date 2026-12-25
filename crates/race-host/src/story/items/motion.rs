@@ -46,7 +46,10 @@ impl Reactions {
             self.install_phase(c.phase, |path, bytes| install(s, path, bytes))?;
         }
         let command = self.command(&c.name, c.phase, s.last.time_ms as u32, life);
-        if matches!(command, ItemReaction::Observe) {
+        // Oil has no local driver reaction. Only a successful NPC hit can
+        // reach the fleet, which knows whether this is an Ex driver.
+        let npc_oil = c.target != 0 && c.name == "oil" && c.phase == "hit";
+        if matches!(command, ItemReaction::Observe) && !npc_oil {
             return Ok(());
         }
         if c.target == 0 {
@@ -78,7 +81,8 @@ impl Reactions {
                 ItemReaction::ForceZone { life_ms, .. } => {
                     json!({"op":"force-zone","index":index,"life":life_ms,"at":now})
                 }
-                ItemReaction::LockdownDrag(Some(_))
+                ItemReaction::Observe
+                | ItemReaction::LockdownDrag(Some(_))
                 | ItemReaction::Drag { .. }
                 | ItemReaction::Shrink { .. }
                 | ItemReaction::Reverse { .. } => {
@@ -210,10 +214,10 @@ mod tests {
 
     const START: u32 = 4512;
 
-    fn running_mission() -> Result<crate::HeadlessSession, String> {
+    fn running_mission(level: &str) -> Result<crate::HeadlessSession, String> {
         let path = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
         let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
-        let mut m = pack.story_mission("Castle_Episode1:5:0")?;
+        let mut m = pack.story_mission(level)?;
         pack.prepare_story_kart(&mut m, "solid4")?;
         let mut race = crate::Race::load_from_pack(
             pack.with_records(crate::Records::Disabled),
@@ -242,7 +246,7 @@ mod tests {
     #[test]
     #[ignore = "requires P3563"]
     fn local_water_hit_rejects_overlap_and_releases_only_after_escape() -> Result<(), String> {
-        let mut s = running_mission()?;
+        let mut s = running_mission("Castle_Episode1:5:0")?;
         let now = s.last.elapsed_ms as u32;
         let (mut game, rules, cars) = game::test_fixtures::water_fly_hit()?;
         let mut rejected = game.clone();
@@ -282,9 +286,75 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn npc_ex_oil_and_snowman_hits_reach_the_driver() -> Result<(), String> {
+        let mut s = running_mission("chapter_tomb:10:0")?;
+        let id = s.story_fleet.unwrap();
+        let path = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+        let mut client = Client::open_with_region(path.as_ref(), Region::Cn)?;
+        let mut bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![1; 3],
+            &[[1000.; 3]],
+            false,
+            Purpose::Story,
+        )?;
+        bank.load_items(&mut client, vec!["oil".into(), "snowman".into()])?;
+        let mut now = s.last.elapsed_ms as u32;
+        // Script contacts using real definitions, then translate them to mission time.
+        for (item, expected) in [(Item::Oil, 0.5), (Item::Snowman, 0.25)] {
+            let mut cars = [racer(0, 0.), racer(1, 20.), racer(2, 40.)];
+            let mut game = ItemState::new(3, bank.rules.cubes.len(), 42);
+            cars[0].pressed = true;
+            game.cars[0].slot = Some(item);
+            game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+            cars[0].pressed = false;
+            let at = if item == Item::Oil {
+                cars[1] = racer(1, -2.);
+                game.tick(&bank.rules, &cars, 496, 31, 0, fixed_destination)?;
+                512
+            } else {
+                game.casts[0].impact.div_ceil(16) * 16
+            };
+            let actions = game.tick(
+                &bank.rules,
+                &cars,
+                at,
+                u64::from(at / 16),
+                0,
+                fixed_destination,
+            )?;
+            let [Action::Impact(index)] = actions.as_slice() else {
+                panic!("missing {item:?} impact")
+            };
+            let c = &mut game.casts[*index];
+            assert_eq!((c.target, c.phase), (1, "hit"));
+            c.end = now + (c.end - at);
+            bank.motion
+                .0
+                .get_mut(&c.name)
+                .unwrap()
+                .hit(&mut s, id, c, now, &[json!({})])?;
+            now += 16;
+            let raw = s
+                .engine
+                .story_fleet_command(id, &json!({"op":"story-tick","time":now}).to_string())
+                .map_err(|e| e.to_string())?;
+            let reply: Value = serde_json::from_str(&raw).unwrap();
+            let npc = &reply["result"][0];
+            assert_eq!(
+                npc["state"]["accelerationEasedFactor"], expected,
+                "{item:?}"
+            );
+        }
+        Ok(())
+    }
+
     fn route_with_contact(refresh: bool, emp: bool) -> Result<[f64; 2], String> {
         let path = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
-        let mut s = running_mission()?;
+        let mut s = running_mission("Castle_Episode1:5:0")?;
         let id = s.story_fleet.unwrap();
         let now = s.last.elapsed_ms as u32;
         let mut client = Client::open_with_region(path.as_ref(), Region::Cn)?;

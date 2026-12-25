@@ -180,7 +180,6 @@ impl ScenarioFleet {
                 a.slow_until = until?;
                 Ok(ScenarioReply::Empty)
             }
-            // StoryAiDriver.receiveItem speed factors: oil 24/46, UFO 3/26.
             ScenarioCommand::Item {
                 actor,
                 item,
@@ -194,6 +193,7 @@ impl ScenarioFleet {
                 let accel = a.source.accel;
                 let item = item?;
                 let until = until?;
+                let now = at.unwrap_or(0).max(a.last.unwrap_or(0));
                 // Lightning and talismans are stationary hits with no authored
                 // kart node. They can overlap a speed factor without losing the stun.
                 if matches!(item, 111 | 137) {
@@ -202,12 +202,14 @@ impl ScenarioFleet {
                     a.pull = None;
                 }
                 if item == 112 {
-                    a.shrink_until = a.shrink_until.max(until);
+                    a.snowman(event, now, until);
                 }
                 if matches!(item, 99 | 104 | 108 | 117 | 131 | 132 | 136) {
                     a.set_factor(format!("drag{item}:{event}"), until);
                 }
-                if [24, 46].contains(&item) && at.is_none_or(|at| at == 0 || at >= a.oil_until) {
+                if (item == 24 && at.is_none_or(|at| at == 0 || at >= a.oil_until))
+                    || (item == 46 && a.source.ex && now >= a.oil_until && now < until)
+                {
                     a.oil_until = until;
                     a.set_factor("contact".to_owned(), until);
                 }
@@ -220,7 +222,6 @@ impl ScenarioFleet {
                     };
                     a.set_factor(key, until);
                 }
-                let now = at.unwrap_or(0).max(a.last.unwrap_or(0));
                 a.item_speed_factor(accel, 0., now);
                 Ok(ScenarioReply::Empty)
             }

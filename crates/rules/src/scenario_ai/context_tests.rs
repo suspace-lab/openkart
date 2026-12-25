@@ -499,6 +499,88 @@ fn magnet_pulls_for_one_tick_and_never_starts_a_booster() {
 }
 
 #[test]
+fn route_snowmen_limit_boost_then_restore_the_base_cap_on_first_expiry() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        fleet
+            .command(&json!({"op":"story-tick","time":100}))
+            .unwrap();
+        fleet
+            .command(&json!({"op":"boost","index":0,"time":100,"life":500}))
+            .unwrap();
+        fleet.actors.phase().unwrap()[0].shared.state.speed = 12.;
+        fleet
+            .command(&json!({"op":"item","index":0,"item":46,"at":100,"until":500}))
+            .unwrap();
+        let hit = |id, at, until| json!({"op":"item","index":0,"item":112,"at":at,"until":until,"eventId":id});
+        for _ in 0..2 {
+            fleet.command(&hit(1, 100, 164)).unwrap();
+        }
+        for (time, expected) in [(116, 5.), (132, 5.032), (148, 2.5), (164, 2.532)] {
+            if time == 148 {
+                fleet.command(&hit(2, 132, 300)).unwrap();
+            }
+            fleet
+                .command(&json!({"op":"story-tick","time":time}))
+                .unwrap();
+            let actors = fleet.actors.phase().unwrap();
+            let a = &actors[0];
+            assert!(
+                (a.shared.state.speed - expected).abs() < 0.001,
+                "{time}: {}",
+                a.shared.state.speed
+            );
+            assert_eq!(a.item_factor, 1.);
+            assert!(a.boosted(time));
+        }
+        // The second shrink is still visible but no longer limits speed.
+        fleet.actors.phase().unwrap()[0].shared.state.speed = 9.;
+        fleet
+            .command(&json!({"op":"story-tick","time":180}))
+            .unwrap();
+        let actors = fleet.actors.phase().unwrap();
+        assert!(actors[0].shared.state.speed > 9.);
+        assert_eq!(actors[0].item_basis(180, None).unwrap()[0], 0.5);
+    });
+}
+
+#[test]
+fn ex_snowmen_stack_by_cast_and_oil_cannot_refresh_an_active_contact() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        fleet.actors.phase().unwrap()[0].source.ex = true;
+        let hit = |item, id, at, until| json!({"op":"item","index":0,"item":item,"at":at,"until":until,"eventId":id});
+        for cmd in [hit(46, 1, 0, 100), hit(46, 2, 0, 500), hit(46, 3, 99, 500)] {
+            fleet.command(&cmd).unwrap();
+        }
+        {
+            let mut actors = fleet.actors.phase().unwrap();
+            let a = &mut actors[0];
+            assert_eq!(a.item_factor, 0.5);
+            assert_eq!(a.item_speed_factor(80., 0.125, 100), 0.625);
+        }
+        for cmd in [
+            hit(46, 4, 100, 200),
+            hit(112, 5, 100, 300),
+            hit(112, 5, 100, 300),
+            hit(112, 6, 100, 400),
+        ] {
+            fleet.command(&cmd).unwrap();
+        }
+        let mut actors = fleet.actors.phase().unwrap();
+        let a = &mut actors[0];
+        assert_eq!(a.item_factor, 0.125);
+        assert_eq!(a.item_speed_factor(80., 1., 199), 0.125);
+        assert_eq!(a.item_speed_factor(80., 1., 200), 0.25);
+        assert_eq!(a.item_speed_factor(80., 1., 300), 0.5);
+        assert_eq!(a.item_speed_factor(40., 0.25, 400), 0.625);
+        assert_eq!(a.item_speed_factor(40., 1., 1400), 1.);
+    });
+}
+
+#[test]
 fn item_hits_use_route_gravity_and_independent_shrink_and_stun_timers() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);

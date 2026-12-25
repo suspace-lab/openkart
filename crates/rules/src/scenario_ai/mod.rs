@@ -101,11 +101,13 @@ pub struct Actor {
     slow_until: u32,
     shrink_until: u32,
     stun_until: u32,
-    /// Active item target-slowdown factors (UFO, area UFO, oil contact), keyed
-    /// by effect label.
+    // Ordinary route drivers reset their entire snowman speed cap on the first expiry.
+    route_snowmen: Vec<(i64, u32)>,
+    route_limit_changed: bool,
+    /// Independent target-speed multipliers, keyed by effect or cast.
     item_factors: Vec<(String, u32)>,
     oil_until: u32,
-    oil_factor: f64,
+    item_factor: f64,
     force_zone: Option<(f64, f64, V)>,
     effect: Option<Effect>,
     affect_basis: Option<[f64; 16]>,
@@ -840,9 +842,11 @@ impl ScenarioFleet {
                 slow_until: 0,
                 shrink_until: 0,
                 stun_until: 0,
+                route_snowmen: Vec::new(),
+                route_limit_changed: false,
                 item_factors: Vec::new(),
                 oil_until: 0,
-                oil_factor: 1.,
+                item_factor: 1.,
                 force_zone: None,
                 effect: None,
                 affect_basis: None,
