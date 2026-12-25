@@ -34,6 +34,11 @@ pub(super) struct Launch {
     pub target: usize,
 }
 
+pub(super) fn story_roll(seed: &mut u32, bound: u32) -> u32 {
+    *seed = seed.wrapping_mul(214013).wrapping_add(2531011);
+    (*seed >> 16 & 0x7fff) % bound
+}
+
 impl StoryAi {
     pub fn new(level: u16, free: bool, list: &str) -> Self {
         let weights = TABLE.map(|(_, weight, key)| {
@@ -71,10 +76,7 @@ impl StoryAi {
         self.anchor = now;
 
         // Advance the race's reproducible state with the client's CRT generator.
-        let mut draw = |bound: u32| {
-            *seed = seed.wrapping_mul(214013).wrapping_add(2531011);
-            (*seed >> 16 & 0x7fff) % bound
-        };
+        let mut draw = |bound: u32| story_roll(seed, bound);
         if draw(100) > 20 * self.level + 20 {
             return None;
         }

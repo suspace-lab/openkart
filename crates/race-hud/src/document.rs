@@ -58,6 +58,7 @@ pub struct HudUiDocument {
 pub struct VehicleHudArt {
     item_mode: bool,
     story_roster: bool,
+    story_actions: bool,
     slot_frame: Option<&'static str>,
     solo_boost_template: Option<&'static str>,
 }
@@ -65,6 +66,11 @@ pub struct VehicleHudArt {
 impl VehicleHudArt {
     pub fn with_item_mode(mut self, enabled: bool) -> Self {
         self.item_mode = enabled;
+        self
+    }
+
+    pub fn with_story_actions(mut self, enabled: bool) -> Self {
+        self.story_actions = enabled;
         self
     }
 
@@ -81,6 +87,7 @@ impl VehicleHudArt {
         Self {
             item_mode: false,
             story_roster: false,
+            story_actions: false,
             slot_frame: None,
             solo_boost_template: Some(if matches!(folder, Some("nine" | "nine_lodi")) {
                 NINE_SOLO_TEMPLATE
@@ -121,6 +128,7 @@ impl VehicleHudArt {
         Self {
             item_mode: false,
             story_roster: false,
+            story_actions: false,
             slot_frame: Some(slot_frame),
             solo_boost_template,
         }
@@ -1018,6 +1026,7 @@ pub fn build_solo_hud_document_with_ghost_count(
             node["name"] == "ControlWindow"
                 && xml_attr(node, "name").is_some_and(|name| {
                     matches!(name, "start@zz" | "finish@zz" | "newRecord@zz")
+                        || (art.story_actions && name == "retire@zz")
                         || LAP_ACTIONS.contains(&name.trim_end_matches("@zz"))
                 })
         });
@@ -1028,7 +1037,10 @@ pub fn build_solo_hud_document_with_ghost_count(
             let name = match xml_attr(window, "name") {
                 Some("finish@zz") => "openkartFinishWindow",
                 Some("newRecord@zz") => "openkartRecordWindow",
-                Some(name) if LAP_ACTIONS.contains(&name.trim_end_matches("@zz")) => {
+                Some(name)
+                    if name == "retire@zz"
+                        || LAP_ACTIONS.contains(&name.trim_end_matches("@zz")) =>
+                {
                     let name = name.trim_end_matches("@zz").to_owned();
                     set_xml_attr(window, "visible", "false");
                     set_xml_attr(window, "name", &name);
@@ -1402,6 +1414,7 @@ pub fn build_solo_hud_document_with_ghost_count(
     }
     let lap_action_nodes: BTreeMap<_, _> = LAP_ACTIONS
         .into_iter()
+        .chain(art.story_actions.then_some("retire"))
         .filter_map(|name| builder.first_named(name).map(|node| (name, node)))
         .filter(|_| modern_layout)
         .collect();

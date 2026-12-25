@@ -453,3 +453,62 @@ fn ai_optional_deadline() {
         assert_eq!(r.expired(6001.), raw == Some("6000"));
     }
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires the P3563 CN client pack"]
+fn simultaneous_story_finish_uses_the_local_crossing_only_on_the_verdict_tick() -> Result<(), String>
+{
+    let root = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
+    let (pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    let mut race = load(pack, &catalog, "chapter2:19", None)?;
+    let mut session = race.start_headless(race.start_slot())?;
+    let m = race.story.as_mut().unwrap();
+    // Let the fleet run without player input. On retry supply only the
+    // player's finish observation at the same update as the first NPC.
+    let mut crossing = None;
+    for retry in [false, true] {
+        if retry {
+            m.restart()?;
+            session.restart(0.)?;
+        }
+        for tick in 0..=12000 {
+            session.advance(f64::from(tick * TICK_MS), &[])?;
+            if crossing == Some(tick) {
+                session.last.lap = m.laps + 1;
+                session.last.finished = true;
+            }
+            m.update(&mut session)?;
+            if m.report.passed.is_some() {
+                if retry {
+                    assert_eq!(Some(tick), crossing);
+                    assert_eq!(m.report.reason, Some("finishLine"));
+                    assert_eq!(m.report.passed, Some(true));
+                    assert_eq!(
+                        m.rider_results,
+                        vec![
+                            (1, FinishOutcome::MissedTarget),
+                            (2, FinishOutcome::MissedTarget),
+                            (3, FinishOutcome::MissedTarget),
+                        ]
+                    );
+                } else {
+                    crossing = Some(tick);
+                    assert_eq!(m.report.reason, Some("opponentFinished"));
+                    assert!(!m.rider_results.is_empty());
+                    assert!(m
+                        .rider_results
+                        .iter()
+                        .all(|(_, result)| *result == FinishOutcome::BeatTarget));
+                    session.last.revision.simulation += 1;
+                    session.last.finished = true;
+                    m.update(&mut session)?;
+                    assert_eq!(m.report.passed, Some(false));
+                }
+                break;
+            }
+        }
+        assert!(m.report.passed.is_some());
+    }
+    session.try_end()
+}

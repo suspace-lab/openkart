@@ -525,7 +525,7 @@ impl StaticScene {
             clear_color: [0., 0., 0., 1.],
             flags: self.flags,
         };
-        let frame = surface.plan(g, obs, self.frame_capabilities(), record)?;
+        let frame = surface.plan(g, obs, self.frame_capabilities(), None, record)?;
         // Read committed poses only. Projected fields already supply a focused
         // observation and must never display this renderer's local simulation.
         let local =

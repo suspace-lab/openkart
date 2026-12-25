@@ -179,6 +179,7 @@ struct BoostHud {
 
 #[derive(Default)]
 pub struct HudRenderer {
+    pub(crate) story_failure_age_ms: Option<u32>,
     minimap: Option<MinimapHud>,
     ui: Option<UiHud>,
     ghost_markers: Vec<(u32, Option<u32>)>,
@@ -382,6 +383,11 @@ impl HudRenderer {
     }
 
     pub(crate) fn update_story(&mut self, mission: &crate::story::Mission, now: u32) {
+        self.story_failure_age_ms = mission
+            .report
+            .finish_ms
+            .filter(|_| mission.report.passed == Some(false))
+            .map(|finish| now.saturating_sub(finish));
         if let Some(ui) = &mut self.ui {
             ui.story.update(mission, now);
             self.zone_action_ms = mission
@@ -565,6 +571,7 @@ impl HudRenderer {
         participant_names: &[String],
     ) -> Result<Self, String> {
         let item_mode = dashboard.item_mode;
+        let story = dashboard.story.is_some();
         let stay = dashboard.story.is_some_and(|m| m.report.kind == "StayZone");
         let ui = load_ui_hud(
             renderer,
@@ -632,6 +639,7 @@ impl HudRenderer {
                 openkart_race_hud::document::LAP_ACTIONS
                     .into_iter()
                     .filter(|&name| name != "5lap")
+                    .chain(story.then_some("retire"))
                     .filter_map(|name| {
                         scene::load_feedback_action(renderer, client, session, name)
                             .map(|scene| (name, scene))
@@ -674,7 +682,14 @@ impl HudRenderer {
     ) -> Result<(), String> {
         #[cfg(feature = "perf-timing")]
         let _timing = crate::perf_timing::Span::start("hud_prepare");
-        let presentation = frame.hud;
+        let mut presentation = frame.hud;
+        // A retirement uses its own action in place of the finish-line banner.
+        // Keep the frame's hidden instruments and letterbox through the hold.
+        let retire = self.story_failure_age_ms.and_then(|_| {
+            let finish = presentation.finish.as_mut()?;
+            finish.stage = openkart_race_hud::finish::FinishStage::Racing;
+            finish.finish_at_ms.map(|start| ("retire", start))
+        });
         let mut request_gauge_full = false;
         let gauge_full_revision = obs.gauge_full_after(self.last_gauge_full_revision);
         if let Some(start) = &mut self.classic_start {
@@ -687,6 +702,7 @@ impl HudRenderer {
         let lap_action = obs
             .lap_action
             .filter(|_| actions == ActionWindows::Visible && !obs.finished);
+        let lap_action = retire.or(lap_action);
         for (name, scene) in &mut self.lap_scenes {
             scene.update_feedback(
                 renderer,
@@ -710,7 +726,7 @@ impl HudRenderer {
                 renderer,
                 now,
                 obs.wrong_way_since
-                    .filter(|_| actions != ActionWindows::Hidden),
+                    .filter(|_| actions != ActionWindows::Hidden && retire.is_none()),
             )?;
         }
         if let Some(ui) = &mut self.ui {

@@ -59,6 +59,22 @@ impl BevyRenderer {
         Ok(())
     }
 
+    /// Emit the same camera and rider edges as a failed scenario rule.
+    /// An early verdict must never be recorded as a completed lap.
+    pub fn begin_story_failure(&mut self, session: u32, race: u32) -> Result<(), RuntimeError> {
+        crate::race_lifecycle::edit_driver_local(
+            &mut *self.main_world()?,
+            session,
+            race,
+            |driver| {
+                driver.camera_mode = 2;
+                driver.finish_motion =
+                    openkart_race_hud::finish::FinishOutcome::MissedTarget.rider_motion();
+                Ok(())
+            },
+        )
+    }
+
     pub fn story_item_eligible(&mut self, session: u32, race: u32) -> Result<bool, RuntimeError> {
         crate::race_lifecycle::closed::with_driver(
             &mut *self.main_world()?,

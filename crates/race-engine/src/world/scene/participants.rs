@@ -83,6 +83,7 @@ impl Projection {
 pub struct Participants {
     field: Option<Entity>,
     pub(crate) story: Option<(u32, u32)>,
+    pub(crate) pending_results: Vec<(u32, openkart_race_hud::finish::FinishOutcome)>,
     bindings: Vec<Binding>,
     effects: Vec<(usize, crate::race_fx::BoosterTimeline)>,
     hidden: std::collections::BTreeSet<u32>,
@@ -98,6 +99,7 @@ impl Participants {
             && (1..count).all(|actor| self.contains(actor))
     }
     pub fn reset(&mut self) {
+        self.pending_results.clear();
         self.hidden.clear();
         for (_, timeline) in &mut self.effects {
             timeline.reset();
@@ -384,6 +386,7 @@ fn bind(
     model.instance.participants = Some(Participants {
         field,
         story: None,
+        pending_results: Vec::new(),
         bindings: roster,
         effects: timelines,
         hidden: Default::default(),
@@ -437,7 +440,7 @@ pub(crate) struct ParticipantPreparation<'w, 's> {
         (
             &'static super::Model,
             &'static super::SceneAssets,
-            &'static super::SceneInstance,
+            &'static mut super::SceneInstance,
             &'static super::ViewPacket,
         ),
     >,
@@ -455,9 +458,9 @@ impl ParticipantPreparation<'_, '_> {
             .models
             .get(&view)
             .ok_or_else(|| error("Stale participant view"))?;
-        let (identity, assets, instance, packet) = self
+        let (identity, assets, mut instance, packet) = self
             .models
-            .get(entity)
+            .get_mut(entity)
             .map_err(|_| error("Stale participant view"))?;
         if instance.race_enabled && instance.race_paused && !instance.race_sampled {
             return Ok(());
@@ -512,6 +515,15 @@ impl ParticipantPreparation<'_, '_> {
                 ),
             }
             .ok_or_else(|| error("Unadmitted participant presentation"))?;
+            if let Pose::Fleet(slot) = pose {
+                if let Some((_, outcome)) = participants
+                    .pending_results
+                    .iter()
+                    .find(|(id, _)| *id == slot)
+                {
+                    input[9] = outcome.rider_motion() as f64;
+                }
+            }
             if !matches!(pose, Pose::Driver(_)) {
                 input[6] = (flags & 1) as f64;
             }
@@ -526,7 +538,7 @@ impl ParticipantPreparation<'_, '_> {
                 super::ModelRef {
                     session,
                     assets,
-                    instance,
+                    instance: &instance,
                     view: packet,
                 }
                 .preparation_domains(),
@@ -544,6 +556,15 @@ impl ParticipantPreparation<'_, '_> {
                 .get_mut(actor)
                 .map_err(|_| error("Stale actor"))?
                 .input = input;
+        }
+        // A second view or a held result must not restart a result motion.
+        if !participants.pending_results.is_empty() {
+            instance
+                .participants
+                .as_mut()
+                .unwrap()
+                .pending_results
+                .clear();
         }
         Ok(())
     }

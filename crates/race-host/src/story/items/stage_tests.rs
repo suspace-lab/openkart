@@ -192,3 +192,54 @@ fn p3563_stage_items() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn story_cubes_keep_their_own_prize_across_ranks_and_respawns() -> Result<(), String> {
+    use game::test_fixtures::{fixed_destination, racer};
+    let path = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
+    for team in [false, true] {
+        let (_, draws) = crate::item_tables::field_pool(pack.prepared.as_mut().unwrap(), team)?;
+        assert_eq!(draws.names().any(|s| s == Angel.name()), team);
+        assert!(!draws.tiers[0].iter().any(|s| s == Booster.name()));
+        assert!(draws.tiers[3].iter().any(|s| s == Booster.name()));
+    }
+
+    let mut items = pack.story_mission("chapter2:19")?.items.unwrap();
+    assert_eq!(items.cube_pool.len(), 8);
+    assert_eq!(items.bank.rules.karts.len(), 4);
+    items.bank.rules.cubes = vec![[1e6; 3]; 10];
+    for (cube, expected) in [(3, Angel), (8, Booster)] {
+        items.bank.rules.cubes[cube] = [0.; 3];
+        items.reset();
+        let mut step = 1;
+        for rank in 1..=4 {
+            let cars: [_; 4] = std::array::from_fn(|i| {
+                racer(
+                    i as u8,
+                    if i < rank {
+                        600. * i as f64
+                    } else {
+                        -600. * i as f64
+                    },
+                )
+            });
+            items.game.cars[0] = Default::default();
+            items.game.rng = rank as u32 * 103;
+            items.game.tick(
+                &items.bank.rules,
+                &cars,
+                16 * step as u32,
+                step,
+                0,
+                fixed_destination,
+            )?;
+            assert_eq!(items.game.cars[0].slot, Some(expected));
+            assert!(items.game.ready[cube] > step);
+            step = items.game.ready[cube];
+        }
+        items.bank.rules.cubes[cube] = [1e6; 3];
+    }
+    Ok(())
+}

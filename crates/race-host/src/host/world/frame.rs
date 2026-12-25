@@ -21,6 +21,7 @@ impl RaceSurface {
         renderer: &mut BevyRenderer,
         obs: &FrameObservation,
         overlays: FrameCapabilities,
+        story_failure_age_ms: Option<u32>,
         (new_record, best_ms): (bool, Option<u32>),
     ) -> Result<NormalRaceFrame, RuntimeError> {
         let mut frame = renderer.normal_race_frame(
@@ -43,6 +44,7 @@ impl RaceSurface {
                 boost_blur: self.video.boost_blur,
                 antialiasing: self.video.antialiasing,
                 hud_screen_visible: true,
+                story_failure_age_ms,
                 ..Default::default()
             },
         )?;
