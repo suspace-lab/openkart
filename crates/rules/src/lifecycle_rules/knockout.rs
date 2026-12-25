@@ -12,6 +12,15 @@ struct KnockoutParticipant {
     rank: Option<f64>,
 }
 
+impl KnockoutParticipant {
+    fn new(id: usize, lap: f64, rank: Option<f64>) -> Result<Self, String> {
+        if lap < 0. || lap.fract() != 0. {
+            return Err(err("Invalid knockout participant route"));
+        }
+        Ok(Self { id, lap, rank })
+    }
+}
+
 pub struct KnockoutRow {
     pub id: Option<f64>,
     pub lap: Option<f64>,
@@ -121,20 +130,10 @@ fn validate_knockout_roster(
             let lap = row
                 .lap
                 .ok_or_else(|| err("Knockout participant lap missing"))?;
-            if id < 0.
-                || id >= count as f64
-                || id.fract() != 0.
-                || lap < 0.
-                || lap.fract() != 0.
-                || !seen.insert(id as usize)
-            {
+            if id < 0. || id >= count as f64 || id.fract() != 0. || !seen.insert(id as usize) {
                 return Err(err("Invalid knockout participant route"));
             }
-            Ok(KnockoutParticipant {
-                id: id as usize,
-                lap,
-                rank: row.rank,
-            })
+            KnockoutParticipant::new(id as usize, lap, row.rank)
         })
         .collect()
 }
@@ -189,6 +188,13 @@ impl Knockout {
             complete: false,
         }
     }
+    pub fn reset(&mut self) {
+        self.retired.clear();
+        self.threshold = 1.;
+        self.failed = false;
+        self.complete = false;
+    }
+
     pub fn diagnostics(&self) -> KnockoutSnapshot {
         KnockoutSnapshot {
             retired: self.retired.clone(),
@@ -264,6 +270,42 @@ impl Knockout {
         }
         Ok(())
     }
+    /// Story progress in slot order (local first), as (lap, continuous distance).
+    /// A retired racer remains in the roster but takes no active place.
+    pub fn update_from_progress(&mut self, progress: &[(f64, f64)]) -> Result<(), String> {
+        let &(lap, _) = progress
+            .first()
+            .ok_or("Invalid knockout participant roster")?;
+        if !self.plan(lap)? {
+            return Ok(());
+        }
+        if progress.len() != self.count {
+            return Err(err("Invalid knockout participant roster"));
+        }
+        let mut rows = progress
+            .iter()
+            .enumerate()
+            .map(|(id, &(lap, _))| KnockoutParticipant::new(id, lap, None))
+            .collect::<Result<Vec<_>, _>>()?;
+        if matches!(self.mode, KnockoutMode::Rank) {
+            // Higher slots win exact ties, including in the reported retirement order.
+            rows.sort_unstable_by(|a, b| {
+                progress[b.id]
+                    .1
+                    .total_cmp(&progress[a.id].1)
+                    .then_with(|| b.id.cmp(&a.id))
+            });
+            for (place, row) in rows
+                .iter_mut()
+                .filter(|row| !self.retired.contains(&row.id))
+                .enumerate()
+            {
+                row.rank = Some(place as f64);
+            }
+        }
+        self.update(lap, &rows)
+    }
+
     pub fn apply_update(&mut self, update: KnockoutUpdate, started: bool) -> Result<(), String> {
         if !started && !self.plan(update.lap)? {
             return Ok(());
@@ -282,10 +324,7 @@ impl Knockout {
 
         match command {
             KnockoutCommand::Reset => {
-                self.retired.clear();
-                self.threshold = 1.;
-                self.failed = false;
-                self.complete = false;
+                self.reset();
                 Ok(None)
             }
             KnockoutCommand::Plan(lap) => self.plan(lap).map(Some),
@@ -297,3 +336,6 @@ impl Knockout {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

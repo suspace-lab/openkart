@@ -342,4 +342,16 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 - [旧课程阶段](../crates/race-engine/src/race/lifecycle_rules/story/phases.rs)传入发车时刻与比赛计时起点，执行教学和完赛动作，继续负责圈数、提示和结果发布。正式剧情仍由 `Mission::update` 判胜。
 - [规则测试](../crates/rules/src/lesson/course/tests.rs)直接验证目标、同帧优先级及计时边界。[引擎测试](../crates/race-engine/src/race/lifecycle_rules/story.rs)保留输入解码、车辆加速器记录、驾照专属标志、回放偏移及结算动作。详见[课程保留清单](course-rules.zh-CN.md)。
 
-B6.3 单独核对同距离排名和追逐条件。
+## B6.3.1　正式剧情淘汰赛排名
+
+[Mission::update](../crates/race-host/src/story.rs)按车位采集圈数和连续距离，本车为 0，录像对手从 1 开始。[Knockout::update_from_progress](../crates/rules/src/lifecycle_rules/knockout.rs)依据规则自身的淘汰名单计算名次，沿用既有判胜逻辑。`report.retired` 只接收结果。重开直接调用 `Knockout::reset`，清空淘汰名单和胜负标志，淘汰圈数恢复为 1。
+
+| 模式 | 判定顺序 |
+| --- | --- |
+| 共同 | 已有结果不再改变。本车圈数超过总圈数时先判完成，所以本车和对手同帧过线时本车完成 |
+| `rank` | 连续距离从大到小排，沿用 `f64::total_cmp`。相等时车位编号大的在前。已淘汰车辆仍在名单内，不占名次。仍在比赛的对手过线则本车失败。否则按排名顺序淘汰落后于本车的对手，本车第一时完成 |
+| `lap` | 无需排序。未淘汰的车中，只有一辆圈数不超过当前阈值时，淘汰该车并推进一次阈值。本车被淘汰即失败。即使只剩本车，也要过线才完成 |
+
+[规则测试](../crates/rules/src/lifecycle_rules/knockout/tests.rs)覆盖同距、淘汰顺序、名次连续性、已淘汰对手过线、逐圈淘汰、重开和无效输入。[实包测试](../crates/race-host/src/story/outcomes.rs)用 `chapter1:11:0` 加载录像并模拟本车完赛，重开后比较完整报告。此项只验证关卡接入和结算。
+
+[旧课程驱动](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs)仍按输入顺序处理同距，经 `apply_update` 传入已有名次，共用淘汰判定。仓库内只找到测试建立旧绑定。后续退役时无需把这个顺序引入正式剧情。[回放榜单](../crates/race-hud/src/rank.rs)的完赛时间排序和[车队课程](../crates/rules/src/scenario_ai/course.rs)的同帧过线登记继续独立。追逐与逃脱留到 B6.3.2 查证。

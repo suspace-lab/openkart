@@ -22,7 +22,7 @@ pub(crate) const CHECKPOINT_CUE: (u32, u32) = (u32::MAX, u32::MAX);
 
 use openkart_rules::lifecycle_rules::{
     checkpoint::{Checkpoint, CheckpointConfig, CheckpointRequest, CheckpointSurface},
-    knockout::{Knockout, KnockoutConfig, KnockoutRow, KnockoutUpdate},
+    knockout::{Knockout, KnockoutConfig},
 };
 use openkart_rules::scenario_ai::{ScenarioObservation, ScenarioRequest};
 use serde::Serialize;
@@ -200,8 +200,7 @@ impl Mission {
             r.reset()?
         }
         if let Some(k) = &mut self.knockout {
-            use openkart_rules::lifecycle_rules::knockout::KnockoutRequest;
-            k.apply(KnockoutRequest::from_wire(&json!({"op":"reset"})))?;
+            k.reset();
         }
         if let Some(cp) = &mut self.checkpoint {
             cp.apply(CheckpointRequest::from_wire(&json!({"op":"reset"})))?;
@@ -396,34 +395,13 @@ impl Mission {
             }
         }
         if let Some(ko) = &mut self.knockout {
-            let mut cars = vec![(0usize, obs.lap as f64, obs.continuous_distance)];
+            let mut progress = Vec::with_capacity(self.rivals.len() + 1);
+            progress.push((obs.lap as f64, obs.continuous_distance));
             for (i, r) in self.rivals.iter_mut().enumerate() {
                 let route = route_progress(session, i, r, time)?;
-                cars.push((i + 1, route[1], route[4]));
+                progress.push((route[1], route[4]));
             }
-            cars.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| b.0.cmp(&a.0)));
-            let mut rank = 0;
-            let rows = cars
-                .iter()
-                .map(|&(id, lap, _)| {
-                    let place = rank;
-                    if !self.report.retired.contains(&id) {
-                        rank += 1;
-                    }
-                    KnockoutRow {
-                        id: Some(id as f64),
-                        lap: Some(lap),
-                        rank: Some(place as f64),
-                    }
-                })
-                .collect();
-            ko.apply_update(
-                KnockoutUpdate {
-                    lap: obs.lap as f64,
-                    rows: Some(rows),
-                },
-                false,
-            )?;
+            ko.update_from_progress(&progress)?;
             let state = ko.diagnostics();
             self.report.retired = state.retired;
             if state.failed {
