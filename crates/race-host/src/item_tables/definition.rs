@@ -152,6 +152,48 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    // Native state numbers index the document in order. Check that order
+    // independently of the production variant selection and phase aliases.
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn p3563_lockdown_variants_and_area_ufo_states() -> Result<(), String> {
+        let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+        let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+        let rockets = table(&mut client, "lockdownRocket")?;
+        let states = rows(&rockets, "state")
+            .map(|row| attr(row, "name").unwrap())
+            .collect::<Vec<_>>();
+        // GoItemLockdownRocket adds 12 to the state index for item 117.
+        for index in [0, 1] {
+            assert_eq!(
+                [4, 5, 6, 10, 11].map(|state| states[index * 12 + state]),
+                ["Balloon", "CountDown", "SetEmp", "AffectMain", "AffectSub"],
+            );
+            let profile = Profile::new("lockdownRocket", index, &rockets);
+            let d = parse("lockdownRocket", &[profile])?;
+            assert_eq!(d.radius, 15.);
+            assert_eq!(
+                ["use", "small", "countdown", "set", "hit", "sub"].map(|stage| d.life(stage)),
+                [1500, 1000, 500, 1000, 2000, 3000],
+            );
+        }
+        let area = table(&mut client, "areaUfo")?;
+        let states = rows(&area, "state")
+            .map(|row| attr(row, "name").unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            [1, 3, 4, 5].map(|state| states[state]),
+            ["Affect", "BobusAffect", "HeadBandAffect", "AreaAffect"],
+        );
+        let d = parse("areaUfo", &[Profile::new("areaUfo", 0, &area)])?;
+        assert_eq!((d.radius, d.blast), (10., 10.));
+        assert_eq!(
+            ["hit", "bonus", "headband", "area"].map(|stage| d.life(stage)),
+            [3000, 3000, 1500, 1000],
+        );
+        Ok(())
+    }
+
     fn doc(states: &[(&str, &str, &str)]) -> Value {
         json!({"children": states.iter().map(|&(state, life, size)| json!({
             "name":"state", "attributes":[

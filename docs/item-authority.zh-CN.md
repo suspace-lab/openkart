@@ -106,7 +106,7 @@ P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用
 [RaceItems::load_gear](../crates/race-host/src/item_media.rs) 根据道具池、赛车转换、开局赠送和奖励确定需要的道具。[剧情](../crates/race-host/src/story/items.rs)可另行加载 NPC 指定道具。两者都调用 `RaceItems::load_items`，跳过已加载的定义和由车辆推进系统处理的两种氮气。
 
 1. [definition::Profile](../crates/race-host/src/item_tables/definition.rs) 按原始状态名分别计数，选中当前变体对应的行，保留文件顺序。选完才合并别名，例如 `Affect` 和 `StateAffect` 都映射为命中。
-2. `definition::parse` 读取时间、半径和水苍蝇发射参数，调用规则核心校验。`waterbombFly` 的飞行时间取自本体，倒计时取自 `timeFlyBomb` 的 `Use`。路障导弹 `blockRocket` 只借用 `block` 的命中阶段。
+2. `definition::parse` 读取时间、半径和水苍蝇发射参数，调用规则核心校验。`waterbombFly` 的飞行时间取自本体，倒计时取自 `timeFlyBomb` 的 `Use`。当前路障导弹 `blockRocket` 借用 `block` 的命中阶段。P3563 的实际装配差异见 A10.4.3。
 3. [item_motion](../crates/race-host/src/item_motion.rs) 读取受击控制器 `firedkart` 和 `AfterBoost`。控制器存放在模型文件中，会改变车辆运动，其内容和节点编号进入[房间摘要](../crates/race-host/src/item_digest.rs)。`waterbombFly` 使用附着炸弹的受击动作，路障导弹使用导弹自己的动作。
 4. [visuals](../crates/race-host/src/item_media/visuals.rs) 绑定模型和屏幕特效，[audio](../crates/race-host/src/item_media/audio.rs) 绑定音效及收听对象。音效还会读取瞄准、预警等专用状态，沿用可乐导弹的数字音效键。
 
@@ -383,9 +383,35 @@ Ex 复用现有行驶倍率。雪人和油迹同时生效时目标为 0.25。倍
 | honeyBee（132） | `0x722379` | `0x722C36` |
 | pantherRocket（136） | `0x72A304` | `0x72B11E` |
 
-**保留原处理。** 封锁导弹（104）在状态 4 先检查 `GoPlayKart`（`0xA94A59`）。普通剧情车继承该类，成功分支从 `0xA94B2D` 跳到 `0xA94BDA`，跳过后面的 NPC 限速。不能仅凭 `0xA94BD5` 和 `0xA95EE5` 的减半与翻倍推断普通关副目标的实际反应。区域飞碟（26）和方块导弹（117）也缺少相同限速依据。这三种减速仍沿用行驶倍率。Ex、玩家和直连房间沿用各自的驾驶规则。
+**范围。** 封锁导弹副目标（104）、路障导弹（117，也称方块导弹）和区域飞碟（26）仍沿用行驶倍率。状态 4 对应气球减伤，副目标对应状态 11，详见 A10.4.3。Ex、玩家和直连房间沿用各自的驾驶规则。
 
 [车队测试](../crates/rules/src/scenario_ai/context_tests.rs)覆盖七种道具的低速、超速和到期，以及重复事件、交错恢复、加速器、EMP 和 Ex 叠加。[剧情测试](../crates/race-host/src/story/items/motion.rs)使用 P3563 定义，在 `Castle_Episode1:5:0` 定向施加普通飞碟及五种减速道具，检查首辆 NPC 达到巡航速度后受击仍能行驶且车速减半。定向命中不代表关卡自然抽取结果。
+
+## A10.4.3 封锁导弹、路障导弹与区域飞碟
+
+**结论。** 104 和 117 可以共用发射、倒计时、布设与分目标结算。三种道具均无充分依据加入 A10.4.2 的普通剧情车限速规则。这次只核对 P3563 CN 的静态调用和实际资源，保留现有玩法。以下为后续对齐依据，未在原版实机逐帧验证。
+
+### 104 和 117 共用封锁导弹流程
+
+- **创建。** `0x8B30E1` 将 `blockRocket` 登记为 117。`0xC13552` 的编号分派中，104 和 117 分别在 `0xC13DF9`、`0xC1430B` 构造 `GoItemLockdownRocket`。117 在 `0xC14362` 选择变体 1。另一入口 `0xD546EC` 也共用构造，`0xD5473A` 单独检查 117。`0xA91D09` 将变体偏移设为 12，`0xABA495` 把偏移加到状态号上读取资源。
+- **阶段。** `item/lockdownRocket/item.bml` 两组状态均为瞄准、飞行 1500 ms，未被防御或气球减伤时倒计时 500 ms、布设 1000 ms，半径 15。状态 6 的接触处理分别创建主目标 10（`0xA935B6`）、发射者 9（`0xA937B6`）、防御 7/8 或副目标 11（`0xA93BF3`）。主目标 `AffectMain` 持续 2000 ms，副目标 `AffectSub` 持续 3000 ms。
+- **更正状态 4。** `0xA95758` 的第 4 号入口 `0xA94A38` 对应 `Balloon`（1000 ms）。此处的上限减半（`0xA94BD5`）和退出时翻倍（`0xA95EE5`）不能用于解释副目标。普通剧情车在 `0xA95B3A` 读取气球概率参数，剧情创建传零时走状态 5 进入倒计时。
+- **副目标驾驶。** 状态 11 进入 `0xA953CD`，同一目标和状态重复命中增加计数，最后一次退出才恢复（`0xA95736`、`0xA963D0`）。Ex 在 `0xA956F9` 将加速度系数 `+0x634` 置 0，在 `0xA9666F` 恢复为 1。该值参与正常加速、加速器和行驶倍率回升（`0xB63DE7`、`0xB63F10`、`0xB63CFC`），没有直接将车速减半。普通剧情车继承 `GoPlayKart`，先匹配该类并写入 `+0xBC4`（`0xA956C3`、`0xA96628`），跳过后面的 `+0x1024` 写入。普通路线行驶读取的是 `+0x1024`（`0xCA0EAC`、`0xCA0F55`），尚未证实它使用 `+0xBC4`。
+
+**OpenKart 差异。** [资源选择](../crates/race-host/src/item_tables.rs)和[阶段解析](../crates/race-host/src/item_tables/definition.rs)将 117 选为 `rocket` 第四组加 `block` 的 `Affect`。它的普通命中减速 1000 ms，气球动作 200 ms。[比赛核心](../crates/rules/src/race_items/mod.rs)只给 104 开启倒计时和范围结算。[剧情分发](../crates/race-host/src/story/items/motion.rs)把 104 副目标和 117 普通命中都交给[车队](../crates/rules/src/scenario_ai/mod.rs)按独立事件乘 0.5。后续先让 117 复用 104 的流程，保留编号和资源变体，核对防御、奖励、动作与音效。再单独处理 Ex 副目标的加速和重叠解除，普通剧情车先验证驾驶读取路径。
+
+### 区域飞碟（26）
+
+`0xABDA3C`、`0xABDCD8` 分派进入和退出。主目标状态 1、奖励状态 3（资源拼写 `BobusAffect`）共用减速分支，半径 10、持续 3000 ms。范围接触创建状态 5（`0xABCF96`、`0xABD194`），持续 1000 ms。状态 4 为头饰反应。
+
+| 驾驶类型 | 主目标与奖励 | 范围内车辆 |
+| --- | --- | --- |
+| Ex | 目标倍率乘 0.5，结束乘 2（`0xABD91D`、`0xABDB6D`） | 同一倍率操作（`0xABDA00`、`0xABDC6B`） |
+| 普通剧情车匹配的玩家分支 | `+0xBA0` 乘 4，结束除以 4（`0xABD8D5`、`0xABDB17`） | 同样修改该字段（`0xABD9A2`、`0xABDC15`），另在 `0xABD9B8` 写入 `+0xB8C` |
+
+[范围判定和续期](../crates/rules/src/race_items/area_ufo.rs)保留独立职责。现有两种剧情车都用行驶倍率，Ex 的倍率方向与原版一致。普通路线驾驶未确认读取上述玩家字段，也未发现普通飞碟的上限写入路径。不能把字段乘 4 直接换算为车速变为四分之一。
+
+**验证范围。** [资源测试](../crates/race-host/src/item_tables/definition.rs) `p3563_lockdown_variants_and_area_ufo_states` 直接检查两组状态顺序、时长与半径，独立于当前 117 的生产选表。该测试不代表 117 已接入封锁导弹流程。现有剧情测试 `npc_area_deadline_uses_race_time` 验证 OpenKart 的范围续期和 EMP 行为。
 
 ## 其他道具的判定边界
 
