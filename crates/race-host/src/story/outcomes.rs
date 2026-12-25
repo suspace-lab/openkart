@@ -512,3 +512,57 @@ fn simultaneous_story_finish_uses_the_local_crossing_only_on_the_verdict_tick() 
     }
     session.try_end()
 }
+
+#[test]
+#[ignore = "requires the P3563 CN client pack"]
+fn story_p3563_vehicle_contacts_reach_player_physics() -> Result<(), String> {
+    let root = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
+    for id in ["chapter2:3:0", "chapter_NewChina2:8:0"] {
+        let (pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+        let mut race = load(pack, &catalog, id, None)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        for tick in 0..=250 {
+            s.advance(f64::from(tick * TICK_MS), &[])?;
+            m.update(&mut s)?;
+        }
+        let fleet = s.story_fleet.unwrap();
+        let observe = |s: &mut HeadlessSession| -> Result<Value, String> {
+            let reply = s
+                .engine
+                .story_fleet_command(fleet, r#"{"op":"observe"}"#)
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::from_str::<Value>(&reply).unwrap()["result"][0].clone())
+        };
+        let npc = observe(&mut s)?;
+        assert!(npc["contactAt"].is_null(), "{id} already in contact");
+        let pos = &npc["position"];
+        // Set up a closing pair after the player step, before Mission::update.
+        // The NPC follows the real course and the impulse must reach the live kart.
+        s.advance(f64::from(251 * TICK_MS), &[])?;
+        let ahead = |axis: &str| {
+            pos[axis].as_f64().unwrap()
+                + npc["velocity"][axis].as_f64().unwrap() * f64::from(TICK_MS) / 1000.
+        };
+        let body = [ahead("x") - 1., ahead("z"), -ahead("y"), 80., 0., 0.];
+        s.engine
+            .simulation_write(s.session, 1, 0, 0, 0, &body)
+            .map_err(|e| e.to_string())?;
+        m.update(&mut s)?;
+        assert_eq!(observe(&mut s)?["contactAt"], 0, "{id}");
+        let read =
+            |s: &mut HeadlessSession| s.engine.simulation_read(s.session, 1, 0, 0, 3, 3).unwrap();
+        let velocity = read(&mut s);
+        assert_ne!(velocity, &body[3..], "{id}");
+        m.update(&mut s)?;
+        assert_eq!(read(&mut s), velocity);
+        s.advance(f64::from(252 * TICK_MS), &[])?;
+        m.update(&mut s)?;
+        assert_eq!(
+            observe(&mut s)?["contactAt"],
+            s.last.elapsed_ms as u32,
+            "{id}"
+        );
+    }
+    Ok(())
+}

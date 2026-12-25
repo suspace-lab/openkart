@@ -624,6 +624,7 @@ impl StoryItems {
         s: &mut NativeSession<E>,
         id: u32,
         others: &[Value],
+        eligible: bool,
         stats: &mut Stats,
     ) -> Result<(), String> {
         let now = s.last.elapsed_ms as u32;
@@ -635,11 +636,6 @@ impl StoryItems {
         }
         let mut field = Vec::with_capacity(self.bank.rules.karts.len());
         let mut routes = [0; 8];
-        let eligible = !s.last.finished
-            && !s.last.reset_kart_action
-            && s.engine
-                .story_item_eligible(s.session, s.race)
-                .map_err(|e| e.to_string())?;
         for i in 0..self.bank.rules.karts.len() {
             let (pos, anchor, distance, pressed, route) = if i == 0 {
                 let f = &s.last;

@@ -75,12 +75,16 @@ impl BevyRenderer {
         )
     }
 
-    pub fn story_item_eligible(&mut self, session: u32, race: u32) -> Result<bool, RuntimeError> {
+    pub fn story_interaction(
+        &mut self,
+        session: u32,
+        race: u32,
+    ) -> Result<(bool, bool), RuntimeError> {
         crate::race_lifecycle::closed::with_driver(
             &mut *self.main_world()?,
             session,
             race,
-            |driver| Ok(driver.interaction && driver.reset_phase == 0.),
+            |driver| Ok(driver.story_interaction()),
         )
     }
 

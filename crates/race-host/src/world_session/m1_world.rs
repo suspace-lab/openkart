@@ -889,7 +889,7 @@ fn item_parameters_drive_story_and_grid_boosts() -> Result<(), String> {
             let f = grid.advance(&[input])?[0];
             native.advance(tick as f64 * TICK_MS as f64, &edges)?;
             if tick >= 205 {
-                story.step(&mut native, 0, &[], &mut stats)?;
+                story.step(&mut native, 0, &[], true, &mut stats)?;
                 assert_eq!(story.bank.media.view.capacity[0], 3);
                 assert_eq!(grid.items().unwrap().presentation().capacity[0], 3);
                 assert_eq!(native.last.velocity, f.velocity, "{item:?} tick {tick}");

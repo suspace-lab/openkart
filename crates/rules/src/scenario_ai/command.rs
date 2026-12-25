@@ -69,62 +69,20 @@ impl ScenarioFleet {
                 drop(actors);
                 self.info_with(access, w).map(ScenarioReply::Info)
             }
-            ScenarioCommand::StoryTick(time) => {
-                let mut actors = access.phase(&self.actors)?;
-                let time = time?;
-                for (index, a) in actors.iter_mut().enumerate() {
-                    if time < a.stun_until
-                        || time < a.fallback_stop_until && a.speed_effects.is_empty()
-                    {
-                        a.stuck = Some(time);
-                        a.stuck_position = a.shared.state.position;
-                        a.last = Some(time);
-                        a.shared.state.speed = 0.;
-                        a.shared.state.velocity = V::default();
-                    } else {
-                        a.update(&self.config, w, index, time, 0, false)?
-                    }
-                }
-                for a in actors.iter_mut() {
-                    a.course(&self.config, time, w)?
-                }
-                for a in actors.iter_mut() {
-                    a.shared.register_obstacles(w)?;
-                    a.previous = a.shared.state.position.course();
-                }
-                drop(actors);
-                self.observe_with(access, w)
-                    .map(ScenarioReply::Observations)
-            }
-            ScenarioCommand::DiagnosticHook {
+            ScenarioCommand::StoryTick {
                 time,
-                base,
-                stage,
-                stop,
+                racing,
+                interaction,
             } => {
-                let mut actors = access.phase(&self.actors)?;
-                let time = time?;
-                let base = base?;
-                match stage? {
-                    0 => {
-                        for (index, a) in actors.iter_mut().enumerate() {
-                            a.update(&self.config, w, index, time, base, stop)?
-                        }
-                    }
-                    1 => {
-                        for a in actors.iter_mut() {
-                            a.course(&self.config, time, w)?
-                        }
-                    }
-                    2 => {
-                        for a in actors.iter_mut() {
-                            a.shared.register_obstacles(w)?;
-                            a.previous = a.shared.state.position.course();
-                        }
-                    }
-                    _ => return Err("Invalid scenario diagnostic stage"),
-                };
-                drop(actors);
+                let now = time?;
+                // Mission time is relative to GO. A second input delivery can
+                // observe the same instant without advancing the fleet again.
+                if self.contacts_at != Some(now) {
+                    let mut actors = access.phase(&self.actors)?;
+                    self.drive_all(&mut actors, w, now, 0, false)?;
+                    self.update_courses(&mut actors, w, now)?;
+                    self.finish_step(&mut actors, w, now, 0, racing && now > 0, interaction)?;
+                }
                 self.observe_with(access, w)
                     .map(ScenarioReply::Observations)
             }

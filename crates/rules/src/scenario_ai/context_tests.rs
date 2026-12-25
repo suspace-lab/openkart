@@ -116,12 +116,10 @@ fn school_rival_uses_authored_grid_and_first_finish() {
 
         let before = fleet.info().unwrap();
         assert!(!before.goals_met && !before.failed);
-        let tick =
-            |now| json!({"op":"diagnostic-hook","stage":0,"time":now,"base":8000,"stop":false});
-        let frozen = fleet.command(&tick(999)).unwrap();
-        assert_eq!(frozen[0]["speed"], 0.);
-        let released = fleet.command(&tick(1016)).unwrap();
-        assert!(released[0]["speed"].as_f64().unwrap() > 0.);
+        run_hook(&mut fleet, 0, 999, 8000, 1).unwrap();
+        assert_eq!(fleet.observe().unwrap()[0].speed, 0.);
+        run_hook(&mut fleet, 0, 1016, 8000, 1).unwrap();
+        assert!(fleet.observe().unwrap()[0].speed > 0.);
 
         let win = fleet
             .command(&json!({"op":"finish","time":9000,"local":true}))
@@ -361,17 +359,50 @@ fn item_route_samples_use_native_coordinates() {
     .unwrap();
 }
 
+fn incoming_player() {
+    let body = [
+        -1., 0., 0., 10., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 1., 0.,
+    ];
+    core::buffer(1, 0, 0, 0, body.len(), Some(&body)).unwrap();
+    core::buffer(1, 0, 0, 256, 3, Some(&[100., 0.7, 1.4])).unwrap();
+}
+
+#[test]
+fn story_tick_applies_player_impulse_once_and_starts_push_on_next_drive() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        incoming_player();
+        let tick = |time, racing, interaction| {
+            json!({
+                "op":"story-tick", "time":time, "racing":racing, "interaction":interaction
+            })
+        };
+        let speed = || core::buffer(1, 0, 0, 3, 1, None).unwrap()[0];
+        fleet.command(&tick(0, false, true)).unwrap();
+        fleet.command(&tick(10, true, false)).unwrap();
+        assert_eq!(speed(), 10.);
+        let hit = fleet.command(&tick(20, true, true)).unwrap();
+        assert_eq!(fleet.contacts, 1);
+        assert!((speed() - 3.).abs() < 1e-4);
+        assert_eq!(hit[0]["contactAt"], 0);
+        fleet.command(&tick(20, true, true)).unwrap();
+        assert_eq!(fleet.contacts, 1);
+        let next = fleet.command(&tick(30, true, true)).unwrap();
+        assert_eq!(next[0]["contactAt"], 30);
+        assert_eq!(fleet.contacts, 2);
+        fleet.command(&tick(40, false, true)).unwrap();
+        assert_eq!(fleet.contacts, 2);
+    });
+}
+
 #[test]
 fn player_impulses_repeat_but_do_not_refresh_the_route_push() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
         // A player one metre to the left, driving into an equal-mass stationary NPC.
-        let body = [
-            -1., 0., 0., 10., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 1., 0.,
-        ];
-        core::buffer(1, 0, 0, 0, body.len(), Some(&body)).unwrap();
-        core::buffer(1, 0, 0, 256, 3, Some(&[100., 0.7, 1.4])).unwrap();
+        incoming_player();
         let config = fleet.config.clone();
         for (tick, expected_speed) in [(100, 3.), (125, 0.9)] {
             core::with_ecs_world(|world| {
@@ -464,6 +495,7 @@ fn fleet_only_pairs_moving_ex_cars_and_does_not_restart_same_contact() {
                 let mut actors = fleet.actors.phase().unwrap();
                 for (i, a) in actors.iter_mut().take(2).enumerate() {
                     a.source.ex = ex;
+                    a.ex_started_at = ex.then_some(100);
                     a.shared.state.position = V::new(i as f64, 0., 0.);
                     a.shared.state.velocity =
                         V::new(0., if i == 0 { 10. } else { other_speed }, 0.);
@@ -1601,4 +1633,96 @@ fn cold_commands_match_fixture_admission_and_release_only_the_owning_world() {
     assert_eq!(app.entities().len(), first_baseline);
     other.command_in_world(&mut second, &reset).unwrap();
     assert_eq!(second.entities().len(), second_baseline);
+}
+
+#[test]
+fn story_tick_pairs_only_moving_ex_cars_while_player_is_protected() {
+    let mut app = World::new();
+    let mut seed = license_trap_fixture(&mut app, "event:trap1");
+    core::in_world(&mut app, || {
+        let mut fleet = ex_path_fleet(&mut seed, V::new(0., -1., 0.));
+        let mut config = (*fleet.config).clone();
+        fleet.reset().unwrap();
+        config.exam.clear();
+        config.drivers[1].ex = true;
+        let mut fleet = ScenarioFleet::new(config).unwrap();
+        fleet.initialize().unwrap();
+        for i in 0..3 {
+            fleet
+                .command(
+                    &json!({"op":"pose","index":i,"position":{"x":i as f64 * 0.25,"y":0.,"z":0.}}),
+                )
+                .unwrap();
+        }
+        let tick = |time| json!({"op":"story-tick","time":time,"racing":true,"interaction":false});
+        let launch = fleet.command(&tick(100)).unwrap();
+        assert!(launch
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["contactAt"].is_null()));
+        let moving = fleet.command(&tick(200)).unwrap();
+        assert_eq!(moving[0]["contactAt"], 0);
+        assert_eq!(moving[1]["contactAt"], 0);
+        assert!(moving[2]["contactAt"].is_null());
+        assert_eq!(fleet.contacts, 0);
+        let pushed = fleet.command(&tick(216)).unwrap();
+        assert_eq!(pushed[0]["contactAt"], 216);
+        assert_eq!(pushed[1]["contactAt"], 216);
+    });
+}
+
+#[test]
+fn ex_recovery_relocates_then_resumes_driving_before_contact() {
+    let mut app = World::new();
+    let mut seed = setup(&mut app);
+    core::in_world(&mut app, || {
+        let mut fleet = ex_path_fleet(&mut seed, V::new(0., -1., 0.));
+        let tick = |time| json!({"op":"story-tick","time":time,"racing":true,"interaction":false});
+        fleet.command(&tick(100)).unwrap();
+        fleet.actors.phase().unwrap()[0].recovery = Some(Recovery::Pending);
+        for elapsed in [0, 500, 501, 1000, 1001, 3000, 3001] {
+            let now = 116 + elapsed;
+            fleet.command(&tick(now)).unwrap();
+            let actors = fleet.actors.phase().unwrap();
+            let a = &actors[0];
+            assert_eq!(
+                matches!(a.recovery, Some(Recovery::Waiting(_))),
+                elapsed <= 500
+            );
+            assert_eq!(a.shared.state.speed > 0., elapsed > 1000, "{elapsed}");
+            let allowed = core::with_ecs_world(|world| {
+                core::with_kernel(world, |kernel| {
+                    a.can_contact(now, 0, 2, &mut world_with(&fleet.config, kernel))
+                })
+            })
+            .unwrap();
+            assert_eq!(allowed, elapsed > 3000, "{elapsed}");
+        }
+    });
+}
+
+#[test]
+fn story_tick_respects_start_stun_and_finish_before_contact() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        incoming_player();
+        fleet.actors.phase().unwrap()[0].source.start_tick = -100;
+        let tick = |time| json!({"op":"story-tick","time":time,"racing":true,"interaction":true});
+        fleet.command(&tick(99)).unwrap();
+        assert_eq!(fleet.contacts, 0);
+        fleet
+            .command(&json!({"op":"stop","index":0,"item":111,"at":99,"until":120}))
+            .unwrap();
+        fleet.command(&tick(100)).unwrap();
+        assert_eq!(fleet.contacts, 0);
+        fleet.command(&tick(120)).unwrap();
+        assert_eq!(fleet.contacts, 1);
+        let mut route = core::route::state(1).unwrap();
+        route[1] = 3.;
+        core::route::replace_state(1, route).unwrap();
+        fleet.command(&tick(136)).unwrap();
+        assert_eq!(fleet.contacts, 1);
+    });
 }

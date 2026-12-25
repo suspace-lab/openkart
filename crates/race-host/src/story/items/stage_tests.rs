@@ -115,7 +115,7 @@ fn p3563_stage_items() -> Result<(), String> {
                 if now == 3008 {
                     items.game.rng = seed;
                 }
-                items.step(&mut s, id, others, &mut stats)?;
+                items.step(&mut s, id, others, true, &mut stats)?;
                 if now == 3008 || (now == 3016 && level.starts_with("chapter3")) {
                     assert_eq!(items.game.rng, seed);
                 }
@@ -168,7 +168,7 @@ fn p3563_stage_items() -> Result<(), String> {
                     .unwrap()
                     .impact;
                 s.last.elapsed_ms = f64::from(impact);
-                items.step(&mut s, id, others, &mut stats)?;
+                items.step(&mut s, id, others, true, &mut stats)?;
                 let target = if expected == Some(WaterFly) && others.len() == 2 {
                     2
                 } else {

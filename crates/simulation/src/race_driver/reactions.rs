@@ -141,6 +141,13 @@ impl super::Driver {
             .map(|until| until > 0 && at < f64::from(until))
     }
 
+    /// Item eligibility and vehicle contact share reset protection. A running
+    /// hit animation owns the kart motion but must not freeze item processing.
+    pub fn story_interaction(&self) -> (bool, bool) {
+        let active = self.interaction && self.reset_phase == 0.;
+        (active, active && !self.item_stunned())
+    }
+
     pub fn item_stunned(&self) -> bool {
         self.reactions.hit.is_some()
     }

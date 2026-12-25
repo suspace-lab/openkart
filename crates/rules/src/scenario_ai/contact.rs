@@ -55,17 +55,18 @@ impl Actor {
         speed > 0. && speed < 100.
     }
 
-    pub(super) fn can_contact_ex(
+    pub(super) fn can_contact(
         &self,
         now: u32,
         base: u32,
         laps: u32,
         w: &mut Environment<'_, impl core::Kernel>,
     ) -> Result<bool> {
-        Ok(self.source.ex
-            && self.effect.is_none()
+        Ok(self.effect.is_none()
+            && !self.stopped_by_item(now)
+            && self.recovery.is_none()
             && now as f64 >= base as f64 - self.source.start_tick as f64
-            && self.ex_speed_valid()
+            && (!self.source.ex || (self.ex_started_at.is_some() && self.ex_speed_valid()))
             && self.shared.route_with(w)?[1] <= laps as f64)
     }
 
@@ -111,17 +112,8 @@ impl Actor {
 
     pub(super) fn contact_human(
         &mut self,
-        laps: u32,
-        interaction: bool,
         w: &mut Environment<'_, impl core::Kernel>,
     ) -> Result<bool> {
-        if self.effect.is_some()
-            || !interaction
-            || (self.source.ex && !self.ex_speed_valid())
-            || self.shared.route_with(w)?[1] > laps as f64
-        {
-            return Ok(false);
-        }
         let body = w.kernel.physics(|phase| Ok(phase.body()))?;
         let local = PairBody {
             position: V::read(&body.position).ai(),

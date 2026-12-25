@@ -300,7 +300,20 @@ impl Mission {
                 }
             };
             {
-                let cmd = json!({"op":"story-tick","time":time as u32});
+                // Local reset protection does not suspend the other racers.
+                let racing = obs.phase == 2 && !obs.finished && time > 0.;
+                let (eligible, interaction) = if obs.finished || obs.reset_kart_action {
+                    (false, false)
+                } else {
+                    session
+                        .engine
+                        .story_interaction(session.session, session.race)
+                        .map_err(|e| e.to_string())?
+                };
+                let cmd = json!({
+                    "op":"story-tick", "time":time as u32,
+                    "racing":racing, "interaction":interaction
+                });
                 let reply = session
                     .engine
                     .story_fleet_command(id, &cmd.to_string())
@@ -329,7 +342,13 @@ impl Mission {
                     }
                 }
                 if let Some(items) = &mut self.items {
-                    items.step(session, id, opponents, self.report.items.as_mut().unwrap())?;
+                    items.step(
+                        session,
+                        id,
+                        opponents,
+                        eligible,
+                        self.report.items.as_mut().unwrap(),
+                    )?;
                 }
                 self.report.lead_m = opponents
                     .iter()

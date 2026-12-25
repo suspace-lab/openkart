@@ -140,6 +140,7 @@ fn water_escape_needs_both_the_press_count_and_the_delay() {
             assert!(d.item_reaction(command).unwrap().is_some());
             assert!(d.item_reaction(command).unwrap().is_none());
             assert!(d.flag(Flag::FullPhysicsBypass).unwrap());
+            assert_eq!(d.story_interaction(), (true, false));
             d.map_press(0, 999.);
             for i in 1..presses {
                 d.map_press(i % 2, 1000. + f64::from(i));
@@ -151,6 +152,7 @@ fn water_escape_needs_both_the_press_count_and_the_delay() {
             d.map_handlers(earliest + 1., false).unwrap();
             assert!(!d.item_stunned());
             assert!(!d.flag(Flag::FullPhysicsBypass).unwrap());
+            assert_eq!(d.story_interaction(), (true, true));
             d.map_press(2, earliest + 2.);
             d.put(kart_word::THROTTLE, &[1.]).unwrap();
             d.put(kart_word::GROUNDED, &[1.]).unwrap();

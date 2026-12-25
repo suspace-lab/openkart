@@ -113,7 +113,7 @@
 
 ## B5.1　独立 AI 车队模式退役
 
-[剧情加载](../crates/race-host/src/story.rs)通过 `story_fleet_create` 创建 `scenario-fleet`。普通剧情 NPC 和 Ex 共用 [ScenarioFleet](../crates/rules/src/scenario_ai/mod.rs)。[比赛推进](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs)调用剧情车队的回调，Ex 继续复用 [Driver](../crates/rules/src/ai/mod.rs) 的路面检测、距离计算和路径推进。
+[剧情加载](../crates/race-host/src/story.rs)通过 `story_fleet_create` 创建 `scenario-fleet`。普通剧情 NPC 和 Ex 共用 [ScenarioFleet](../crates/rules/src/scenario_ai/mod.rs)。桌面和无窗口比赛由 `Mission::update` 发出 [story-tick](../crates/rules/src/scenario_ai/command.rs)。Ex 继续复用 [Driver](../crates/rules/src/ai/mod.rs) 的路面检测、距离计算和路径推进。
 
 - [模式注册表](../crates/race-engine/src/race/modes/mod.rs)已移除 `ai-fleet`。只有 `scenario-fleet` 可在创建模式时传入打包路线，沿用 `decode_paths`。直接调用和[帧内调用](../crates/race-engine/src/race/modes/context.rs)均已删除独立车队的 `schedule`、`hook`、`observe`、`finishes` 分发。
 - 当时另有赛事实例绑定入口 `race_ai_bind`，已在 B5.3 移除。
@@ -134,7 +134,8 @@
 | 比赛路径 | 当前行为 |
 | --- | --- |
 | [计时与同场车手](../crates/race-engine/src/race/lifecycle/orchestrator/resident.rs) | `TimeTrial` 直接推进，保留倒计时、起跑解锁、传送与完赛逻辑。训练与检查点不再检查已删除的车队字段 |
-| [剧情与驾照](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs) | 保留 `bindings.ai`、`scenario_hook_kernel` 和剧情观测。姿态与表现输入通过[赛事实例](../crates/race-engine/src/race/lifecycle/mod.rs)查找同一剧情车队 |
+| [正式剧情](../crates/race-host/src/story.rs) | `Mission::update` 驱动车队。桌面表现用同一车队 ID 读取姿态和表现输入 |
+| [分阶段规则回调](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs) | 仅在规则显式绑定 `aiHandle` 时进入 `scenario_hook_kernel`。仓库内未找到正式剧情配置此绑定。保留课程阶段和判胜测试 |
 | [多人](../crates/race-engine/src/race/multiplayer/mod.rs) | 保留远端车辆配对、起跑前锁定时钟和[回放车队磁铁候选](../crates/race-engine/src/replay/fleet.rs)。多人快照移除原本为空的 `mode.ai`，[诊断](../crates/race-engine/src/session_api/diagnostics.rs)移除 `aiActors`，保留 `scenarioActors` |
 
 [路线测试](../crates/rules/src/ai/mod.rs)直接覆盖 `decode_paths`。路面与[两项存储测试](../crates/rules/src/ai/storage.rs)保留，周期追赶测试归档。[新增回归](../crates/rules/src/scenario_ai/context_tests.rs)固定了移动道路低于静态道路时的道具落点和车辆路面选择。
@@ -157,7 +158,7 @@
 
 [路径推进](../crates/rules/src/ai/mod.rs)保存路线方向供下一步使用。转向和碰撞可以改变车身朝向，路线方向仍取自路径采样。[观测](../crates/rules/src/scenario_ai/view.rs)中的 `turnOffset` 取代旧常量 `turnCounter`，`turning` 和 Ex 接触信息读取实时状态。路径位置在直接推移前采样，外层车手位置包含推移。接触时 `contactAt` 为 0 表示尚未开始计时。
 
-[比赛回归](../crates/rules/src/scenario_ai/context_tests.rs)检查冷却内重复冲量、行驶和停车距离、Ex 同类接触、计时、朝向和落地。[几何测试](../crates/rules/src/scenario_ai/collision.rs)区分三种求解策略。[道路](../crates/rules/src/ai/environment.rs)和[路径](../crates/rules/src/ai/path.rs)测试覆盖等距、遮挡、连续分类和时间边界。这里记录项目行为与回归范围，未进行原客户端逐帧对照。
+[规则回归](../crates/rules/src/scenario_ai/context_tests.rs)检查冷却内重复冲量、行驶和停车距离、Ex 同类接触、计时、朝向和落地。[几何测试](../crates/rules/src/scenario_ai/collision.rs)区分三种求解策略。[道路](../crates/rules/src/ai/environment.rs)和[路径](../crates/rules/src/ai/path.rs)测试覆盖等距、遮挡、连续分类和时间边界。这里记录项目行为与回归范围，未进行原客户端逐帧对照。
 
 ### B5.6.1　Ex 坡度与行驶距离
 
@@ -191,3 +192,21 @@
 5. 强制停车单独按基础加速度减速至零，以减速后的车速乘步长推进，跳过坡度、接触、弯道、道具和路面的距离倍率。停车减至零时不再推进路径。
 
 [比赛回归](../crates/rules/src/scenario_ai/context_tests.rs)覆盖错开发车、起步和加速器重叠、转向限速、超速保持、到期边界、路面取消、零车速下坡和带道具减速的停车。范围限于剧情 Ex，未引入其他比赛模式的跟随或追赶倍率。
+
+## B5.7.3　剧情车车接触
+
+[桌面](../crates/race-host/src/desktop.rs)和[无窗口比赛](../crates/race-host/src/lib.rs)先推进玩家，再调用 [Mission::update](../crates/race-host/src/story.rs)。每个模拟修订只处理一次。剧情时间以发车为零点。`story-tick` 依次调用 [drive_all、update_courses、finish_step](../crates/rules/src/scenario_ai/mod.rs)，先更新所有车辆，再更新路线，最后处理车辆接触并登记赛道障碍。分阶段回调共用这三个函数，课程判胜仍在回调中执行。已移除剧情车队的 `diagnostic-hook` 命令。
+
+| 对象 | 规则 |
+| --- | --- |
+| 玩家与普通 NPC | 车身盒重叠即可进入响应。普通 NPC 之间不互推 |
+| 玩家与 Ex | Ex 已发车，速度长度严格在 0 与 100 之间，并且双方相向。仅此组合扩大 Ex 的水平检测范围 |
+| 两辆 Ex | 两车都满足 Ex 资格，原尺寸车身盒重叠即可。玩家受保护期间仍配对。没有普通与 Ex 混合推移 |
+
+[接触算法](../crates/rules/src/scenario_ai/contact.rs)当步更新玩家物理速度，NPC 从下一次有效行驶更新开始计时。相同比赛毫秒重复投递只读取结果。玩家道具资格和碰撞资格共用 [Driver::story_interaction](../crates/simulation/src/race_driver/reactions.rs) 的重置检查。玩家受击动画只暂停车辆碰撞，保留既有道具资格。NPC 受控停车、动作播放或脱困保护期间跳过配对，单纯减速仍可参与。道具 `contact-drag` 独立处理。
+
+[Ex 脱困](../crates/rules/src/scenario_ai/actor.rs)从第一次有效恢复更新计时。超过 500 ms 重新定位，超过 1000 ms 恢复行驶，超过 3000 ms 恢复车车接触。三个边界取严格大于，使用同一起点。普通剧情沿用原有重定位流程。
+
+**证据范围**　P3563 常规车辆组合、行驶与接触顺序、Ex 恢复分段依据静态核查。正式剧情仅在比赛进行中、时间为正且玩家未完赛时检测接触，另排除未到发车时间和已过终点的 NPC。倒计时、完赛和特殊道具的资格映射采用项目现有阶段与受控状态，未逐帧核实全部原版例外。
+
+**回归**　[规则测试](../crates/rules/src/scenario_ai/context_tests.rs)覆盖重复投递、发车、受控、完赛、Ex 互撞和恢复边界。[实包测试](../crates/race-host/src/story/outcomes.rs)在普通和 Ex 关卡中设置玩家接近 NPC 的初态，经正式比赛入口检查玩家速度、重复更新与下一步 NPC 推移。测试使用项目模拟，未进行原客户端逐帧对照。

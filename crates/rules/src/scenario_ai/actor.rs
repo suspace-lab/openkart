@@ -170,6 +170,10 @@ impl Actor {
         }
         Ok(false)
     }
+    pub(super) fn stopped_by_item(&self, now: u32) -> bool {
+        now < self.stun_until || now < self.fallback_stop_until && self.speed_effects.is_empty()
+    }
+
     pub(super) fn update<K: core::Kernel>(
         &mut self,
         config: &Configuration,
@@ -179,6 +183,14 @@ impl Actor {
         base: u32,
         stop: bool,
     ) -> Result<()> {
+        if self.stopped_by_item(now) {
+            self.stuck = Some(now);
+            self.stuck_position = self.shared.state.position;
+            self.last = Some(now);
+            self.shared.state.speed = 0.;
+            self.shared.state.velocity = V::default();
+            return Ok(());
+        }
         let pull = self.pull.take();
         self.shared.state.force_stop |=
             stop || self.shared.route_with(w)?[1] > config.total_laps as f64;
@@ -200,19 +212,37 @@ impl Actor {
         }
         let dt = f(f(now as f64 - self.last.unwrap_or(now) as f64) * f(0.001));
         self.last = Some(now);
-        if let Some(at) = self.recovery {
+        if matches!(self.recovery, Some(Recovery::Pending)) {
+            // The first recovery update starts the Ex clock.
+            self.recovery = Some(Recovery::Waiting(now));
+        }
+        if let Some(Recovery::Waiting(at)) = self.recovery {
             self.shared.state.speed = 0.;
             self.shared.state.velocity = V::default();
-            if now as f64 - at as f64 > 500. {
-                self.relocate(config, w)?;
-                self.recovery = None;
-                self.stuck = Some(now);
-                self.stuck_position = self.shared.state.position
+            if now.saturating_sub(at) <= 500 {
+                return Ok(());
             }
-            return Ok(());
+            self.relocate(config, w)?;
+            self.stuck = Some(now);
+            self.stuck_position = self.shared.state.position;
+            if !self.source.ex {
+                self.recovery = None;
+                return Ok(());
+            }
+            self.recovery = Some(Recovery::Relocated(at));
+        }
+        // Ex relocation, driving and contact have separate deadlines on one clock.
+        if let Some(Recovery::Relocated(at)) = self.recovery {
+            let elapsed = now.saturating_sub(at);
+            if elapsed <= 1000 {
+                return Ok(());
+            }
+            if elapsed > 3000 {
+                self.recovery = None;
+            }
         }
         self.drive(config, w, index, dt, now, pull)?;
-        if !self.shared.state.force_stop {
+        if !self.shared.state.force_stop && self.recovery.is_none() {
             let at = *self.stuck.get_or_insert(now);
             if w.driving_ray(self.shared.state.position, 1., -12.)?
                 .is_none()
@@ -220,7 +250,11 @@ impl Actor {
                 || now as f64 - at as f64 > 3000.
                     && self.shared.state.position.sub(self.stuck_position).length() < 2.
             {
-                self.recovery = Some(now);
+                self.recovery = Some(if self.source.ex {
+                    Recovery::Pending
+                } else {
+                    Recovery::Waiting(now)
+                });
                 self.shared.state.speed = 0.;
             }
             if now as f64 - at as f64 > 3000. {

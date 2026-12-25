@@ -120,6 +120,13 @@ impl SpeedSource {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Recovery {
+    Pending,
+    Waiting(u32),
+    Relocated(u32),
+}
+
 pub struct Actor {
     source: ActorSource,
     shared: PathDriver,
@@ -128,7 +135,7 @@ pub struct Actor {
     boost: Option<u32>,
     boost_ms: u32,
     pull: Option<V>,
-    recovery: Option<u32>,
+    recovery: Option<Recovery>,
     stuck: Option<u32>,
     stuck_position: V,
     previous: V,
@@ -213,12 +220,10 @@ enum ScenarioCommand<'a> {
         now: Result<u32>,
         local: bool,
     },
-    StoryTick(Result<u32>),
-    DiagnosticHook {
+    StoryTick {
         time: Result<u32>,
-        base: Result<u32>,
-        stage: Result<u64>,
-        stop: bool,
+        racing: bool,
+        interaction: bool,
     },
     ObservePose(Result<usize>),
     Sample {
@@ -314,8 +319,7 @@ impl<'a> ScenarioCommand<'a> {
         matches!(
             self,
             Self::Initialize
-                | Self::StoryTick(_)
-                | Self::DiagnosticHook { .. }
+                | Self::StoryTick { .. }
                 | Self::ObservePose(_)
                 | Self::Sample { .. }
                 | Self::Boost { .. }
@@ -365,14 +369,10 @@ impl<'a> ScenarioCommand<'a> {
                 now: time(),
                 local: command["local"] == true,
             },
-            "story-tick" => Self::StoryTick(time()),
-            "diagnostic-hook" => Self::DiagnosticHook {
+            "story-tick" => Self::StoryTick {
                 time: time(),
-                base: checked_time(command, "base"),
-                stage: command["stage"]
-                    .as_u64()
-                    .ok_or("Missing scenario diagnostic stage"),
-                stop: command["stop"] == true,
+                racing: command["racing"] == true,
+                interaction: command["interaction"] == true,
             },
             "observe-pose" => Self::ObservePose(actor()),
             "sample" => Self::Sample {
@@ -455,8 +455,7 @@ pub struct ScenarioFleet {
     actors: shared::storage::Actors<Actor>,
     ready: bool,
     pub contacts: u32,
-    peer_at: Option<u32>,
-    human_at: Vec<Option<u32>>,
+    contacts_at: Option<u32>,
     finishes: Vec<(String, u32)>,
     hits: BTreeSet<String>,
     protected: bool,
@@ -508,7 +507,7 @@ impl ScenarioParams<'_, '_> {
         driver: &mut openkart_simulation::race_driver::DriverKernel<'_, K>,
     ) -> Result<()> {
         let config = fleet.config.clone();
-        let interaction = driver.interaction;
+        let (_, interaction) = driver.story_interaction();
         fleet.hook_with(
             &mut self.actors,
             &mut world_with(&config, driver.kernel()),
@@ -638,14 +637,12 @@ impl ScenarioFleet {
         {
             return Err("Invalid scenario AI source");
         }
-        let count = config.drivers.len();
         Ok(Self {
             config: std::sync::Arc::new(config),
             actors: shared::storage::Actors::new(),
             ready: false,
             contacts: 0,
-            peer_at: None,
-            human_at: vec![None; count],
+            contacts_at: None,
             finishes: vec![],
             hits: BTreeSet::new(),
             protected: false,
@@ -788,8 +785,7 @@ impl ScenarioFleet {
     }
     fn reset_results(&mut self) {
         self.contacts = 0;
-        self.peer_at = None;
-        self.human_at.fill(None);
+        self.contacts_at = None;
         self.finishes.clear();
         self.hits.clear();
         self.protected = false;
@@ -804,6 +800,72 @@ impl ScenarioFleet {
             Err("Scenario actors require cold initialization")
         }
     }
+    fn drive_all<K: core::Kernel>(
+        &self,
+        actors: &mut shared::storage::NativePhase<'_, Actor>,
+        w: &mut Environment<'_, K>,
+        now: u32,
+        base: u32,
+        stop: bool,
+    ) -> Result<()> {
+        for (index, actor) in actors.iter_mut().enumerate() {
+            actor.update(&self.config, w, index, now, base, stop)?;
+        }
+        Ok(())
+    }
+
+    fn update_courses<K: core::Kernel>(
+        &self,
+        actors: &mut shared::storage::NativePhase<'_, Actor>,
+        w: &mut Environment<'_, K>,
+        now: u32,
+    ) -> Result<()> {
+        for actor in actors.iter_mut() {
+            actor.course(&self.config, now, w)?;
+        }
+        Ok(())
+    }
+
+    fn finish_step<K: core::Kernel>(
+        &mut self,
+        actors: &mut shared::storage::NativePhase<'_, Actor>,
+        w: &mut Environment<'_, K>,
+        now: u32,
+        base: u32,
+        racing: bool,
+        interaction: bool,
+    ) -> Result<()> {
+        if racing && self.contacts_at != Some(now) {
+            self.contacts_at = Some(now);
+            let mut peers = [false; MAX_DRIVERS];
+            for (i, actor) in actors.iter_mut().enumerate() {
+                if !actor.can_contact(now, base, self.config.total_laps, w)? {
+                    continue;
+                }
+                if interaction && actor.contact_human(w)? {
+                    self.contacts = self.contacts.wrapping_add(1);
+                }
+                peers[i] = actor.source.ex;
+            }
+            // Player protection never disables contact between two Ex cars.
+            for j in 1..actors.len() {
+                if peers[j] {
+                    let (left, right) = actors.split_at_mut(j);
+                    for (i, a) in left.iter_mut().enumerate() {
+                        if peers[i] {
+                            contact::ex_pair(a, &mut right[0]);
+                        }
+                    }
+                }
+            }
+        }
+        for actor in actors.iter_mut() {
+            actor.shared.register_obstacles(w)?;
+            actor.previous = actor.shared.state.position.course();
+        }
+        Ok(())
+    }
+
     fn hook_with<K: core::Kernel>(
         &mut self,
         access: &mut shared::storage::ActorParams<'_, '_, Actor>,
@@ -818,61 +880,18 @@ impl ScenarioFleet {
         self.require_ready()?;
         let mut actors = access.phase(&self.actors)?;
         match stage {
-            0 => {
-                if (1..=3).contains(&phase) {
-                    for (index, actor) in actors.iter_mut().enumerate() {
-                        actor.update(
-                            &self.config,
-                            w,
-                            index,
-                            now,
-                            base,
-                            phase == 3 && passed == Some(false),
-                        )?
-                    }
-                }
+            0 if (1..=3).contains(&phase) => {
+                self.drive_all(
+                    &mut actors,
+                    w,
+                    now,
+                    base,
+                    phase == 3 && passed == Some(false),
+                )?;
             }
-            1 => {
-                for actor in actors.iter_mut() {
-                    actor.course(&self.config, now, w)?
-                }
-            }
-            2 => {
-                for (index, actor) in actors.iter_mut().enumerate() {
-                    if phase == 2
-                        && now as f64 >= base as f64 - actor.source.start_tick as f64
-                        && self.human_at[index] != Some(now)
-                    {
-                        self.human_at[index] = Some(now);
-                        if actor.contact_human(self.config.total_laps, interaction, w)? {
-                            self.contacts = self.contacts.wrapping_add(1)
-                        }
-                    }
-                }
-                if phase == 2 && self.peer_at != Some(now) {
-                    self.peer_at = Some(now);
-                    // Query eligibility once per car before pairing. Player interaction
-                    // can be off while the other cars are still racing each other.
-                    let mut eligible = [false; MAX_DRIVERS];
-                    for (i, actor) in actors.iter().enumerate() {
-                        eligible[i] = actor.can_contact_ex(now, base, self.config.total_laps, w)?;
-                    }
-                    for j in 1..actors.len() {
-                        if eligible[j] {
-                            let (left, right) = actors.split_at_mut(j);
-                            for (i, a) in left.iter_mut().enumerate() {
-                                if eligible[i] {
-                                    contact::ex_pair(a, &mut right[0]);
-                                }
-                            }
-                        }
-                    }
-                }
-                for actor in actors.iter_mut() {
-                    actor.shared.register_obstacles(w)?;
-                    actor.previous = actor.shared.state.position.course();
-                }
-            }
+            0 => (),
+            1 => self.update_courses(&mut actors, w, now)?,
+            2 => self.finish_step(&mut actors, w, now, base, phase == 2, interaction)?,
             _ => return Err("Invalid scenario hook"),
         }
         drop(actors);
