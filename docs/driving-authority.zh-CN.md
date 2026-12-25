@@ -119,7 +119,7 @@
 - 当时另有赛事实例绑定入口 `race_ai_bind`，已在 B5.3 移除。
 - [resident_owner_stats](../crates/race-engine/src/session_api/diagnostics.rs) 的模式统计删除独立 AI 车队计数，依次返回总数、比赛绑定数、独立模式数。后续诊断字段前移一位。
 
-模式测试覆盖旧入口拒绝注册、Ex 打包路线创建、初始化、观测和释放，以及帧内命令读取剧情车队状态。
+模式测试覆盖旧入口拒绝注册、Ex 打包路线创建、初始化、观测和释放，以及帧内直接读取剧情车队状态。
 
 ## B5.2.1　普通 AI 车队退役准备
 
@@ -235,11 +235,11 @@
 - NPC 加速、磁铁拉力和[命中反应](../crates/race-host/src/story/items/motion.rs)在取完观测后送回同一车队。NPC 使用发车后的比赛时间，玩家继续走本地驾驶接口。道具不触发额外的车队推进。
 - 车队创建时仍读取关卡配置。车队推进和 NPC 道具反应统一由[规则核心](../crates/rules/src/scenario_ai/command.rs)处理。正式比赛不再逐帧编码、解析整队数据或 NPC 道具指令。
 
-[引擎回归](../crates/race-engine/src/race/modes/mod.rs)检查重复时间、无效车位、加速和通用观测的一致性。[剧情实包回归](../crates/race-host/src/story/outcomes.rs)检查比赛结果和车辆接触。[道具测试](../crates/race-host/src/story/items/stage_tests.rs)和[受击测试](../crates/race-host/src/story/items/motion.rs)直接使用比赛返回的车辆数据。
+[引擎回归](../crates/race-engine/src/race/modes/mod.rs)检查重复时间、无效车位、加速和类型化观测的一致性。[剧情实包回归](../crates/race-host/src/story/outcomes.rs)检查比赛结果和车辆接触。[道具测试](../crates/race-host/src/story/items/stage_tests.rs)和[受击测试](../crates/race-host/src/story/items/motion.rs)直接使用比赛返回的车辆数据。
 
 ## B5.7.6.1　驾驶和道具测试使用正式接口
 
-[剧情比赛](../crates/race-host/src/story.rs)和[规则测试](../crates/rules/src/scenario_ai/context_tests.rs)都通过 [ScenarioRequest](../crates/rules/src/scenario_ai/mod.rs) 传递驾驶和道具指令。下表中的旧 JSON 命令在剧情车队中均返回 `Unknown scenario command`。其他模式的同名命令不受影响。
+[剧情比赛](../crates/race-host/src/story.rs)和[规则测试](../crates/rules/src/scenario_ai/context_tests.rs)都通过 [ScenarioRequest](../crates/rules/src/scenario_ai/mod.rs) 传递驾驶和道具指令。引擎已拒绝下表中的旧车队 JSON 命令。其他模式的同名命令不受影响。
 
 | 行为 | 正式入口 | 已删除的 JSON 命令 |
 | --- | --- | --- |
@@ -268,4 +268,18 @@
 - `item_placements` 从实际车辆读取位置和朝向，通过[路面查询](../crates/rules/src/ai/environment.rs)复用[道具几何](../crates/rules/src/race_items/geometry.rs)。地雷沿横向偏移 +6、0、−6 分别向下投影，单侧落空不影响其他点。地面道具和地雷均返回 Z 轴朝上的坐标。
 - 命中、格挡、解除飞碟、陷阱和投放的类型化接口由[回归用例](../crates/rules/src/scenario_ai/context_tests.rs)直接调用，未新增正式比赛事件来源。课程判胜用例实际推进课程回调。旧车位 JSON 数字拼写用例随协议退役，通用数字校验仍由 [json_number](../crates/rules/src/json_number.rs) 覆盖。
 
-本次移除 `receive`、`cleared-ufo`、`finish`、`mine-placements`、`ground-item-placement`、`trap-assignments`、`trap`。车队 JSON 命令现仅保留 `configure`、`initialize`、`reset`、`info`、`observe`。关卡加载配置和观测序列化继续保留。
+本次移除 `receive`、`cleared-ufo`、`finish`、`mine-placements`、`ground-item-placement`、`trap-assignments`、`trap`。
+
+## B5.7.6.3　剧情车队 JSON 命令退役
+
+[引擎模式入口](../crates/race-engine/src/race/modes/mod.rs)和[帧内测试入口](../crates/race-engine/src/race/modes/context.rs)均拒绝给 `scenario-fleet` 发送 JSON 命令。原有 21 个命令全部退役。[规则核心](../crates/rules/src/scenario_ai/mod.rs)直接接收 `ScenarioRequest`，返回 `ScenarioResponse`。关卡加载仍解析一次配置，车辆观测和课程结果仍可序列化。
+
+| 退役命令 | 现有职责和入口 |
+| --- | --- |
+| `configure` | [剧情加载](../crates/race-host/src/story.rs)在创建车队时一次传入车辆、路线和赛道配置。删除无人调用的二次配置补丁 |
+| `initialize` | `apply_in_world` 按需调用 `initialize_in_world`。单独观测和强制移动都不会创建车辆 |
+| `reset` | [课程重开](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs)调用 `ScenarioParams::restart` 原地恢复车辆和课程记录。测试单独覆盖释放车辆和重新初始化 |
+| `info` | `ScenarioParams::info` 和 `info_in_world` 读取同一套课程结果 |
+| `observe` | 正式比赛直接使用 `story_tick` 返回的观测。单独查询可用 `ScenarioRequest::observe` 或 `ScenarioParams::observe`，均不推进比赛 |
+
+引擎回归逐一拒绝旧命令，随后核对车队观测保持不变。[规则回归](../crates/rules/src/scenario_ai/context_tests.rs)覆盖首次初始化、非法车位、跨世界释放保护、重开后车辆状态及陷阱分配的恢复。

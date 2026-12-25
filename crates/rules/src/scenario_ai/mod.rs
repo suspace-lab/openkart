@@ -10,10 +10,7 @@ pub use collision::*;
 use contact::Contact;
 pub use course::{ItemPlacements, PlacementKind, TrapClaim};
 use openkart_simulation::app_runtime as core;
-use serde::{Deserialize, Serialize};
-#[cfg(any(test, feature = "test-fixtures"))]
-use serde_json::json;
-use serde_json::Value;
+use serde::Deserialize;
 use std::collections::BTreeSet;
 mod view;
 use view::{ActorBody, ScenarioState};
@@ -155,38 +152,8 @@ pub struct Effect {
     pub fall: bool,
     pub anchor: [f64; 16],
 }
-struct ConfigurationPatch {
-    obstacles: Option<Result<Vec<u32>>>,
-    moving_roads: Option<Result<Vec<u32>>>,
-    road_surfaces: Option<Result<Vec<String>>>,
-    surfaces: Option<Result<Vec<String>>>,
-}
-
-impl ConfigurationPatch {
-    fn read(value: &Value) -> Self {
-        fn field<T: serde::de::DeserializeOwned>(
-            value: &Value,
-            key: &str,
-            message: &'static str,
-        ) -> Option<Result<T>> {
-            value
-                .get(key)
-                .map(|value| serde_json::from_value(value.clone()).map_err(|_| message))
-        }
-        Self {
-            obstacles: field(value, "obstacles", "Invalid scenario obstacles"),
-            moving_roads: field(value, "movingRoads", "Invalid scenario roads"),
-            road_surfaces: field(value, "roadSurfaces", "Invalid scenario road tags"),
-            surfaces: field(value, "surfaces", "Invalid scenario route tags"),
-        }
-    }
-}
 
 enum ScenarioCommand {
-    Configure(ConfigurationPatch),
-    Initialize,
-    Reset,
-    Info,
     Observe,
     StoryTick {
         time: u32,
@@ -233,25 +200,12 @@ enum ScenarioCommand {
         at: f64,
         life: f64,
     },
-    Unknown,
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum ScenarioReply {
-    Empty,
-    Info(ScenarioInfo),
-    Observations(Vec<ScenarioObservation>),
 }
 
 /// Owned request for the resident fleet.
 pub struct ScenarioRequest(ScenarioCommand);
 
 impl ScenarioRequest {
-    pub fn from_wire(value: &Value) -> Self {
-        Self(ScenarioCommand::read(value))
-    }
-
     pub fn story_tick(time: u32, racing: bool, interaction: bool) -> Self {
         Self(ScenarioCommand::StoryTick {
             time,
@@ -316,45 +270,24 @@ impl ScenarioRequest {
     }
 }
 
-#[derive(Serialize)]
-#[serde(transparent)]
-pub struct ScenarioResponse(ScenarioReply);
+pub enum ScenarioResponse {
+    Empty,
+    Observations(Vec<ScenarioObservation>),
+}
 
 impl ScenarioResponse {
     pub fn into_observations(self) -> Result<Vec<ScenarioObservation>> {
-        match self.0 {
-            ScenarioReply::Observations(rows) => Ok(rows),
-            _ => Err("Expected scenario observations"),
+        match self {
+            Self::Observations(rows) => Ok(rows),
+            Self::Empty => Err("Expected scenario observations"),
         }
     }
 }
 
 impl ScenarioCommand {
     fn initializes_actors(&self) -> bool {
-        matches!(
-            self,
-            Self::Initialize
-                | Self::StoryTick { .. }
-                | Self::Boost { .. }
-                | Self::Pull { .. }
-                | Self::Stop { .. }
-                | Self::ContactDrag { .. }
-                | Self::Item { .. }
-                | Self::ClearItem { .. }
-                | Self::Affect { .. }
-        )
-    }
-
-    fn read(command: &Value) -> Self {
-        let op = command["op"].as_str().unwrap_or("");
-        match op {
-            "configure" => Self::Configure(ConfigurationPatch::read(&command["config"])),
-            "initialize" => Self::Initialize,
-            "reset" => Self::Reset,
-            "info" => Self::Info,
-            "observe" => Self::Observe,
-            _ => Self::Unknown,
-        }
+        // Observation and force zones only address existing actors.
+        !matches!(self, Self::Observe | Self::ForceZone { .. })
     }
 }
 
@@ -453,25 +386,19 @@ impl ScenarioParams<'_, '_> {
         fleet.reset_results();
         self.observe(fleet, kernel)
     }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn command<K: core::Kernel>(
-        &mut self,
-        fleet: &mut ScenarioFleet,
-        kernel: &mut K,
-        cmd: &Value,
-    ) -> Result<Value> {
-        self.command_decoded(fleet, kernel, ScenarioCommand::read(cmd))
-            .map(|reply| json!(reply))
-    }
 
-    fn command_decoded<K: core::Kernel>(
+    fn apply<K: core::Kernel>(
         &mut self,
         fleet: &mut ScenarioFleet,
         kernel: &mut K,
-        command: ScenarioCommand,
-    ) -> Result<ScenarioReply> {
+        request: ScenarioRequest,
+    ) -> Result<ScenarioResponse> {
         let config = fleet.config.clone();
-        fleet.command_with(&mut self.actors, &mut world_with(&config, kernel), command)
+        fleet.command_with(
+            &mut self.actors,
+            &mut world_with(&config, kernel),
+            request.0,
+        )
     }
 }
 
@@ -543,25 +470,6 @@ impl ScenarioFleet {
             winner: None,
             trap_actors: None,
         })
-    }
-    fn configure_patch(&mut self, patch: ConfigurationPatch) -> Result<()> {
-        if self.ready {
-            return Err("Scenario configuration already admitted");
-        }
-        let config = std::sync::Arc::make_mut(&mut self.config);
-        if let Some(obstacles) = patch.obstacles {
-            config.obstacles = obstacles?;
-        }
-        if let Some(roads) = patch.moving_roads {
-            config.moving_roads = roads?;
-        }
-        if let Some(tags) = patch.road_surfaces {
-            config.road_surfaces = tags?;
-        }
-        if let Some(tags) = patch.surfaces {
-            config.surfaces = tags?;
-        }
-        Ok(())
     }
     pub fn accepts_surface(tag: &str) -> bool {
         tag.strip_prefix("boostAI")
@@ -667,6 +575,7 @@ impl ScenarioFleet {
     pub fn reset(&mut self) -> Result<()> {
         core::with_ecs_world(|world| self.reset_in_world(world))
     }
+    #[cfg(any(test, feature = "test-fixtures"))]
     fn reset_in_world(&mut self, world: &mut bevy_ecs::world::World) -> Result<()> {
         self.actors.clear_in(world)?;
         self.ready = false;
@@ -876,37 +785,14 @@ impl ScenarioFleet {
         world: &mut bevy_ecs::world::World,
         request: ScenarioRequest,
     ) -> Result<ScenarioResponse> {
-        let ScenarioRequest(command) = request;
-        if matches!(command, ScenarioCommand::Reset) {
-            self.reset_in_world(world)?;
-            return Ok(ScenarioResponse(ScenarioReply::Empty));
-        }
-        if command.initializes_actors() {
+        if request.0.initializes_actors() {
             self.initialize_in_world(world)?;
         }
-        with_scenario_kernel(world, |params, kernel| {
-            params.command_decoded(self, kernel, command)
-        })
-        .map(ScenarioResponse)
-    }
-
-    #[cfg(any(test, feature = "test-fixtures"))]
-    fn command_in_world(
-        &mut self,
-        world: &mut bevy_ecs::world::World,
-        value: &Value,
-    ) -> Result<Value> {
-        self.apply_in_world(world, ScenarioRequest::from_wire(value))
-            .map(|response| json!(response))
+        with_scenario_kernel(world, |params, kernel| params.apply(self, kernel, request))
     }
 
     pub fn info_in_world(&self, world: &mut bevy_ecs::world::World) -> Result<ScenarioInfo> {
         with_scenario_kernel(world, |params, kernel| params.info(self, kernel))
-    }
-
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn command(&mut self, c: &Value) -> Result<Value> {
-        core::with_ecs_world(|world| self.command_in_world(world, c))
     }
 
     fn apply_force_zone(

@@ -482,11 +482,7 @@ impl ModeFrame<'_, '_, '_> {
                 Mode::Collision(x) => x.command(cmd).map_err(err),
                 Mode::Drift(x) => x.command(cmd).map_err(err),
                 Mode::Coins(x) => x.command(cmd),
-                Mode::Scenario(x) => context
-                    .frame
-                    .scenario
-                    .command(x, context.kernel, cmd)
-                    .map_err(err),
+                Mode::Scenario(_) => Err(err("Scenario fleets require typed requests")),
                 Mode::Bound { .. } => Err(err("Bound mode requires its resident driving owner")),
             }
         };
@@ -701,10 +697,12 @@ mod tests {
             assert_eq!(
                 frame
                     .invoke_with_kernel(&mut kernel, scenario, &json!({"op":"info"}))
-                    .unwrap()
-                    .1["contacts"],
-                17
+                    .unwrap_err()
+                    .to_string(),
+                "Scenario fleets require typed requests"
             );
+            let info = frame.scenario_info(scenario, &mut kernel).unwrap();
+            assert!(info.goals_met && !info.failed);
         }
         let owners = actual.resource::<ModeOwners>();
         assert!(

@@ -377,10 +377,7 @@ pub(crate) fn invoke(
         Mode::Drift(x) => x.command(cmd).map_err(err),
         Mode::Coins(x) => x.command(cmd),
         Mode::Slipstream(x) => x.command(world, &cmd),
-        Mode::Scenario(x) => x
-            .apply_in_world(world, crate::scenario_ai::ScenarioRequest::from_wire(cmd))
-            .map_err(err)
-            .and_then(|response| serde_json::to_value(response).map_err(err)),
+        Mode::Scenario(_) => Err(err("Scenario fleets require typed requests")),
         Mode::Bound { .. } => unreachable!("Bound modes dispatch through the race owner"),
     };
     let state = match &mode {
@@ -719,8 +716,43 @@ mod packed_route_admission_tests {
         .into_observations()
         .unwrap();
         assert!(next[0].boosting());
-        let (_, wire) = invoke(&mut world, id, &json!({"op":"observe"})).unwrap();
-        assert_eq!(wire, json!(next));
+        // The generic mode entry must reject every former fleet command
+        // without changing the typed owner's state.
+        for op in [
+            "story-tick",
+            "boost",
+            "pull",
+            "contact-drag",
+            "stop",
+            "item",
+            "clear-item",
+            "affect",
+            "force-zone",
+            "receive",
+            "finish",
+            "cleared-ufo",
+            "trap",
+            "trap-assignments",
+            "mine-placements",
+            "ground-item-placement",
+            "configure",
+            "initialize",
+            "reset",
+            "info",
+            "observe",
+        ] {
+            let request = json!({"op": op}).to_string();
+            assert_eq!(
+                command(&mut world, id, &request).unwrap_err().to_string(),
+                "Scenario fleets require typed requests",
+                "{op}"
+            );
+        }
+        let observed = scenario_command(&mut world, id, ScenarioRequest::observe())
+            .unwrap()
+            .into_observations()
+            .unwrap();
+        assert!(observed == next);
         drop_owner(&mut world, id);
         assert!(world.resource::<ModeOwners>().states.is_empty());
     }

@@ -7,23 +7,14 @@ impl ScenarioFleet {
         access: &mut shared::storage::ActorParams<'_, '_, Actor>,
         w: &mut Environment<'_, K>,
         command: ScenarioCommand,
-    ) -> Result<ScenarioReply> {
+    ) -> Result<ScenarioResponse> {
         if command.initializes_actors() {
             self.require_ready()?;
         }
         match command {
-            ScenarioCommand::Configure(patch) => {
-                self.configure_patch(patch)?;
-                Ok(ScenarioReply::Empty)
-            }
-            ScenarioCommand::Initialize => self
-                .observe_with(access, w)
-                .map(ScenarioReply::Observations),
-            ScenarioCommand::Reset => Err("Scenario reset requires cold admission"),
-            ScenarioCommand::Info => self.info_with(access, w).map(ScenarioReply::Info),
             ScenarioCommand::Observe => self
                 .observe_with(access, w)
-                .map(ScenarioReply::Observations),
+                .map(ScenarioResponse::Observations),
             ScenarioCommand::StoryTick {
                 time: now,
                 racing,
@@ -38,13 +29,13 @@ impl ScenarioFleet {
                     self.finish_step(&mut actors, w, now, 0, racing && now > 0, interaction)?;
                 }
                 self.observe_with(access, w)
-                    .map(ScenarioReply::Observations)
+                    .map(ScenarioResponse::Observations)
             }
             ScenarioCommand::Boost { actor, time, life } => {
                 let mut actors = access.phase(&self.actors)?;
                 let a = actors.get_mut(actor).ok_or("Foreign scenario actor")?;
                 a.start_boost(time, life);
-                Ok(ScenarioReply::Empty)
+                Ok(ScenarioResponse::Empty)
             }
             ScenarioCommand::Pull { actor, force } => {
                 let mut actors = access.phase(&self.actors)?;
@@ -56,7 +47,7 @@ impl ScenarioFleet {
                 if a.item_active() {
                     a.pull = Some(force);
                 }
-                Ok(ScenarioReply::Empty)
+                Ok(ScenarioResponse::Empty)
             }
             ScenarioCommand::ContactDrag { actor, until } => {
                 let mut actors = access.phase(&self.actors)?;
@@ -66,7 +57,7 @@ impl ScenarioFleet {
                     a.apply_speed_effect(SpeedSource::Contact, now, until);
                     a.update_speed_effects(0., now);
                 }
-                Ok(ScenarioReply::Empty)
+                Ok(ScenarioResponse::Empty)
             }
             ScenarioCommand::Stop {
                 actor,
@@ -87,7 +78,7 @@ impl ScenarioFleet {
                 } else {
                     a.fallback_stop_until = until;
                 }
-                Ok(ScenarioReply::Empty)
+                Ok(ScenarioResponse::Empty)
             }
             ScenarioCommand::Item {
                 actor,
@@ -104,7 +95,7 @@ impl ScenarioFleet {
                     a.apply_speed_effect(source, now, until);
                 }
                 a.update_speed_effects(0., now);
-                Ok(ScenarioReply::Empty)
+                Ok(ScenarioResponse::Empty)
             }
             ScenarioCommand::ClearItem { actor, item } => {
                 let mut actors = access.phase(&self.actors)?;
@@ -112,7 +103,7 @@ impl ScenarioFleet {
                 if matches!(item, 3 | 104 | 117) {
                     a.clear_speed_item(item);
                 }
-                Ok(ScenarioReply::Empty)
+                Ok(ScenarioResponse::Empty)
             }
             ScenarioCommand::Affect { actor, effect } => {
                 let mut actors = access.phase(&self.actors)?;
@@ -123,13 +114,12 @@ impl ScenarioFleet {
                 a.cancel_boost();
                 a.pull = None;
                 a.effect = Some(effect);
-                Ok(ScenarioReply::Empty)
+                Ok(ScenarioResponse::Empty)
             }
             ScenarioCommand::ForceZone { actor, at, life } => {
                 self.apply_force_zone(access, actor, at, life)?;
-                Ok(ScenarioReply::Empty)
+                Ok(ScenarioResponse::Empty)
             }
-            ScenarioCommand::Unknown => Err("Unknown scenario command"),
         }
     }
 }

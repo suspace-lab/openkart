@@ -1,6 +1,7 @@
 use super::test_fixtures::{license_trap_fixture, setup, setup_route};
 use super::*;
 use bevy_ecs::{prelude::World, system::SystemState};
+use serde_json::json;
 
 impl ScenarioFleet {
     fn send(&mut self, request: ScenarioRequest) -> ScenarioResponse {
@@ -11,36 +12,6 @@ impl ScenarioFleet {
         self.send(ScenarioRequest::story_tick(time, racing, interaction))
             .into_observations()
             .unwrap()
-    }
-}
-
-#[test]
-fn retired_fleet_commands_are_not_admitted_from_json() {
-    let mut app = World::new();
-    let mut fleet = setup(&mut app);
-    for op in [
-        "story-tick",
-        "boost",
-        "pull",
-        "contact-drag",
-        "stop",
-        "item",
-        "clear-item",
-        "affect",
-        "force-zone",
-        "receive",
-        "finish",
-        "cleared-ufo",
-        "trap",
-        "trap-assignments",
-        "mine-placements",
-        "ground-item-placement",
-    ] {
-        assert_eq!(
-            fleet.command_in_world(&mut app, &json!({"op": op})),
-            Err("Unknown scenario command"),
-            "{op}"
-        );
     }
 }
 
@@ -1648,13 +1619,11 @@ fn run_fixture(native: bool) -> Results {
     ] {
         let result = if native {
             let (mut params, mut kernel) = access.get_mut(&mut app);
-            params.command_decoded(&mut fleet, &mut kernel, request.0)
+            params.apply(&mut fleet, &mut kernel, request)
         } else {
-            fleet
-                .apply_in_world(&mut app, request)
-                .map(|response| response.0)
+            fleet.apply_in_world(&mut app, request)
         };
-        assert!(matches!(result.unwrap(), ScenarioReply::Empty));
+        assert!(matches!(result.unwrap(), ScenarioResponse::Empty));
     }
     for now in [100, 200, 200, 199, 400] {
         for stage in 0..=2 {
@@ -1717,13 +1686,44 @@ fn scheduled_scenario_queries_match_cold_actor_route_and_input_bits() {
 }
 
 #[test]
-fn cold_commands_match_fixture_admission_and_release_only_the_owning_world() {
+fn resident_restart_restores_vehicles_and_course_state_in_place() {
+    let mut world = World::new();
+    let mut fleet = license_trap_fixture(&mut world, "trap1");
+    let baseline = world.entities().len();
+    let initial = fleet
+        .apply_in_world(&mut world, ScenarioRequest::observe())
+        .unwrap()
+        .into_observations()
+        .unwrap();
+    let info = fleet.info_in_world(&mut world).unwrap();
+    fleet.record_hit(7, &["ai-0"]);
+    fleet.assign_traps([1, 2, 1, 2]).unwrap();
+    fleet
+        .apply_in_world(&mut world, ScenarioRequest::boost(0, 100, 3000))
+        .unwrap();
+    assert!(fleet.info_in_world(&mut world).unwrap() != info);
+    let restarted = with_scenario_kernel(&mut world, |params, kernel| {
+        params.restart(&mut fleet, kernel)
+    })
+    .unwrap();
+    assert!(restarted == initial);
+    assert!(fleet.info_in_world(&mut world).unwrap() == info);
+    assert_eq!(fleet.trap_actors, None);
+    assert_eq!(world.entities().len(), baseline);
+}
+
+#[test]
+fn cold_admission_matches_fixture_and_releases_only_the_owning_world() {
     let mut reference = World::new();
-    let mut legacy = setup_route(&mut reference, false);
-    let config = (*legacy.config).clone();
-    let reset = json!({"op":"reset"});
-    let initialize = json!({"op":"initialize"});
-    core::in_world(&mut reference, || legacy.command(&reset).unwrap());
+    let mut fixture = setup_route(&mut reference, false);
+    let config = (*fixture.config).clone();
+    let (initial, boosted) = core::in_world(&mut reference, || {
+        fixture.reset().unwrap();
+        fixture.initialize().unwrap();
+        let initial = fixture.observe().unwrap();
+        fixture.send(ScenarioRequest::boost(0, 200, 3000));
+        (initial, fixture.observe().unwrap())
+    });
 
     let prepare = |world: &mut World| {
         core::prepare_world(world);
@@ -1778,40 +1778,44 @@ fn cold_commands_match_fixture_admission_and_release_only_the_owning_world() {
     let second_baseline = second.entities().len();
     let mut fleet = ScenarioFleet::new(config.clone()).unwrap();
     let mut other = ScenarioFleet::new(config).unwrap();
-    other.command_in_world(&mut second, &initialize).unwrap();
+    other.initialize_in_world(&mut second).unwrap();
 
-    let requests = || {
-        [
-            ScenarioRequest::from_wire(&initialize),
-            ScenarioRequest::boost(0, 200, 3000),
-            ScenarioRequest::boost(1, 200, 3000),
-            ScenarioRequest::observe(),
-            ScenarioRequest::from_wire(&reset),
-            ScenarioRequest::from_wire(&initialize),
-        ]
+    let observe = |fleet: &mut ScenarioFleet, world: &mut World| {
+        fleet
+            .apply_in_world(world, ScenarioRequest::observe())
+            .unwrap()
+            .into_observations()
+            .unwrap()
     };
-    let rows = |reply: ScenarioResponse| match reply.0 {
-        ScenarioReply::Empty => None,
-        ScenarioReply::Observations(rows) => Some(rows),
-        _ => panic!("Unexpected fleet reply"),
-    };
-    let expected = core::in_world(&mut reference, || {
-        requests().map(|request| {
-            core::with_ecs_world(|world| legacy.apply_in_world(world, request)).map(rows)
-        })
-    });
+    assert!(observe(&mut fleet, &mut app).is_empty());
     assert_eq!(
-        expected[2].as_ref().err().copied(),
+        fleet
+            .apply_in_world(&mut app, ScenarioRequest::force_zone(0, 100, 500))
+            .err(),
+        Some("Foreign force-zone actor")
+    );
+    assert_eq!(app.entities().len(), first_baseline);
+    fleet.initialize_in_world(&mut app).unwrap();
+    assert!(observe(&mut fleet, &mut app) == initial);
+    fleet
+        .apply_in_world(&mut app, ScenarioRequest::boost(0, 200, 3000))
+        .unwrap();
+    assert_eq!(
+        fleet
+            .apply_in_world(&mut app, ScenarioRequest::boost(1, 200, 3000))
+            .err(),
         Some("Foreign scenario actor")
     );
-    for (i, (request, expected)) in requests().into_iter().zip(expected).enumerate() {
-        let actual = fleet.apply_in_world(&mut app, request).map(rows);
-        assert!(actual == expected, "fleet admission step {i}");
-    }
+    assert!(observe(&mut fleet, &mut app) == boosted);
+    fleet.reset_in_world(&mut app).unwrap();
+    assert_eq!(app.entities().len(), first_baseline);
+    assert!(observe(&mut fleet, &mut app).is_empty());
+    fleet.initialize_in_world(&mut app).unwrap();
+    assert!(observe(&mut fleet, &mut app) == initial);
     assert_eq!(app.entities().len(), first_baseline + 1);
     assert_eq!(second.entities().len(), second_baseline + 1);
     assert_eq!(
-        fleet.command_in_world(&mut second, &reset),
+        fleet.reset_in_world(&mut second),
         Err("Foreign AI actor World")
     );
     drop(fleet);
@@ -1820,7 +1824,7 @@ fn cold_commands_match_fixture_admission_and_release_only_the_owning_world() {
     assert_eq!(second.entities().len(), second_baseline + 1);
     core::flush_entity_retirements(&mut app);
     assert_eq!(app.entities().len(), first_baseline);
-    other.command_in_world(&mut second, &reset).unwrap();
+    other.reset_in_world(&mut second).unwrap();
     assert_eq!(second.entities().len(), second_baseline);
 }
 
