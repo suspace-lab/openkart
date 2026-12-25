@@ -330,6 +330,20 @@ Ex 复用现有行驶倍率。雪人和油迹同时生效时目标为 0.25。倍
 
 **回归边界。** [车队测试](../crates/rules/src/scenario_ai/context_tests.rs)覆盖加速中限速、重复事件、叠加、到期边界和恢复。[剧情测试](../crates/race-host/src/story/items/motion.rs)用 P3563 道具定义定向命中 `chapter_tomb:10:0` 的 Ex 车手，检查实际行驶倍率。该测试不证明该关卡能直接抽到这些道具。[赛车转换测试](../crates/race-host/src/item_media/sweep.rs)另行覆盖赛车 1592 的雪人和 336 的油迹。
 
+## A10.3.2 剧情 NPC 的恶魔与新恶魔
+
+**保留命中结算，剧情 NPC 继续按原路线行驶。** P3563 的恶魔（2）和新恶魔（38）作用于驾驶输入。查到的两种剧情车手都没有把反向输入用于路线驾驶的证据。不给 NPC 额外加转向、刹车、减速或停驶效果。
+
+[道具核心](../crates/rules/src/race_items/devil.rs)按接收者判定天使、抵抗、特殊盾、命中奖励和表现事件。[命中分类](../crates/rules/src/race_items/mod.rs)和[反应映射](../crates/race-host/src/item_motion.rs)将两者映射到 `Reverse`。[本地驾驶员](../crates/simulation/src/race_driver/reactions.rs)分别计时，[玩家输入](../crates/race-engine/src/race/input.rs)分别交换左右和前后。[剧情入口](../crates/race-host/src/story/items/motion.rs)仍将编号发给[车队](../crates/rules/src/scenario_ai/command.rs)，车队不为这两个编号改变驾驶状态。赛道 `event:devil*` 由[剧情机关](../crates/race-host/src/story/devil.rs)单独处理。
+
+| P3563 静态核对 | 依据与适用范围 |
+| --- | --- |
+| 玩家输入 | 两种道具分别在 `0xACCA23`、`0xAE8C43` 给 `GoPlayKart` 写入反向标记，清除路径包括 `0xACD3A6`、`0xAE958E`。左右反向可见 `0xB57924`、`0xB57983`，新恶魔的输入检查见 `0xB487F4`。 |
+| 普通关卡 34 | `GoScenarioAiKart` 继承 `GoPlayKart`，能写入标记。它用 `0xCA0B20` 代替玩家的 `0xB4EFC0`，行驶由 `0xCA0DE0`、`0xCA1140` 推进，未见它读取两项标记。 |
+| Ex 关卡 35 | `GoAiKart` 直接继承 `GoKart`，不满足上述玩家类型检查。`0xB62CF0`、`0xB63320`、`0xB64420` 未见对应驾驶反向。普通恶魔另有 `0xACCC95` 向 `0xB66F40` 登记编号 2。查到的读取路径为 `AiItemTeamGameStage` 经 `0xCB8843`、`0xA69E8B` 到 `0xA6A2A0`，不能据此给剧情关卡增加反应。 |
+
+[定向回归](../crates/race-host/src/story/items/motion.rs) `npc_devil_hits_preserve_route_and_ex_driving` 用 P3563 道具定义和关卡 `Castle_Episode1:5:0`、`chapter_tomb:10:0`。每关分别跑无攻击、恶魔、新恶魔，先确认目标命中，再每 16 ms 比较首辆 NPC 的路线距离、位置、朝向和车速，覆盖效果到期后。该测试验证 OpenKart 的驾驶结果，不验证自然抽取概率或原版实机表现。
+
 ## 其他道具的判定边界
 
 | 行为 | 保留差异的依据 |

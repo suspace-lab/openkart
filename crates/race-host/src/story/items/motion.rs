@@ -286,22 +286,103 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
-    fn npc_ex_oil_and_snowman_hits_reach_the_driver() -> Result<(), String> {
-        let mut s = running_mission("chapter_tomb:10:0")?;
-        let id = s.story_fleet.unwrap();
+    // Load real definitions, with pickups placed outside the scripted field.
+    fn scripted_items(count: usize, teams: bool, items: &[Item]) -> Result<RaceItems, String> {
         let path = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
         let mut client = Client::open_with_region(path.as_ref(), Region::Cn)?;
         let mut bank = RaceItems::field_for_grid(
             &mut client,
             "village_R01",
-            vec![1; 3],
+            vec![1; count],
             &[[1000.; 3]],
-            false,
+            teams,
             Purpose::Story,
         )?;
-        bank.load_items(&mut client, vec!["oil".into(), "snowman".into()])?;
+        bank.load_items(
+            &mut client,
+            items.iter().map(|item| item.name().into()).collect(),
+        )?;
+        Ok(bank)
+    }
+
+    fn devil_hit(rules: &game::ItemRules, item: Item, now: u32) -> Result<Cast, String> {
+        let mut cars = [racer(0, 0.), racer(1, 20.)];
+        let mut game = ItemState::new(2, rules.cubes.len(), 42);
+        game.cars[0].slot = Some(item);
+        let mut tick = |at: u32, pressed| {
+            cars[0].pressed = pressed;
+            game.tick(rules, &cars, at, u64::from(at / 16), 0, fixed_destination)
+        };
+        tick(now - rules.defs[item.name()].life("pre"), true)?;
+        let actions = tick(now, false)?;
+        let [Action::Impact(index)] = actions.as_slice() else {
+            panic!("missing {item:?} impact")
+        };
+        let c = game.casts.swap_remove(*index);
+        assert_eq!(
+            (c.name.as_str(), c.target, c.phase),
+            (item.name(), 1, "hit")
+        );
+        assert!(c.end > now);
+        Ok(c)
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn npc_devil_hits_preserve_route_and_ex_driving() -> Result<(), String> {
+        let mut bank = scripted_items(2, false, &[Item::Devil, Item::NewDevil])?;
+        let duration = |item: Item| bank.rules.defs[item.name()].affect_ms;
+        let window = duration(Item::Devil).max(duration(Item::NewDevil)) + 32;
+        for level in ["Castle_Episode1:5:0", "chapter_tomb:10:0"] {
+            let mut baseline = Vec::new();
+            for attack in [None, Some(Item::Devil), Some(Item::NewDevil)] {
+                let mut s = running_mission(level)?;
+                let id = s.story_fleet.unwrap();
+                let now = s.last.elapsed_ms as u32;
+                if let Some(item) = attack {
+                    let mut c = devil_hit(&bank.rules, item, now)?;
+                    bank.motion.0.get_mut(&c.name).unwrap().hit(
+                        &mut s,
+                        id,
+                        &mut c,
+                        now,
+                        &[json!({})],
+                    )?;
+                }
+                for (step, delta) in (16..=window).step_by(16).enumerate() {
+                    let raw = s
+                        .engine
+                        .story_fleet_command(
+                            id,
+                            &json!({"op":"story-tick","time":now+delta}).to_string(),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let reply: Value = serde_json::from_str(&raw).unwrap();
+                    let npc = &reply["result"][0];
+                    let sample = (
+                        npc["route"]["distance"].as_f64().unwrap(),
+                        npc["position"].clone(),
+                        npc["rotation"].clone(),
+                        npc["speed"].as_f64().unwrap(),
+                    );
+                    if attack.is_none() {
+                        baseline.push(sample);
+                    } else {
+                        assert_eq!(sample, baseline[step], "{level} {attack:?} +{delta}ms");
+                    }
+                }
+            }
+            assert_ne!(baseline.first().unwrap().0, baseline.last().unwrap().0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn npc_ex_oil_and_snowman_hits_reach_the_driver() -> Result<(), String> {
+        let mut s = running_mission("chapter_tomb:10:0")?;
+        let id = s.story_fleet.unwrap();
+        let mut bank = scripted_items(3, false, &[Item::Oil, Item::Snowman])?;
         let mut now = s.last.elapsed_ms as u32;
         // Script contacts using real definitions, then translate them to mission time.
         for (item, expected) in [(Item::Oil, 0.5), (Item::Snowman, 0.25)] {
@@ -353,20 +434,10 @@ mod tests {
     }
 
     fn route_with_contact(refresh: bool, emp: bool) -> Result<[f64; 2], String> {
-        let path = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
         let mut s = running_mission("Castle_Episode1:5:0")?;
         let id = s.story_fleet.unwrap();
         let now = s.last.elapsed_ms as u32;
-        let mut client = Client::open_with_region(path.as_ref(), Region::Cn)?;
-        let mut bank = RaceItems::field_for_grid(
-            &mut client,
-            "village_R01",
-            vec![1; 3],
-            &[[1000.; 3]],
-            true,
-            Purpose::Story,
-        )?;
-        bank.load_items(&mut client, vec!["areaUfo".into(), "emp".into()])?;
+        let mut bank = scripted_items(3, true, &[Item::AreaUfo, Item::Emp])?;
         assert!(matches!(
             bank.motion
                 .command("areaUfo", "area", s.last.time_ms as u32, 1000),
