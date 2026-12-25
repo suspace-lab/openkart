@@ -514,9 +514,9 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         "protocol":entry["protocol"],"flags":args});
     if matches!(path, "run" | "session" | "share.make") {
         result["oneShot"] = json!({"flag":"--one-shot","interactive":false,"records":"off","ghost":"off",
-            "config":false,"profile":false,"rememberedChoices":false});
+            "config":false,"profile":"explicitOnly","rememberedChoices":false});
         result["equipment"] = json!({"protocol":"openkart.race-equipment/1","row":"kartItemId",
-            "rowRequiredFor":["--parts","--level","--flying-pet"],"parts":"top or SLOT=ID,...","level":"max or number"});
+            "rowInference":"uniqueOnly","inferRowFor":["--parts","--level","--flying-pet"],"parts":"top or SLOT=ID,...","level":"max or number"});
     }
     if path == "run" {
         result["dryRun"] = json!({"flag":"--dry-run", "records":"off", "writes":[],

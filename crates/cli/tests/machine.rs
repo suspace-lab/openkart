@@ -1129,6 +1129,43 @@ fn content_player_uses_the_shared_race_pipeline() {
         .unwrap()
     };
     let single = check(&[]);
+    // Resolve a localized name without a second command or a saved mapping.
+    let named = check(&["--region", "cn", "--track", "环道"]);
+    assert_eq!(named["race"]["track"], list[0]["id"]);
+    let profile = serde_json::to_vec(&single["race"]["profile"]).unwrap();
+    fs::write(root.join("my driver.json"), &profile).unwrap();
+    let request = ["--profile", "my driver.json", "--record", "my race.ksv"];
+    let isolated_recording = check(&request);
+    assert_eq!(isolated_recording["race"], single["race"]);
+    assert_eq!(isolated_recording["execution"]["recordRequested"], true);
+    assert_eq!(isolated_recording["records"], "off");
+    assert!(!root.join("my race.ksv").exists());
+    fs::write(root.join("my race.ksv"), b"keep").unwrap();
+    for command in [&["run", "--dry-run"][..], &["run"]] {
+        let error = player(&[command, &isolated, &request].concat(), 1);
+        assert!(error.contains("--record target already exists"));
+    }
+    assert_eq!(fs::read(root.join("my race.ksv")).unwrap(), b"keep");
+    assert_eq!(fs::read(root.join("my driver.json")).unwrap(), profile);
+    player(
+        &[
+            &["run", "--dry-run"][..],
+            &isolated,
+            &request,
+            &["--headless"],
+        ]
+        .concat(),
+        2,
+    );
+    player(
+        &[
+            &["run", "--dry-run"][..],
+            &isolated,
+            &["--profile", "missing.json"],
+        ]
+        .concat(),
+        1,
+    );
     assert_eq!(single["race"], checked["race"]);
     assert_eq!(single["records"], "off");
     let token = player(&[&["share", "make"][..], &isolated].concat(), 0);

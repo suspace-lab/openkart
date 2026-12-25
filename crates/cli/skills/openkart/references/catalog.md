@@ -7,11 +7,11 @@
 如果配置显示 region 为 auto 或地区未知，运行 `openkart list karts --client DATA --region auto --json`。
 输出是数组，例如 `[{"id":"demo.pebble/pebble","name":"Pebble"}]`。直接列名字和 ID 后停。
 按名字筛选可加 `--search 棉花糖`。查赛道或角色把 karts 换成 tracks 或 characters。
-列表很长就先给总数和部分结果。此接口没有 kartItemIds，需要改装时先确认地区再用下方 API。
+列表很长就先给总数和部分结果。此接口没有 kartItemIds，普通改装直接用 [比赛](race.md) 预检。
 
-### “用棉花糖跑森林”
+### 需要行号、分页或匹配详情时
 
-已知地区为 cn 时，分两次查询。需要开局时把确认的 ID 带入 [比赛](race.md)。
+api catalog 要求明确地区 cn、kr、tw、en 或 zz。只查需要的类别。
 
 - `openkart api catalog list --client DATA --region cn --kind tracks --search 森林`
 - `openkart api catalog list --client DATA --region cn --kind karts --search 棉花糖`

@@ -221,8 +221,8 @@ pub struct RunArgs {
     /// Observe a natural story result with no input.
     #[arg(long,requires_all=["story","headless"],conflicts_with="story_drive")]
     pub story_idle: bool,
-    /// Use built-in settings and explicit race options. Requires --client or --content. Skip YAML, profile, remembered choices, ghosts and PBs. Never record.
-    #[arg(long, requires = "race_source", conflicts_with_all = ["config_path","profile","record","records_dir","story","connect","plan","screenshot"])]
+    /// Use built-in settings and explicit race options. Requires --client or --content. Skip YAML, default profile, remembered choices, ghosts and PBs. Only use explicitly requested --profile or --record files.
+    #[arg(long, requires = "race_source", conflicts_with_all = ["config_path","records_dir","story","connect","plan","screenshot"])]
     pub one_shot: bool,
     /// Use --plan FILE (or - for piped JSON, 1 MiB) with --client or --content. No config, ghosts or PBs.
     #[arg(long)]
@@ -328,7 +328,7 @@ pub struct RunArgs {
     /// Authorized local legacy stock JSON
     #[arg(long = "legacy-stock", value_name = "PATH")]
     pub p872_stock: Option<PathBuf>,
-    /// Catalog row for this race. Required for --parts, --level and --flying-pet unless supplied in equipment.
+    /// Catalog row for this race. Omit for a unique match when using --parts, --level or --flying-pet.
     #[arg(long, conflicts_with_all=["connect","story","plan","share"])]
     pub kart_item_id: Option<u16>,
     /// Xun parts for this race. Use top or engine=ID,handle=ID,wheel=ID,booster=ID. Replaces the whole set.
@@ -979,8 +979,16 @@ fn launch_race(
         None
     };
     let headless_requested = args.headless;
-    if args.record.is_some() && matches!(preflight, Some(Preflight::Share)) {
-        return Err("--record requires a live race".into());
+    if let Some(path) = &args.record {
+        if matches!(preflight, Some(Preflight::Share)) {
+            return Err("--record requires a live race".into());
+        }
+        // Check without creating files. Export still uses exclusive creation at finish.
+        match path.symlink_metadata() {
+            Ok(_) => return Err("--record target already exists; choose a new file".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot inspect --record target: {e}")),
+        }
     }
     #[cfg(feature = "capture-fixtures")]
     if let Some(path) = args.fixture_capture.clone() {
@@ -1410,9 +1418,11 @@ fn load_race(
         equipment.kart_item_id = None;
     }
     if args.parts.is_some() || args.level.is_some() || args.flying_pet.is_some() {
-        let row = equipment
-            .kart_item_id
-            .ok_or("pass --kart-item-id or equipment.kartItemId for this build")?;
+        let row = match equipment.kart_item_id {
+            Some(row) => row,
+            None => unique_kart_row(&kart, &matching_kart_rows(&mut pack, &kart)?)?,
+        };
+        equipment.kart_item_id = Some(row);
         if args.parts.is_some() || args.level.is_some() {
             let info = pack.tuning(&kart, row)?;
             machine::race_tuning(args, &info, &mut equipment)?;
@@ -1517,7 +1527,7 @@ fn select_required(
     select_asset(catalog, kind, configured, client)
 }
 
-fn kart_row(pack: &mut RacePack, kart: &str) -> Result<u16, String> {
+fn matching_kart_rows(pack: &mut RacePack, kart: &str) -> Result<Vec<u16>, String> {
     let catalog = pack.equipment_catalog()?;
     let rows = catalog
         .items(EquipmentSlot::Kart)?
@@ -1529,17 +1539,27 @@ fn kart_row(pack: &mut RacePack, kart: &str) -> Result<u16, String> {
         })
         .map(|r| r.id)
         .collect::<Vec<_>>();
+    Ok(rows)
+}
+
+fn unique_kart_row(kart: &str, rows: &[u16]) -> Result<u16, String> {
+    match rows {
+        [id] => Ok(*id),
+        [] => Err(format!("no equipment row for {kart}")),
+        _ => Err(format!(
+            "ambiguous kart {kart}; choose --kart-item-id from {rows:?}"
+        )),
+    }
+}
+
+fn kart_row(pack: &mut RacePack, kart: &str) -> Result<u16, String> {
+    let rows = matching_kart_rows(pack, kart)?;
     if let Some((id, _)) = pack.registered_kart(kart)? {
         if rows.contains(&id) {
             return Ok(id);
         }
     }
-    match rows.as_slice() {
-        [id] => Ok(*id),
-        _ => Err(format!(
-            "set equipment.kartItemId for {kart}, matching rows: {rows:?}"
-        )),
-    }
+    unique_kart_row(kart, &rows)
 }
 
 fn select_asset(
@@ -1576,6 +1596,16 @@ mod tests {
     }
 
     #[test]
+    fn tuning_only_infers_a_unique_row() {
+        assert_eq!(unique_kart_row("kart", &[54]), Ok(54));
+        assert!(unique_kart_row("kart", &[])
+            .unwrap_err()
+            .contains("no equipment row"));
+        let error = unique_kart_row("kart", &[54, 89]).unwrap_err();
+        assert!(error.contains("--kart-item-id") && error.contains("[54, 89]"));
+    }
+
+    #[test]
     fn one_shot_arguments_are_discoverable_and_exclude_saved_state() {
         let flags = [
             "--one-shot",
@@ -1597,13 +1627,12 @@ mod tests {
             }
             args.extend(flags);
             assert!(parse(&args).validate().is_ok());
-            for flag in [
-                "--profile",
-                "--record",
-                "--config",
-                "--records-dir",
-                "--plan",
-            ] {
+            for flag in ["--profile", "--record"] {
+                assert!(
+                    Cli::try_parse_from(args.iter().copied().chain([flag, "explicit"])).is_ok()
+                );
+            }
+            for flag in ["--config", "--records-dir", "--plan"] {
                 assert!(
                     Cli::try_parse_from(args.iter().copied().chain([flag, "private"])).is_err()
                 );

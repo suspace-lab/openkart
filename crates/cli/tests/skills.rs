@@ -380,6 +380,7 @@ fn ordinary_race_examples_are_reversible_previews() {
             continue;
         }
         if let Some(live) = argv.strip_prefix(&["--dry-run"]) {
+            assert!(live.contains(&"--one-shot"), "unisolated preview: {live:?}");
             // Every preview must be a complete, parseable launch after removing one flag.
             openkart_cli::Cli::try_parse_from(
                 ["openkart", "run"].into_iter().chain(live.iter().copied()),

@@ -1,6 +1,6 @@
 ## 保存设置或档案
 
-临时沿用档案时读 [比赛](race.md)，不要打补丁。先读取实际档案核对选择，
+临时沿用档案时读 [比赛](race.md)，不要打补丁。
 把 --profile 和玩家要覆盖的字段传给预检。档案中已有的车和角色无需再搜索或重复传入。
 要改文件时，先确定文件类型和写入授权。
 YAML 配置用 config，openkart.profile/1 格式的 JSON 玩家档案用 profile。
@@ -25,4 +25,4 @@ api.config.patch 列出的键。修改已有 YAML 的 client 或 region 需要�
    `openkart api profile patch --profile FILE --input PATCH --if-revision REV`。
 3. 核对 changed、committed 和实际文件。stale_revision 冲突、丢失输出或报错但 committed 为 true 时，
    先回读，不能直接换新版号重试。若仍需写入，重新预览并确认没有覆盖他人改动。
-   离线校验后用 `openkart run --dry-run --profile FILE --ghost off --records off` 检查资源兼容性。
+   离线校验后用 `openkart run --dry-run --one-shot --client DATA --profile FILE` 检查资源兼容性。

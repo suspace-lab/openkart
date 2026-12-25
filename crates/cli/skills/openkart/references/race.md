@@ -8,15 +8,15 @@
 
 | 选择 | 参数 | 限制 |
 | --- | --- | --- |
-| 赛道、车、角色 | --track、--kart、--character | 传 [目录](catalog.md) 中的完整 ID，每个点名的资源都要传 |
+| 赛道、车、角色 | --track、--kart、--character | 直接传名字、关键词或 ID。多项匹配让玩家选，找不到再查 [目录](catalog.md) |
 | 圈数 | --laps | 把玩家说的圈数转成正整数，与模拟步数分开 |
 | 现代包普通无限加速 | --speed standard --mode infinite-boost | --speed infinite 是加长加速 |
 | 计时赛 | --mode time-attack | 换模式时保留玩家仍要求的速度 |
 | 同屏双人 | --local-player --mode time-attack | 需要桌面键盘和第二个发车位，与无限加速、无窗口、故事、直连互斥 |
 | 无窗口 | --headless，指定步数时加 --ticks | 无法录 KSV，不能开同屏。未指定时程序默认 300 步 |
-| 临时改装 | [改装](tuning.md) 中的行号和选项 | 静态包不支持改装 |
-| 指定档案 | --profile FILE --ghost off --records off | 去掉 --one-shot，核对继承的 YAML 默认值 |
-| 录制 | [录像](replay.md) | 要求现场桌面比赛，不能加 --one-shot |
+| 临时改装 | [改装](tuning.md) 中的选项 | 静态包不支持改装 |
+| 指定档案 | --profile FILE | 只传要覆盖的字段，核对档案中的车和角色 |
+| 录制 | [录像](replay.md) | 只用于现场桌面比赛 |
 
 只说“双人”而无法判断同屏还是联网时先问。互斥要求不能自行改成另一种玩法。
 
@@ -33,15 +33,10 @@ desktopVerified 为 false 表示未打开窗口。预检不跑模拟步数，也
 `openkart run --dry-run --one-shot --client /games/Data --region auto --mode time-attack --local-player`。
 它会检查第二位车手的加入条件，静态包还会校验发车位。不能据此保证画面或键盘正常。
 
-### 无窗口试跑示例
+### 无窗口试跑
 
-假设静态包位于 /games/Pack，玩家只指定 Pebble 和普通无限加速。
-若玩家还指定圈数、角色或步数，预检时就加上，核对相应字段。
-
-1. `openkart list karts --content /games/Pack --region auto --search Pebble --json`，假设唯一匹配为 demo.pebble/pebble。
-2. `openkart run --dry-run --one-shot --content /games/Pack --region auto --kart demo.pebble/pebble --speed standard --mode infinite-boost --headless`
-3. 核对后只删除 --dry-run 执行。倒计时也占步数。报告 ticks、completed_laps 和 outcome。
-   tick_limit 表示达到步数上限，不能据此说已完赛。
+例如 `openkart run --dry-run --one-shot --content /games/Pack --kart Pebble --speed standard --mode infinite-boost --headless`。
+启动后报告 ticks、completed_laps 和 outcome。倒计时也占步数，tick_limit 不代表完赛。
 
 ### 静态包（Unix）
 
