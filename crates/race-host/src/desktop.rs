@@ -1248,7 +1248,11 @@ impl Desktop {
                 title.push_str(&format!(" · [{}]", i.inventory.join(", ")));
             }
             if let Some(pass) = m.report.passed {
-                title.push_str(if pass { " · PASS" } else { " · FAIL" });
+                title.push_str(if pass {
+                    " · PASS"
+                } else {
+                    " · FAIL · Enter: retry · Esc: exit"
+                });
             }
         }
         if self.display_title.as_deref() == Some(&title) {
@@ -1619,9 +1623,10 @@ impl Desktop {
     }
 
     fn draw_candidate(&mut self, now: impl FnOnce() -> Instant) -> Result<Option<Outcome>, String> {
-        if self
-            .story_result_at
-            .is_some_and(|at| story_result_over(at.elapsed()))
+        if self.screenshot.is_none()
+            && self
+                .story_result_at
+                .is_some_and(|at| story_result_over(at.elapsed()))
         {
             return Ok(Some(Outcome::Finished));
         }
@@ -1716,7 +1721,14 @@ impl Desktop {
                     },
                 )?;
             }
-        } else if !advance_clock || (self.story_result_at.is_some() && !session.last.finished) {
+        } else if !advance_clock
+            || (self.story_result_at.is_some()
+                && (!session.last.finished
+                    || race
+                        .story
+                        .as_ref()
+                        .is_some_and(|m| m.report.passed == Some(false))))
+        {
             // Keep an early story verdict on its final driving observation.
             // Entry and recovery submit the current lifecycle observation.
         } else if let Some(feed) = &mut race.feed {
@@ -1774,8 +1786,14 @@ impl Desktop {
 
         if let Some(m) = self.race.as_mut().and_then(|r| r.story.as_mut()) {
             m.update(session)?;
-            if m.report.passed.is_some() {
-                self.story_result_at.get_or_insert_with(Instant::now);
+            if m.report.passed.is_some() && self.story_result_at.is_none() {
+                if m.report.passed == Some(false) {
+                    session
+                        .engine
+                        .begin_story_failure(session.session, session.race)
+                        .map_err(|e| e.to_string())?;
+                }
+                self.story_result_at = Some(Instant::now());
             }
         }
         if session.last.reset_kart_action {
@@ -1824,7 +1842,15 @@ impl Desktop {
                 }
             }
         }
-        let finished_obs = session.last.clone();
+        let mut finished_obs = session.last.clone();
+        let story_failed = self
+            .race
+            .as_ref()
+            .and_then(|race| race.story.as_ref())
+            .is_some_and(|m| m.report.passed == Some(false));
+        if story_failed {
+            finished_obs.finished = true;
+        }
         // Record the driver's own result at the original finish event.
         // Only the producer of the field can close the whole race.
         let race = self.race.as_mut().expect("loaded race");
@@ -1947,6 +1973,9 @@ impl Desktop {
             } else {
                 session.audio_frame(race.laps, obs.phase == 5, reset)
             };
+            if story_failed {
+                frame.retire();
+            }
             if let Some(audio) = self.audio.as_mut() {
                 if let Some(items) = race
                     .feed
@@ -1992,6 +2021,21 @@ impl Desktop {
         if capture && self.race.as_ref().is_some_and(|race| race.fixture) && self.ticks == 0 {
             self.apply_display(update);
             return Ok(None);
+        }
+        #[cfg(feature = "capture-fixtures")]
+        if capture && story_failed {
+            let age = self.story_result_at.unwrap().elapsed().as_millis();
+            let (motion, face) = world.legacy()?.rider_motion(&mut session.engine)?;
+            eprintln!("capture retirement age={age} motion={motion} face={face}");
+            if let Some(ms) = std::env::var("OPENKART_CAPTURE_STORY_RESULT_MS")
+                .ok()
+                .and_then(|v| v.parse::<u128>().ok())
+            {
+                if age < ms.min(4900) {
+                    self.apply_display(update);
+                    return Ok(None);
+                }
+            }
         }
         if let Some(path) = self.screenshot.as_ref() {
             eprintln!(
@@ -2041,6 +2085,23 @@ impl Desktop {
             }
         }
         Ok((complete && self.story_result_at.is_none()).then_some(Outcome::Finished))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FailureAction {
+    Exit,
+    Retry,
+}
+
+fn failure_key(state: ElementState, repeat: bool, key: KeyCode) -> Option<FailureAction> {
+    if state != ElementState::Pressed || repeat {
+        return None;
+    }
+    match key {
+        KeyCode::Escape => Some(FailureAction::Exit),
+        KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => Some(FailureAction::Retry),
+        _ => None,
     }
 }
 
@@ -2262,10 +2323,22 @@ impl ApplicationHandler for Desktop {
                     }
                     return;
                 }
-                if self.story_result_at.is_some() {
-                    return;
-                }
                 match event.state {
+                    _ if self.story_result_at.is_some() => {
+                        if !self
+                            .race
+                            .as_ref()
+                            .and_then(|r| r.story.as_ref())
+                            .is_some_and(|m| m.report.passed == Some(false))
+                        {
+                            return;
+                        }
+                        match failure_key(event.state, event.repeat, key) {
+                            Some(FailureAction::Exit) => Ok(Some(Outcome::Finished)),
+                            Some(FailureAction::Retry) => self.replay_after_results(),
+                            None => return,
+                        }
+                    }
                     _ if self.settlement_complete
                         && self.race.as_ref().is_some_and(|r| r.feed.is_some()) =>
                     {
@@ -2656,6 +2729,22 @@ mod tests {
 
     #[test]
     fn story_result_hold() {
+        for key in [KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space] {
+            assert_eq!(
+                failure_key(ElementState::Pressed, false, key),
+                Some(FailureAction::Retry)
+            );
+            assert_eq!(failure_key(ElementState::Pressed, true, key), None);
+            assert_eq!(failure_key(ElementState::Released, false, key), None);
+        }
+        assert_eq!(
+            failure_key(ElementState::Pressed, false, KeyCode::Escape),
+            Some(FailureAction::Exit)
+        );
+        assert_eq!(
+            failure_key(ElementState::Pressed, false, KeyCode::ArrowUp),
+            None
+        );
         assert!(!story_result_over(Duration::from_millis(5000)));
         assert!(story_result_over(Duration::from_millis(5001)));
     }

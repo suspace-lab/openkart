@@ -31,11 +31,21 @@ pub struct AudioFrame {
     pub lap: u32,
     pub total_laps: u32,
     pub finished: bool,
+    pub retired: bool,
     pub paused: bool,
     pub reset: bool,
 }
 
 impl AudioFrame {
+    pub(crate) fn retire(&mut self) {
+        // Switch only the sound mix to results. A retirement has no finish-line FX.
+        self.phase = 4;
+        self.retired = true;
+        self.finished = true;
+        self.wrong_way_since = None;
+        self.finish_outcome = Some(FinishOutcome::MissedTarget);
+    }
+
     pub fn from_observation(obs: &FrameObservation, total_laps: u32) -> Self {
         Self {
             speed: obs.speed_kmh.max(0.0),

@@ -970,7 +970,14 @@ impl WorldScene {
     ) -> Result<(), String> {
         self.insets.begin(renderer, obs, self.primary_slot);
         if let Some(id) = fleet {
-            renderer.map_story_fleet(self.view, id, now).map_err(msg)?;
+            renderer
+                .map_story_fleet_result(
+                    self.view,
+                    id,
+                    now,
+                    std::mem::take(&mut mission.winning_riders),
+                )
+                .map_err(msg)?;
             if self.video.stress_mirror && mission.items.is_none() {
                 self.insets
                     .observe_fleet(renderer, id, mission.actors.len())
@@ -1159,6 +1166,7 @@ impl WorldScene {
             split.reset();
         }
         self.story_distances.fill(0.);
+        self.hud.story_failure_age_ms = None;
         self.reticle.reset();
         self.item_screens.reset();
         self.projection = None;
@@ -2333,6 +2341,7 @@ impl WorldScene {
             renderer,
             obs,
             self.frame_capabilities(),
+            self.hud.story_failure_age_ms,
             (new_record, best_ms),
         )?;
         for pet in self.pet.iter_mut().chain(&mut self.peer_pets) {
@@ -2538,6 +2547,19 @@ impl WorldScene {
                 .map_err(msg)?;
             if !poses.is_empty() {
                 eprintln!("pet poses {poses:?}");
+            }
+        }
+        if self.hud.story_failure_age_ms.is_some() {
+            for rival in &self.item_rivals {
+                let state = renderer
+                    .map_actor_state(self.view, rival.actor, 5)
+                    .map_err(msg)?;
+                if let [motion, _, face, ..] = state.as_slice() {
+                    eprintln!(
+                        "capture opponent slot={} motion={motion} face={face}",
+                        rival.slot
+                    );
+                }
             }
         }
         let state = renderer

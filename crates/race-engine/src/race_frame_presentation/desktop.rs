@@ -89,6 +89,10 @@ pub struct FrameSettings {
     // Base HUD visibility requested by the UI owner before the current Warp.
     pub hud_screen_visible: bool,
     pub pause: PauseMenuInput,
+    /// A host mission can end before the local lap counter finishes.
+    /// Advance presentation only, leaving the race observation and records alone.
+    #[serde(skip)]
+    pub story_failure_age_ms: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -417,6 +421,24 @@ impl NormalRaceFrame {
             settings.pause.suppressed = true;
             let timing = life.historical_hud_timing(historical.time_ms)?;
             (FrameStage::from_phase(timing.phase)?, None, timing, None)
+        } else if let Some(age) = settings.story_failure_age_ms {
+            let (_, _, mut timing) = life.frame_display(race_time)?;
+            let start = timing.time_ms;
+            timing.time_ms += f64::from(age);
+            timing.phase = 3;
+            timing.paused = false;
+            timing.resetting = false;
+            timing.countdown = Default::default();
+            (
+                FrameStage::Finish,
+                None,
+                timing,
+                Some(FinishFrame {
+                    stage: FinishStage::Finish,
+                    finish_at_ms: Some(start),
+                    ..Default::default()
+                }),
+            )
         } else {
             let (stage, warp, timing) = life.frame_display(race_time)?;
             (stage, warp, timing, life.ordinary_finish_frame())

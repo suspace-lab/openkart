@@ -127,6 +127,7 @@ pub(crate) struct StoryItems {
     pub bank: RaceItems,
     pub game: ItemState,
     initial_ai: Option<game::StoryAi>,
+    cube_pool: Vec<game::Item>,
     pub attack: bool,
     #[cfg(feature = "capture-fixtures")]
     pub fixture_teams: Option<u8>,
@@ -230,6 +231,13 @@ impl StoryItems {
             story.initial_ai = Some(ai);
             story.game.story_ai = Some(ai);
         }
+        if !attack && c.is_p3563() {
+            // Use only the player list, in authored order including repetitions.
+            story.cube_pool = story.bank.rules.draws.tiers[0]
+                .iter()
+                .map(|s| game::Item::parse(s).ok_or_else(|| format!("Unknown mission prize {s}")))
+                .collect::<Result<_, _>>()?;
+        }
         story.attack = attack;
         story.target_radius = target_radius;
         story.initial_ammo = ammo;
@@ -239,6 +247,7 @@ impl StoryItems {
     pub(crate) fn new(bank: RaceItems) -> Self {
         Self {
             initial_ai: None,
+            cube_pool: Vec::new(),
             game: ItemState::new(bank.rules.karts.len(), bank.rules.cubes.len(), 1),
             bank,
             attack: false,
@@ -281,6 +290,7 @@ impl StoryItems {
 
         self.game = ItemState::new(self.bank.rules.karts.len(), self.bank.rules.cubes.len(), 1);
         self.game.story_ai = self.initial_ai;
+        self.game.assign_story_prizes(&self.cube_pool);
         Ok(())
     }
 }
@@ -292,6 +302,7 @@ impl StoryItems {
         self.attack_slot = AttackSlot::new(self.initial_ammo, Some(self.attack_slot.pickup_id));
         self.game = ItemState::new(self.bank.rules.karts.len(), self.bank.rules.cubes.len(), 1);
         self.game.story_ai = self.initial_ai;
+        self.game.assign_story_prizes(&self.cube_pool);
     }
 }
 

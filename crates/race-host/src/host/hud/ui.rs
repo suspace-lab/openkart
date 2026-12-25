@@ -433,6 +433,7 @@ fn build_ui_hud(
     };
     let art = art
         .with_story_roster(roster)
+        .with_story_actions(vehicle.story.is_some())
         .with_item_mode(vehicle.item_mode);
     let mut slot_item_ids = available_slot_items(client)?;
     if vehicle.animal_icon.is_some() && !slot_item_ids.contains(&31) {

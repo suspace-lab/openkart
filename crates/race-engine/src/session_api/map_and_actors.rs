@@ -3,6 +3,16 @@ use bevy::render::RenderApp;
 
 impl BevyRenderer {
     pub fn map_story_fleet(&mut self, view: u32, id: u32, time: u32) -> Result<(), RuntimeError> {
+        self.map_story_fleet_result(view, id, time, Vec::new())
+    }
+
+    pub fn map_story_fleet_result(
+        &mut self,
+        view: u32,
+        id: u32,
+        time: u32,
+        winning_riders: Vec<u32>,
+    ) -> Result<(), RuntimeError> {
         let mut world = self.main_world()?;
         let model = world_scene::get_model_mut(&mut world, view)
             .ok_or_else(|| RuntimeError::message("missing story view"))?;
@@ -11,7 +21,11 @@ impl BevyRenderer {
             .participants
             .as_mut()
             .ok_or_else(|| RuntimeError::message("missing story actors"))?;
+        if participants.story.map(|s| s.0) != Some(id) {
+            participants.pending_winners.clear();
+        }
         participants.story = Some((id, time));
+        participants.pending_winners.extend(winning_riders);
         Ok(())
     }
     pub fn map_story_placements(

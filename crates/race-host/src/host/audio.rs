@@ -247,7 +247,9 @@ impl AudioDirector {
             }
         }
         if frame.finished && !self.prev_finished {
-            events.push(AudioEvent::Finish);
+            if !frame.retired {
+                events.push(AudioEvent::Finish);
+            }
             if let Some(outcome) = frame.finish_outcome {
                 events.push(AudioEvent::ResultMusic(outcome));
             }
@@ -408,6 +410,17 @@ impl AudioEngine {
         mission: &crate::story::Mission,
     ) {
         if let Some(output) = &mut self.output {
+            if client.is_p3563() && mission.report.kind == "AiKart" {
+                // The scenario requests the named cue even in a numbered bank.
+                if let ResultMusic::Exact { path } = FinishOutcome::MissedTarget
+                    .cue(ResultMusicBank::Classic)
+                    .music
+                {
+                    if let Some(clip) = load_clip(client, path, &mut self.missing_optional) {
+                        output.bank.clips.insert(ClipKind::Lose, clip);
+                    }
+                }
+            }
             if mission.checkpoint.is_some() {
                 if let Some(clip) = load_clip(
                     client,
@@ -2474,6 +2487,23 @@ mod tests {
             director.frame(&frame),
             [AudioEvent::Retry, AudioEvent::FinishCount]
         );
+    }
+
+    #[test]
+    fn story_retirement_plays_only_loss_music_once_and_rearms_on_retry() {
+        let mut director = AudioDirector::default();
+        let mut frame = AudioFrame::default();
+        frame.retire();
+        let loss = AudioEvent::ResultMusic(FinishOutcome::MissedTarget);
+        assert_eq!(director.frame(&frame), [loss.clone()]);
+        assert!(director.frame(&frame).is_empty());
+        let mut retry = AudioFrame {
+            race_generation: 1,
+            ..Default::default()
+        };
+        assert_eq!(director.frame(&retry), [AudioEvent::Retry]);
+        retry.retire();
+        assert_eq!(director.frame(&retry), [loss]);
     }
 
     #[test]

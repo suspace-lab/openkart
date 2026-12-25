@@ -132,6 +132,7 @@ pub struct Mission {
     rivals: Vec<GhostSampler>,
     pub(crate) actors: Vec<Value>,
     pub(crate) distances: Vec<f64>,
+    pub(crate) winning_riders: Vec<u32>,
     pub speed: Option<crate::SpeedGrade>,
     last_tick: Option<(u32, u32)>,
     pub report: Report,
@@ -185,6 +186,7 @@ impl Mission {
     pub(crate) fn restart(&mut self) -> Result<(), String> {
         self.last_tick = None;
         self.distances.fill(0.);
+        self.winning_riders.clear();
         self.bound = false;
         self.was_behind = false;
         if let Some(z) = &mut self.zone {
@@ -246,6 +248,9 @@ impl Mission {
         }
         // Check the previous deadline before a gate can grant additional time.
         if self.report.expired(time) {
+            if self.fleet.is_some() && !self.actors.is_empty() {
+                self.winning_riders.push(1);
+            }
             self.report.resolve(time, obs.finished, false, None);
             return Ok(!obs.finished);
         }
@@ -307,12 +312,13 @@ impl Mission {
                         *distance = d;
                     }
                 }
-                for o in opponents {
+                for (i, o) in opponents.iter().enumerate() {
                     if o["route"]["lap"]
                         .as_f64()
                         .is_some_and(|lap| lap > self.laps as f64)
                     {
-                        end = Some((false, "opponentFinished"))
+                        self.winning_riders.push(i as u32 + 1);
+                        end = Some((false, "opponentFinished"));
                     }
                 }
                 if let Some(items) = &mut self.items {
@@ -822,6 +828,7 @@ impl RacePack {
             knockout,
             rivals,
             distances: vec![0.; actors.len()],
+            winning_riders: Vec::new(),
             actors,
             last_tick: None,
             speed,

@@ -630,6 +630,8 @@ pub struct ItemState {
     shields: Vec<Protection>,
     pub cars: Vec<Inventory>,
     pub ready: Vec<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    story_prizes: Vec<Item>,
     pub rng: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub story_ai: Option<StoryAi>,
@@ -873,6 +875,18 @@ impl ItemState {
             ..Default::default()
         }
     }
+    /// Some missions assign one base prize to each cube at stage setup.
+    /// It belongs to the cube, regardless of pickup order, rank or cooldown.
+    pub fn assign_story_prizes(&mut self, pool: &[Item]) {
+        self.story_prizes.clear();
+        if !pool.is_empty() {
+            for _ in &self.ready {
+                let index = story_ai::story_roll(&mut self.rng, pool.len() as u32);
+                self.story_prizes.push(pool[index as usize]);
+            }
+        }
+    }
+
     /// The first countdown number grants one item per eligible driver.
     /// Keep the latch in checkpoint state, including after a slot is used.
     pub fn grant_opening_items(&mut self, rules: &ItemRules) {
@@ -1097,7 +1111,10 @@ impl ItemState {
                 let car = &field[i];
                 let capacity = car.parameters.capacity;
                 let prize = if let Some(index) = self.cars[i].next_slot(capacity) {
-                    let (name, chance) = bank.draws.choose(&mut self.rng, field, car);
+                    let (name, chance) = match self.story_prizes.get(j) {
+                        Some(prize) => (prize.name(), roll(&mut self.rng, 100)),
+                        None => bank.draws.choose(&mut self.rng, field, car),
+                    };
                     let selected = bank
                         .bonuses
                         .get(&bank.karts[i])
