@@ -86,14 +86,13 @@ pub struct Start {
 enum SpeedSource {
     RouteLimit { item: u32, event: i64 },
     Drag { item: u32, event: i64 },
+    PauseAcceleration { item: u32, event: i64 },
     AreaUfo,
     Contact,
 }
 
 impl SpeedSource {
     fn from_item(item: u32, event: i64, state: ScenarioItemState, ex: bool) -> Option<Self> {
-        // P3563 ordinary drivers halve their cruise limit. Ex drivers scale
-        // distance instead. Keep unverified variants on their existing path.
         match item {
             3 | 26 if matches!(state, ScenarioItemState::HeadBand) => None,
             26 if matches!(state, ScenarioItemState::Area) => Some(Self::AreaUfo),
@@ -102,6 +101,8 @@ impl SpeedSource {
             } else {
                 Self::RouteLimit { item, event }
             }),
+            // Only AffectSub reaches the item command for these rockets.
+            104 | 117 if ex => Some(Self::PauseAcceleration { item, event }),
             26 | 104 | 117 => Some(Self::Drag { item, event }),
             _ => None,
         }
@@ -109,7 +110,9 @@ impl SpeedSource {
 
     fn item(self) -> Option<u32> {
         match self {
-            Self::RouteLimit { item, .. } | Self::Drag { item, .. } => Some(item),
+            Self::RouteLimit { item, .. }
+            | Self::Drag { item, .. }
+            | Self::PauseAcceleration { item, .. } => Some(item),
             Self::AreaUfo => Some(26),
             Self::Contact => None,
         }

@@ -87,7 +87,12 @@ impl Actor {
             .iter_mut()
             .find(|(key, _)| *key == source)
         {
-            *end = if caps_route { (*end).max(until) } else { until };
+            *end = match source {
+                SpeedSource::RouteLimit { .. } | SpeedSource::PauseAcceleration { .. } => {
+                    (*end).max(until)
+                }
+                _ => until,
+            };
             return;
         }
         if caps_route {
@@ -97,21 +102,29 @@ impl Actor {
         self.speed_effects.push((source, until));
     }
 
-    /// Only independent drag effects scale distance and ease back at accel/80.
-    pub(super) fn item_speed_factor(&mut self, accel: f64, dt: f64, now: u32) -> f64 {
+    /// Update distance scaling and return the acceleration available this step.
+    pub(super) fn update_speed_effects(&mut self, dt: f64, now: u32) -> f64 {
         self.remove_speed_effects(|_, end| now >= end);
-        let count = self
-            .speed_effects
-            .iter()
-            .filter(|(source, _)| !matches!(source, SpeedSource::RouteLimit { .. }))
-            .count();
-        let target = f(0.5f64.powi(count as i32));
+        let mut accel = self.source.accel;
+        let mut count = 0;
+        for (source, _) in &self.speed_effects {
+            match source {
+                // GoAiKart +0x634 gates both propulsion and drag recovery
+                // until the last AffectSub on this driver ends.
+                SpeedSource::PauseAcceleration { .. } => accel = 0.,
+                SpeedSource::RouteLimit { .. } => {}
+                SpeedSource::Drag { .. } | SpeedSource::Contact | SpeedSource::AreaUfo => {
+                    count += 1
+                }
+            }
+        }
+        let target = f(0.5f64.powi(count));
         self.item_factor = if self.item_factor > target {
             target
         } else {
             target.min(f(self.item_factor + accel / 80. * dt))
         };
-        self.item_factor
+        accel
     }
     fn offset(&self, dt: f64, now: u32) -> V {
         let Some(at) = self.contact else {
@@ -234,7 +247,8 @@ impl Actor {
             self.contact = None
         }
         let boosted = self.boosted(now);
-        let item_factor = self.item_speed_factor(self.source.accel, dt, now);
+        let acceleration = self.update_speed_effects(dt, now);
+        let item_factor = self.item_factor;
         let limit = self.route_limit.unwrap_or(self.source.speed);
         let maximum = f(limit
             * if boosted {
@@ -256,7 +270,7 @@ impl Actor {
                         * dt,
                 )
             });
-        let accel = f(self.source.accel * dt);
+        let base_delta = f(self.source.accel * dt);
         let speed_delta = self.force_zone_speed_delta(dt, now) + pull;
         if self.source.ex {
             let hit = w.ray(self.shared.state.position, 1., -12., false)?;
@@ -268,10 +282,10 @@ impl Actor {
                 self.shared.state.surface_factor = 2.;
             }
             self.shared.state.speed = if self.shared.state.force_stop {
-                f(self.shared.state.speed - accel).max(0.)
+                f(self.shared.state.speed - base_delta).max(0.)
             } else if self.shared.state.speed < maximum {
                 f(self.shared.state.speed
-                    + f(f(self.source.accel * if boosted { 1.5 } else { 1. }) * dt))
+                    + f(f(acceleration * if boosted { 1.5 } else { 1. }) * dt))
                 .min(maximum)
             } else {
                 maximum
@@ -315,12 +329,12 @@ impl Actor {
             // GoScenarioAiKart consumes the pending clamp only on overspeed.
             // A booster stays active and can accelerate again on the next tick.
             self.shared.state.speed = if self.shared.state.force_stop {
-                f(self.shared.state.speed - f(accel * 4.)).max(0.)
+                f(self.shared.state.speed - f(base_delta * 4.)).max(0.)
             } else if self.route_limit_changed && self.shared.state.speed > limit {
                 self.route_limit_changed = false;
                 limit
             } else {
-                f(self.shared.state.speed + accel).min(maximum)
+                f(self.shared.state.speed + base_delta).min(maximum)
             };
             if speed_delta != 0. {
                 self.shared.state.speed = f(self.shared.state.speed + speed_delta).max(0.);

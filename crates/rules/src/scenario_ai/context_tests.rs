@@ -570,9 +570,19 @@ fn route_ufo_clamps_once_when_boost_crosses_the_limit_then_emp_releases_it() {
 
 #[test]
 fn lockdown_clear_only_releases_the_matching_secondary() {
+    check_lockdown_clear(false);
+}
+
+#[test]
+fn ex_lockdown_clear_waits_for_the_other_rocket() {
+    check_lockdown_clear(true);
+}
+
+fn check_lockdown_clear(ex: bool) {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
+        fleet.actors.phase().unwrap()[0].source.ex = ex;
         for item in [104, 117] {
             fleet
                 .command(
@@ -580,13 +590,51 @@ fn lockdown_clear_only_releases_the_matching_secondary() {
                 )
                 .unwrap();
         }
+        let factor = if ex { 1. } else { 0.25 };
+        assert_eq!(fleet.actors.phase().unwrap()[0].item_factor, factor);
         for (item, remaining) in [(117, 1), (117, 1), (104, 0)] {
             fleet
                 .command(&json!({"op":"clear-item","index":0,"item":item}))
                 .unwrap();
-            let actors = fleet.actors.phase().unwrap();
-            assert_eq!(actors[0].speed_effects.len(), remaining);
+            let mut actors = fleet.actors.phase().unwrap();
+            let a = &mut actors[0];
+            assert_eq!(a.speed_effects.len(), remaining);
+            let accel = a.update_speed_effects(0.016, 16);
+            assert_eq!(accel, if ex && remaining > 0 { 0. } else { 2. });
         }
+    });
+}
+
+#[test]
+fn ex_lockdown_waits_for_the_last_cast_before_resuming_drag_recovery() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        fleet.actors.phase().unwrap()[0].source.ex = true;
+        let hit = |item, id, until| json!({"op":"item","index":0,"item":item,"eventId":id,"at":0,"until":until});
+        for cmd in [
+            hit(104, 1, 200),
+            hit(104, 2, 300),
+            hit(117, 1, 400),
+            hit(117, 1, 400),
+        ] {
+            fleet.command(&cmd).unwrap();
+        }
+        {
+            let actors = fleet.actors.phase().unwrap();
+            let a = &actors[0];
+            assert_eq!(a.speed_effects.len(), 3);
+            assert_eq!(a.item_factor, 1.);
+        }
+        fleet.command(&hit(112, 3, 100)).unwrap();
+        let mut actors = fleet.actors.phase().unwrap();
+        let a = &mut actors[0];
+        for now in [99, 100, 200, 300, 399] {
+            assert_eq!(a.update_speed_effects(0.1, now), 0.);
+            assert_eq!(a.item_factor, 0.5);
+        }
+        assert_eq!(a.update_speed_effects(0.1, 400), 2.);
+        assert!((a.item_factor - 0.5025).abs() < 0.00001);
     });
 }
 
@@ -646,9 +694,13 @@ fn ex_ufo_and_rockets_keep_independent_drag_and_eased_recovery() {
         let a = &mut actors[0];
         assert_eq!(a.route_limit, None);
         assert_eq!(a.item_factor, 0.125);
-        assert_eq!(a.item_speed_factor(80., 1., 100), 0.25);
-        assert_eq!(a.item_speed_factor(80., 1., 200), 0.5);
-        assert_eq!(a.item_speed_factor(80., 0.125, 300), 0.625);
+        a.source.accel = 80.;
+        a.update_speed_effects(1., 100);
+        assert_eq!(a.item_factor, 0.25);
+        a.update_speed_effects(1., 200);
+        assert_eq!(a.item_factor, 0.5);
+        a.update_speed_effects(0.125, 300);
+        assert_eq!(a.item_factor, 0.625);
     });
 }
 
@@ -712,7 +764,9 @@ fn ex_snowmen_stack_by_cast_and_recover_independently_of_contact_drag() {
             let mut actors = fleet.actors.phase().unwrap();
             let a = &mut actors[0];
             assert_eq!(a.item_factor, 0.5);
-            assert_eq!(a.item_speed_factor(80., 0.125, 100), 0.625);
+            a.source.accel = 80.;
+            a.update_speed_effects(0.125, 100);
+            assert_eq!(a.item_factor, 0.625);
         }
         for cmd in [
             contact(200),
@@ -725,11 +779,17 @@ fn ex_snowmen_stack_by_cast_and_recover_independently_of_contact_drag() {
         let mut actors = fleet.actors.phase().unwrap();
         let a = &mut actors[0];
         assert_eq!(a.item_factor, 0.125);
-        assert_eq!(a.item_speed_factor(80., 1., 199), 0.125);
-        assert_eq!(a.item_speed_factor(80., 1., 200), 0.25);
-        assert_eq!(a.item_speed_factor(80., 1., 300), 0.5);
-        assert_eq!(a.item_speed_factor(40., 0.25, 400), 0.625);
-        assert_eq!(a.item_speed_factor(40., 1., 1400), 1.);
+        a.update_speed_effects(1., 199);
+        assert_eq!(a.item_factor, 0.125);
+        a.update_speed_effects(1., 200);
+        assert_eq!(a.item_factor, 0.25);
+        a.update_speed_effects(1., 300);
+        assert_eq!(a.item_factor, 0.5);
+        a.source.accel = 40.;
+        a.update_speed_effects(0.25, 400);
+        assert_eq!(a.item_factor, 0.625);
+        a.update_speed_effects(1., 1400);
+        assert_eq!(a.item_factor, 1.);
     });
 }
 

@@ -181,8 +181,7 @@ impl ScenarioFleet {
                 let now = a.last.unwrap_or_default();
                 if a.source.ex && now < until {
                     a.apply_speed_effect(SpeedSource::Contact, now, until);
-                    let accel = a.source.accel;
-                    a.item_speed_factor(accel, 0., now);
+                    a.update_speed_effects(0., now);
                 }
                 Ok(ScenarioReply::Empty)
             }
@@ -202,7 +201,6 @@ impl ScenarioFleet {
             } => {
                 let mut actors = access.phase(&self.actors)?;
                 let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
-                let accel = a.source.accel;
                 let item = item?;
                 let until = until?;
                 let now = at.unwrap_or(0).max(a.last.unwrap_or(0));
@@ -216,7 +214,7 @@ impl ScenarioFleet {
                 if let Some(source) = SpeedSource::from_item(item, event, state, a.source.ex) {
                     a.apply_speed_effect(source, now, until);
                 }
-                a.item_speed_factor(accel, 0., now);
+                a.update_speed_effects(0., now);
                 Ok(ScenarioReply::Empty)
             }
             ScenarioCommand::ClearItem { actor, item } => {

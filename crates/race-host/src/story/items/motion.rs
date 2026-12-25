@@ -505,6 +505,82 @@ mod tests {
 
     #[test]
     #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn npc_ex_lockdown_coasts_until_special_shield_releases_it() -> Result<(), String> {
+        let items = [Item::LockdownRocket, Item::BlockRocket];
+        let mut bank = scripted_items(3, false, &items)?;
+        for item in items {
+            let mut s = running_mission("chapter_tomb:10:0")?;
+            let now = s.last.elapsed_ms as u32;
+            let mut npc = first_npc(&mut s, json!({"op":"observe"}))?;
+            assert_eq!(npc["ex"], true);
+            let speed = npc["speed"].as_f64().unwrap();
+            assert!(speed > 0.);
+            let mut cars = [racer(0, 0.), racer(1, 22.), racer(2, 20.)];
+            cars[1].parameters = npc_parameters(&npc);
+            let mut game = ItemState::new(3, bank.rules.cubes.len(), 42);
+            game.cars[0].slot = Some(item);
+            cars[0].pressed = true;
+            game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+            cars[0].pressed = false;
+            game.tick(&bank.rules, &cars, 1504, 94, 0, fixed_destination)?;
+            assert_eq!(
+                (game.casts[0].target, game.casts[0].phase),
+                (2, "countdown")
+            );
+            for (delta, phase) in [(0, "sub"), (32, "empSpecial")] {
+                if delta != 0 {
+                    game.cars[1].special_shield_until = 200;
+                }
+                let at = 2016 + delta;
+                let actions = game.tick(
+                    &bank.rules,
+                    &cars,
+                    at,
+                    u64::from(at / 16),
+                    0,
+                    fixed_destination,
+                )?;
+                let index = actions
+                    .iter()
+                    .find_map(|action| match action {
+                        Action::Impact(i) if game.casts[*i].target == 1 => Some(*i),
+                        _ => None,
+                    })
+                    .expect("missing secondary reaction");
+                // Translate only the copy delivered to the mission's race clock.
+                let mut c = game.casts[index].clone();
+                assert_eq!(c.phase, phase);
+                c.end = now + delta + (c.end - at);
+                let fleet = s.story_fleet.unwrap();
+                bank.motion.0.get_mut(&c.name).unwrap().hit(
+                    &mut s,
+                    fleet,
+                    &mut c,
+                    now + delta,
+                    std::slice::from_ref(&npc),
+                )?;
+                let before = npc["position"].clone();
+                npc = first_npc(&mut s, json!({"op":"story-tick","time":now+delta+16}))?;
+                assert_ne!(npc["position"], before);
+                assert_eq!(npc["state"]["accelerationEasedFactor"], 1.);
+                if delta == 0 {
+                    assert_eq!(npc["speed"], speed);
+                    first_npc(
+                        &mut s,
+                        json!({"op":"boost","index":0,"time":now+16,"life":500}),
+                    )?;
+                    npc = first_npc(&mut s, json!({"op":"story-tick","time":now+32}))?;
+                    assert_eq!(npc["speed"], speed);
+                } else {
+                    assert!(npc["speed"].as_f64().unwrap() > speed);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
     fn npc_ex_oil_and_snowman_hits_reach_the_driver() -> Result<(), String> {
         let mut s = running_mission("chapter_tomb:10:0")?;
         let mut bank = scripted_items(3, false, &[Item::Oil, Item::Snowman])?;
