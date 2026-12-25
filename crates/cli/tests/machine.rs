@@ -277,7 +277,7 @@ fn windows_usage_retains_subcommands() {
         .render_long_help()
         .to_string();
     for path in [
-        "check",
+        "run",
         "share make",
         "profile edit",
         "list equipment",
@@ -333,7 +333,7 @@ fn era_help_is_optional_and_bilingual() {
     let dir = tempfile::tempdir().unwrap();
     let binary = Path::new(env!("CARGO_BIN_EXE_openkart"));
     let usage = "Usage: openkart";
-    for command in [&[][..], &["run"], &["session"], &["check"]] {
+    for command in [&[][..], &["run"], &["session"]] {
         let result = Command::new(binary)
             .env("OPENKART_CONFIG", dir.path().join("config.yaml"))
             .env("OPENKART_GHOST_DIR", dir.path().join("records"))
@@ -1065,7 +1065,14 @@ fn content_player_uses_the_shared_race_pipeline() {
         "[{\"id\":\"example.ring/ring\",\"name\":\"Ring\"}]\n"
     );
     let checked: Value = serde_json::from_str(&player(
-        &["check", "--content", "example", "--track", "ring"],
+        &[
+            "run",
+            "--dry-run",
+            "--content",
+            "example",
+            "--track",
+            "ring",
+        ],
         0,
     ))
     .unwrap();
@@ -1074,7 +1081,17 @@ fn content_player_uses_the_shared_race_pipeline() {
     // A fully specified query and an isolated race must work without opening YAML.
     fs::write(root.join("player.yaml"), "[").unwrap();
     // Run the actual examples a skill reader sees, with a broken ambient config.
-    let guide = player(&["skills", "get"], 0);
+    let catalog = player(&["skills", "get", "--topic", "catalog"], 0);
+    let auto_list = catalog
+        .split('`')
+        .find(|line| line.starts_with("openkart list karts "))
+        .unwrap()
+        .replace("--client DATA", "--content example");
+    let args: Vec<_> = auto_list.split_whitespace().skip(1).collect();
+    assert!(args.windows(2).any(|pair| pair == ["--region", "auto"]));
+    let karts: Value = serde_json::from_str(&player(&args, 0)).unwrap();
+    assert_eq!(karts[0]["id"], checked["race"]["profile"]["kart"]);
+    let guide = player(&["skills", "get", "--topic", "race"], 0);
     let example = |prefix: &str| -> Value {
         let command = guide
             .split('`')
@@ -1093,35 +1110,96 @@ fn content_player_uses_the_shared_race_pipeline() {
         serde_json::from_str(&player(&args, 0)).unwrap()
     };
     let list = example("openkart list tracks ");
-    let check_report = example("openkart check ");
+    let check_report = example("openkart run --dry-run ");
     assert_eq!(list[0]["id"], checked["race"]["track"]);
     assert_eq!(check_report["race"]["track"], list[0]["id"]);
     assert_eq!(check_report["race"]["region"], "cn");
     assert_eq!(check_report["records"], "off");
-    assert_eq!(check_report["explanation"]["desktopVerified"], false);
-    let trial = example("openkart run ");
+    assert_eq!(check_report["desktopVerified"], false);
+    let trial = example("openkart run --one-shot ");
     assert_eq!(trial["track"], list[0]["id"]);
     assert_eq!(trial["ticks"], 400);
     assert_eq!(trial["new_record"], false);
     let isolated = ["--one-shot", "--content", "example"];
     let check = |args: &[&str]| -> Value {
-        serde_json::from_str(&player(&[&["check"][..], &isolated, args].concat(), 0)).unwrap()
+        serde_json::from_str(&player(
+            &[&["run", "--dry-run"][..], &isolated, args].concat(),
+            0,
+        ))
+        .unwrap()
     };
     let single = check(&[]);
     assert_eq!(single["race"], checked["race"]);
     assert_eq!(single["records"], "off");
     let token = player(&[&["share", "make"][..], &isolated].concat(), 0);
-    assert_eq!(
-        single["command"],
-        format!(
-            "openkart run --one-shot --content CONTENT --share {}",
-            token.trim()
-        )
-    );
-    assert_eq!(
-        single["commandPlaceholders"]["CONTENT"],
-        "Use the same --content directory"
-    );
+    // Preview a matrix of execution modes using the same argv as the real run.
+    // Vary race parameters independently from the simulation budget.
+    for (laps, ticks, mode) in [("2", "123", "time-attack"), ("5", "37", "infinite-boost")] {
+        let options = [
+            "--headless",
+            "--ticks",
+            ticks,
+            "--laps",
+            laps,
+            "--mode",
+            mode,
+            "--speed",
+            "standard",
+        ];
+        let preview = check(&options);
+        assert_eq!(preview["execution"]["headless"], true);
+        assert!(preview.get("completed_laps").is_none());
+        let live: Value =
+            serde_json::from_str(&player(&[&["run"][..], &isolated, &options].concat(), 0))
+                .unwrap();
+        assert_eq!(live["ticks"], ticks.parse::<u32>().unwrap());
+        assert_eq!(preview["execution"]["ticks"], live["ticks"]);
+        assert_eq!(preview["race"]["laps"], laps.parse::<u32>().unwrap());
+        assert_eq!(preview["race"]["laps"], live["laps"]);
+        assert_eq!(preview["race"]["mode"], mode);
+        assert_eq!(preview["race"]["track"], live["track"]);
+        assert_eq!(preview["race"]["profile"]["kart"], live["kart"]);
+    }
+    let duo = check(&["--local-player", "--mode", "time-attack"]);
+    assert_eq!(duo["execution"]["localPlayer"], true);
+    assert_eq!(duo["desktopVerified"], false);
+    assert!(player(
+        &[
+            "run",
+            "--dry-run",
+            "--one-shot",
+            "--content",
+            "example",
+            "--local-player",
+            "--mode",
+            "infinite-boost"
+        ],
+        1
+    )
+    .contains("time-attack"));
+    let recording: Value = serde_json::from_str(&player(
+        &[
+            "run",
+            "--dry-run",
+            "--config",
+            "absent.yaml",
+            "--content",
+            "example",
+            "--record",
+            "preview.ksv",
+            "--records",
+            "off",
+            "--ghost",
+            "off",
+        ],
+        0,
+    ))
+    .unwrap();
+    assert_eq!(recording["execution"]["recordRequested"], true);
+    assert!(!root.join("preview.ksv").exists());
+    assert!(!root.join("absent.yaml").exists());
+    assert_eq!(single["dryRun"], true);
+    assert!(single.get("command").is_none());
     assert_eq!(check(&["--share", token.trim()]), single);
     for flag in [
         ["--parts", "top"],
@@ -1129,7 +1207,7 @@ fn content_player_uses_the_shared_race_pipeline() {
         ["--kart-item-id", "1"],
         ["--flying-pet", "1"],
     ] {
-        let error = player(&[&["check"][..], &isolated, &flag].concat(), 1);
+        let error = player(&[&["run", "--dry-run"][..], &isolated, &flag].concat(), 1);
         assert!(error.contains("missing_capability"), "{error}");
     }
     assert!(!root.join("records").exists());
@@ -1147,7 +1225,7 @@ fn content_player_uses_the_shared_race_pipeline() {
         0,
     );
     let from_config: Value =
-        serde_json::from_str(&player(&["check", "--config", "init.yaml"], 0)).unwrap();
+        serde_json::from_str(&player(&["run", "--dry-run", "--config", "init.yaml"], 0)).unwrap();
     assert_eq!(from_config, checked);
     let spec = json!({"schema":"openkart.race-spec/1","trackId":"example.ring/ring","kartId":"example.ring/box","characterId":"example.ring/pilot"});
     fs::write(root.join("spec.json"), spec.to_string()).unwrap();
@@ -1278,7 +1356,8 @@ fn content_player_uses_the_shared_race_pipeline() {
             .env("OPENKART_CONFIG", root.join("player.yaml"))
             .env("OPENKART_GHOST_DIR", root.join("records"))
             .args([
-                "check",
+                "run",
+                "--dry-run",
                 "--content",
                 "example",
                 "--region",
@@ -1353,7 +1432,14 @@ fn content_player_uses_the_shared_race_pipeline() {
     fs::write(media, bytes).unwrap();
     let token = player(&["share", "make", "--content", "example"], 0);
     let shared: Value = serde_json::from_str(&player(
-        &["check", "--content", "example", "--share", token.trim()],
+        &[
+            "run",
+            "--dry-run",
+            "--content",
+            "example",
+            "--share",
+            token.trim(),
+        ],
         0,
     ))
     .unwrap();
@@ -1414,15 +1500,13 @@ fn content_player_uses_the_shared_race_pipeline() {
     )
     .contains("--client"));
     for kind in ["track", "kart", "character"] {
-        for entry in ["check", "run"] {
+        for entry in [&["run", "--dry-run"][..], &["run"]] {
             let e = player(
                 &[
                     entry,
-                    "--content",
-                    "example",
-                    &format!("--{kind}"),
-                    "unknown",
-                ],
+                    &["--content", "example", &format!("--{kind}"), "unknown"],
+                ]
+                .concat(),
                 1,
             );
             assert!(e.contains("missing_asset") && e.contains(kind), "{e}");
@@ -1479,7 +1563,8 @@ fn content_player_uses_the_shared_race_pipeline() {
     );
     let leaves: Value = serde_json::from_str(&player(
         &[
-            "check",
+            "run",
+            "--dry-run",
             "--content",
             "example",
             "--kart",
@@ -1502,13 +1587,21 @@ fn content_player_uses_the_shared_race_pipeline() {
     let mut data: Value = serde_json::from_slice(&fs::read(&route).unwrap()).unwrap();
     data["spawns"] = json!([[-4, 0, -57]]);
     fs::write(&route, serde_json::to_vec(&data).unwrap()).unwrap();
+    let preview_error = player(
+        &["run", "--dry-run", "--content", "example", "--local-player"],
+        1,
+    );
+    assert!(
+        preview_error.contains("Missing grid slot 1"),
+        "{preview_error}"
+    );
     let args = ["run", "--content", "example", "--local-player"];
     let error = player(&args, 1);
     assert!(
         error.contains("--local-player") && error.contains("Missing grid slot 1"),
         "{error}"
     );
-    assert!(player(&["check", "--content", "example"], 0).contains("officialPb"));
+    assert!(player(&["run", "--dry-run", "--content", "example"], 0).contains("officialPb"));
     assert!(player(
         &[
             "run",

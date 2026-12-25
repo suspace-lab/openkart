@@ -45,7 +45,7 @@ OKPK files and is zero for loose validation.
 
 ```text
 openkart list tracks|karts|characters --content DIR [--region REGION] [--search QUERY] [--json]
-openkart check --content DIR [SELECTION]
+openkart run --dry-run --content DIR [SELECTION]
 openkart run --content DIR [SELECTION] [--local-player | --headless --ticks N]
 SELECTION = [--track ID] [--kart ID] [--character ID] [--laps N]
 ```
@@ -57,7 +57,7 @@ record policy, telemetry, share tokens and the [race launcher](../../crates/cli/
 
 - List and select by qualified ID or a unique short name. Unset selectors
   use the first qualified ID in byte order. Laps default to the track.
-- `check` prints the race, record eligibility and share command as JSON.
+- `run --dry-run` prints the race, record eligibility and execution options as JSON.
   It admits the numerical grid without requiring a GPU. Use `content validate`
   to inspect the whole tree.
 - Standard speed uses modern parameters. Time attack and infinite boost
@@ -82,7 +82,7 @@ commands are integration tests after C3. The 300-tick run is a smoke check.
 ```sh
 openkart content validate target/content-example
 openkart list tracks --content target/content-example --json
-openkart check --content target/content-example --track ring
+openkart run --dry-run --content target/content-example --track ring
 openkart run --content target/content-example --headless --ticks 300
 openkart-content-tools pack target/content-example --output target/content-release
 openkart-content-tools verify target/content-release

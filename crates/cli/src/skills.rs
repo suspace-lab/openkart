@@ -1,4 +1,4 @@
-//! Only the discovery file is installed. The active executable supplies the guide.
+//! Install and print the same embedded skill bundle.
 use clap::{Subcommand, ValueEnum};
 use std::{
     env, fs,
@@ -7,7 +7,25 @@ use std::{
 };
 
 const STUB: &str = include_str!("../skills/openkart/SKILL.md");
-const GUIDE: &str = include_str!("../skills/guide.md");
+macro_rules! reference {
+    ($topic:literal) => {
+        (
+            $topic,
+            include_str!(concat!("../skills/openkart/references/", $topic, ".md")),
+        )
+    };
+}
+
+const REFERENCES: &[(&str, &str)] = &[
+    reference!("catalog"),
+    reference!("race"),
+    reference!("tuning"),
+    reference!("profile"),
+    reference!("replay"),
+    reference!("multiplayer"),
+    reference!("advanced"),
+    reference!("troubleshooting"),
+];
 
 #[derive(Debug, Subcommand)]
 pub enum Action {
@@ -16,8 +34,11 @@ pub enum Action {
         /// Print the exact SKILL.md that install would create instead.
         #[arg(long)]
         stub: bool,
+        /// Print one reference page instead of the full guide.
+        #[arg(long, conflicts_with = "stub", value_parser = clap::builder::PossibleValuesParser::new(REFERENCES.iter().map(|r| r.0)))]
+        topic: Option<String>,
     },
-    /// Create openkart/SKILL.md without replacing existing files.
+    /// Install openkart/SKILL.md and references without replacing existing files.
     ///
     /// In a terminal, select one or more agents by number. With redirected
     /// streams or CI set, default to Codex (.agents/skills) only. Pass
@@ -213,20 +234,33 @@ fn install_selected(
 fn install_one(skills_dir: PathBuf, note: &str) -> Result<(), String> {
     let dir = skills_dir.join("openkart");
     let path = dir.join("SKILL.md");
-    let status = install(&dir, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let status = install(&dir).map_err(|e| format!("{}: {e}", path.display()))?;
     writeln!(io::stdout(), "{status} {}{note}", path.display())
         .map_err(|e| format!("cannot write stdout: {e}"))
 }
 
 pub(super) fn execute(action: Action) -> Result<(), String> {
     match action {
-        Action::Get { stub: true } => io::stdout().write_all(STUB.as_bytes()),
-        Action::Get { stub: false } => {
-            write!(
-                io::stdout(),
-                "# OpenKart {}\n\n{GUIDE}",
-                env!("CARGO_PKG_VERSION")
-            )
+        Action::Get { stub: true, .. } => io::stdout().write_all(STUB.as_bytes()),
+        Action::Get {
+            topic: Some(name), ..
+        } => {
+            let (_, page) = REFERENCES
+                .iter()
+                .find(|r| r.0 == name)
+                .expect("validated topic");
+            io::stdout().write_all(page.as_bytes())
+        }
+        Action::Get { .. } => {
+            let mut guide = format!("# OpenKart {}\n\n", env!("CARGO_PKG_VERSION"));
+            // Keep the legacy guide readable without the skill's YAML front matter.
+            let (_, body) = STUB.split_once("\n---").expect("skill front matter");
+            guide.push_str(body.trim_start());
+            for (_, page) in REFERENCES {
+                guide.push('\n');
+                guide.push_str(page);
+            }
+            io::stdout().write_all(guide.as_bytes())
         }
         Action::Install {
             skills_dir,
@@ -237,28 +271,58 @@ pub(super) fn execute(action: Action) -> Result<(), String> {
     .map_err(|e| format!("cannot write stdout: {e}"))
 }
 
-fn install(dir: &Path, path: &Path) -> io::Result<&'static str> {
-    fs::create_dir_all(dir)?;
-    if !dir.symlink_metadata()?.is_dir() {
-        return Err(io::Error::other("expected a real openkart directory"));
-    }
-    match path.symlink_metadata() {
-        Ok(meta)
-            if meta.is_file()
-                && meta.len() == STUB.len() as u64
-                && fs::read(path)? == STUB.as_bytes() =>
-        {
-            Ok("Unchanged")
+fn install(dir: &Path) -> io::Result<&'static str> {
+    let refs = dir.join("references");
+    // Check both directories before inspecting any children through them.
+    for path in [dir, refs.as_path()] {
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(io::Error::other(format!(
+                    "{}: expected a real directory",
+                    path.display()
+                )))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
         }
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "file already exists. Compare with `openkart skills get --stub` and merge manually",
-        )),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            // None selects persist_noclobber, including when installers race.
-            crate::machine::persist(path, STUB.as_bytes(), None)?;
-            Ok("Installed")
-        }
-        Err(e) => Err(e),
     }
+
+    // Check every conflict before adding missing files. Publish the entry last.
+    let files = REFERENCES
+        .iter()
+        .map(|&(name, page)| {
+            (
+                refs.join(format!("{name}.md")),
+                page,
+                format!("--topic {name}"),
+            )
+        })
+        .chain(std::iter::once((
+            dir.join("SKILL.md"),
+            STUB,
+            "--stub".to_owned(),
+        )));
+    let mut missing = Vec::new();
+    for (path, content, option) in files {
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_file() && meta.len() == content.len() as u64
+                && fs::read(&path)? == content.as_bytes() => {}
+            Ok(_) => return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} already exists. Compare with `openkart skills get {option}` and merge manually", path.display()),
+            )),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push((path, content)),
+            Err(e) => return Err(e),
+        }
+    }
+    if missing.is_empty() {
+        return Ok("Unchanged");
+    }
+    fs::create_dir_all(&refs)?;
+    for (path, content) in missing {
+        // None selects persist_noclobber, including when installers race.
+        crate::machine::persist(&path, content.as_bytes(), None)?;
+    }
+    Ok("Installed")
 }

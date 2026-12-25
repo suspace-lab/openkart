@@ -422,7 +422,7 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
             field["requires"] = json!([other]);
         }
         if id == "records" {
-            field["default"] = json!(if path == "check" { "off" } else { "local" });
+            field["default"] = json!("local");
             field["scriptDefault"] = json!("off");
             if path == "session" {
                 field["controlledDefault"] = json!("off");
@@ -512,13 +512,15 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
     }
     let mut result = json!({"schema":"openkart.cli-command/1","command":path.split('.').collect::<Vec<_>>(),
         "protocol":entry["protocol"],"flags":args});
-    if matches!(path, "run" | "check" | "session" | "share.make") {
+    if matches!(path, "run" | "session" | "share.make") {
         result["oneShot"] = json!({"flag":"--one-shot","interactive":false,"records":"off","ghost":"off",
             "config":false,"profile":false,"rememberedChoices":false});
         result["equipment"] = json!({"protocol":"openkart.race-equipment/1","row":"kartItemId",
             "rowRequiredFor":["--parts","--level","--flying-pet"],"parts":"top or SLOT=ID,...","level":"max or number"});
     }
     if path == "run" {
+        result["dryRun"] = json!({"flag":"--dry-run", "records":"off", "writes":[],
+            "desktopVerified":false, "advancesTicks":false});
         result["strictPlan"] = json!({"protocol":"openkart.cli/1","onlyFlags":["--client","--content","--plan"],
             "required":["--plan"],"exactlyOne":["--client","--content"],"inputSchema":"openkart.race-plan/1",
             "stdin":{"flag":"--plan","value":"-","maxBytes":files::LIMIT,"terminal":false},
@@ -835,12 +837,15 @@ mod race_discovery {
         );
         let run = schema(Some("run")).unwrap();
         assert_eq!(run["protocol"], "legacy");
+        assert_eq!(run["dryRun"]["advancesTicks"], false);
+        assert_eq!(run["dryRun"]["writes"], json!([]));
+        assert!(schema(Some("check")).is_err());
         assert_eq!(
             run["strictPlan"]["onlyFlags"],
             json!(["--client", "--content", "--plan"])
         );
         assert_eq!(run["strictPlan"]["stdin"]["maxBytes"], files::LIMIT);
-        for path in ["run", "check", "session", "tune.show", "profile.init"] {
+        for path in ["run", "session", "tune.show", "profile.init"] {
             let doc = schema(Some(path)).unwrap();
             let flag = |name: &str| {
                 doc["flags"]

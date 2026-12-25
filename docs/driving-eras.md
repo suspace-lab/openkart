@@ -33,7 +33,7 @@ This keeps the standard boost duration. Reserve `--speed infinite` for extra-lon
 
 To compare the same kart and speed across eras, run `openkart run --speed s1`
 and then `openkart run --speed s1 --era modern`. An explicit era overrides the
-table above. You can also use `--era` after `session` or `check` or in the shorthand
+table above. You can also use `--era` after `session` or `run --dry-run` or in the shorthand
 `openkart --era modern`.
 
 | Era | Handling and camera | Stock parameters |
@@ -60,7 +60,7 @@ to revisit those earlier records. V5 uses the public era names for directory suf
 Distinct policies stay separate even if one kart happens to drive identically.
 
 The race summary reports the effective era. The `race.era` field from
-`check` and the share token preserve the **selection**. A shared `auto`
+`run --dry-run` and the share token preserve the **selection**. A shared `auto`
 follows a new `--speed`, while a fixed era stays fixed. Pass `--era auto` to
 restore speed-based selection.
 

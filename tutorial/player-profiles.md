@@ -13,7 +13,7 @@ openkart list equipment --category color
 openkart list equipment --category skidMark
 openkart profile init player.json --kart KART --character DRIVER
 openkart profile edit --profile player.json --color PAINT --skid-mark MARK
-openkart check --profile player.json
+openkart run --dry-run --profile player.json
 openkart run --profile player.json
 ```
 
@@ -75,19 +75,18 @@ openkart profile init converted.json --race-equipment legacy.json
 openkart profile show player.json
 openkart profile edit --profile player.json --set 'character="DRIVER"' --set 'equipment.plateId="PLATE"'
 openkart profile edit --profile player.json --unset equipment.plateId
-openkart check --profile player.json --ghost off --track TRACK
+openkart run --dry-run --profile player.json --ghost off --track TRACK
 ```
 
 `init` refuses to overwrite files. Use `profile edit` for existing files. `--set` accepts a JSON value per field. Quote structured JSON for your shell. `--unset` restores
 inheritance. Edits replace the file atomically after schema validation.
-`show` and `check` can use the configured file when the path is omitted.
-`check` boots the same simulation without driving or saving. Its JSON reports
-the merged selection, official personal-best eligibility,
-and a launch command. Performance upgrades and flying pets allow personal bests and ghost saving.
+`show` and `run --dry-run` can use the configured file when the path is omitted.
+`run --dry-run` boots the same simulation without driving or saving. Its JSON reports
+the merged selection, official personal-best eligibility and planned execution options. Performance upgrades and flying pets allow personal bests and ghost saving.
 The race summary records the loadout and `performanceModified` in `race_metadata`.
 
 The [driving era](../docs/driving-eras.md) defaults to `auto` by speed.
-For a cross-era comparison, try `openkart check --profile player.json --speed s1 --era modern`.
+For a cross-era comparison, try `openkart run --dry-run --profile player.json --speed s1 --era modern`.
 A shared `auto` follows speed overrides. Use `--era auto` to clear a fixed shared era.
 
 ## Vehicle appearance
@@ -102,7 +101,7 @@ Run options belong after the explicit command. Root shorthand works only without
 openkart tune show --kart KART --section appearance
 openkart profile edit --profile player.json --character DRIVER --tail-light LAMP --wrap WRAP
 openkart profile edit --profile player.json --skid-mark MARK --exhaust EFFECT --dry-run
-openkart check --profile player.json --ghost best
+openkart run --dry-run --profile player.json --ghost best
 ```
 
 Use local IDs, names or keywords. The list filters by engine grade. Saving
@@ -113,7 +112,7 @@ and replace any previous generation's selection.
 configured pack or `--client`. They apply after field edits and the file is
 saved only after validation. Use `profile edit --unset` on the stored field to restore
 inheritance. Cosmetic changes alone retain official PB eligibility and allow
-`--ghost best`. Use `check` to include YAML defaults in the verdict.
+`--ghost best`. Use `run --dry-run` to include YAML defaults in the verdict.
 
 ## Tune the same file
 

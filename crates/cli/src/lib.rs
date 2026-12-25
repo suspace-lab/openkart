@@ -69,13 +69,10 @@ pub enum Command {
         command: Player,
     },
     /// Run a race from the local pack
-    Run(RunArgs),
-    /// Validate a race without writing records.
-    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
-    #[command(mut_args(RunArgs::preflight_help))]
-    Check {
-        #[arg(long)]
-        explain: bool,
+    Run {
+        /// Validate this exact race without launching, advancing ticks or writing records.
+        #[arg(long, conflicts_with_all = ["story", "connect", "plan", "screenshot"])]
+        dry_run: bool,
         #[command(flatten)]
         args: RunArgs,
     },
@@ -184,7 +181,7 @@ pub enum Vsync {
 
 #[derive(Debug, Default, PartialEq, Args)]
 pub struct RunArgs {
-    /// Static content v1 directory (loose or packed). Use check, run or run --headless.
+    /// Static content v1 directory (loose or packed). Use run --dry-run to validate.
     #[arg(
         long,
         value_name = "DIR",
@@ -506,7 +503,7 @@ impl RunArgs {
         }
     }
 
-    fn preflight_help(arg: clap::Arg) -> clap::Arg {
+    fn share_help(arg: clap::Arg) -> clap::Arg {
         match arg.get_id().as_str() {
             "vsync" | "ticks" | "headless" | "local_player" => arg.hide(true),
             "content" => arg,
@@ -550,15 +547,14 @@ impl Cli {
     // dispatch, including when the library is called without the CLI binary.
     fn validate(&self) -> Result<(), &'static str> {
         let run = match &self.command {
-            Some(Command::Run(args)) => args,
+            Some(Command::Run { args, .. }) => args,
             _ => &self.run,
         };
         // Clap propagates a global placed before a subcommand only after
         // checking that subcommand's local conflicts.
         let one_shot = match &self.command {
             Some(
-                Command::Check { args, .. }
-                | Command::Session { args, .. }
+                Command::Session { args, .. }
                 | Command::Share {
                     command: machine::race::PlayerShare::Make(args),
                 },
@@ -575,17 +571,11 @@ impl Cli {
             return Err("--plan requires --client or --content");
         }
         if self.run.plan.is_some()
-            || matches!(&self.command,Some(Command::Session{args,..}|Command::Check{args,..}) if args.plan.is_some())
+            || matches!(&self.command,Some(Command::Session { args, .. }) if args.plan.is_some())
         {
             return Err("--plan requires run");
         }
         match &self.command {
-            Some(Command::Check { args, .. }) if args.vsync.is_some() => {
-                return Err("--vsync requires a desktop window")
-            }
-            Some(Command::Check { args, .. }) if args.has_execution_options() => {
-                return Err("check cannot use execution options")
-            }
             Some(Command::Session { args, .. }) if args.connect.is_some() => {
                 return Err("--connect requires run")
             }
@@ -600,7 +590,7 @@ impl Cli {
             _ => {}
         }
         if self.command.is_some() && self.run.era.is_some() {
-            return Err("place --era after run, session or check");
+            return Err("place --era after run or session");
         }
         if self.command.is_some() && self.run != RunArgs::default() {
             return Err("run options before a subcommand would be ignored. Move them after the matching command or remove the subcommand");
@@ -749,24 +739,23 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
         Some(Command::Config {
             command: ConfigCommand::Set(args),
         }) => return machine::settings::player(config_path, args),
-        Some(Command::Run(args)) if args.plan.is_some() => {
-            return machine::race::run(args, config_path)
-        }
-        Some(Command::Check { args, explain }) => launch_race(
+        Some(Command::Run {
+            dry_run: true,
+            args,
+        }) => launch_race(
             config_path.as_deref(),
             args,
             Default::default(),
-            Some(if explain {
-                Preflight::Explain
-            } else {
-                Preflight::Summary
-            }),
+            Some(Preflight::Run),
         )
         .map(|_| ()),
+        Some(Command::Run { args, .. }) if args.plan.is_some() => {
+            return machine::race::run(args, config_path)
+        }
         Some(Command::Share { command }) => {
             return machine::race::player(config_path.as_deref(), command)
         }
-        Some(Command::Run(args)) => run_race(config_path.as_deref(), args),
+        Some(Command::Run { args, .. }) => run_race(config_path.as_deref(), args),
         Some(Command::Tune(args)) => tune::execute(config_path.as_deref(), args),
         Some(Command::Profile { command }) => {
             return profile::execute(config_path.as_deref(), command)
@@ -903,7 +892,7 @@ fn records_policy(
     use openkart_runtime::{GhostMode, Records};
     let off = args.records == Some(RecordMode::Off);
     let script = args.headless || args.screenshot.is_some();
-    let enabled = !off && (!script || check || args.records == Some(RecordMode::Local));
+    let enabled = !off && (!script || args.records == Some(RecordMode::Local));
     if !enabled && matches!(ghost, GhostMode::Best) {
         return Err("--ghost best requires --records local".into());
     }
@@ -918,9 +907,10 @@ fn records_policy(
     )
 }
 
+const DEFAULT_TICKS: u32 = 300;
+
 enum Preflight {
-    Summary,
-    Explain,
+    Run,
     Share,
 }
 
@@ -988,10 +978,10 @@ fn launch_race(
     } else {
         None
     };
-    if args.record.is_some() && check {
+    let headless_requested = args.headless;
+    if args.record.is_some() && matches!(preflight, Some(Preflight::Share)) {
         return Err("--record requires a live race".into());
     }
-    args.headless |= check;
     #[cfg(feature = "capture-fixtures")]
     if let Some(path) = args.fixture_capture.clone() {
         if check || outputs.observer.is_some() || outputs.preview.is_some() {
@@ -1001,7 +991,7 @@ fn launch_race(
         args.records = Some(RecordMode::Off);
     }
     validate_capture(&args)?;
-    if args.ticks.is_some() && !args.headless {
+    if args.ticks.is_some() && !headless_requested {
         return Err("--ticks requires --headless".into());
     }
 
@@ -1084,11 +1074,16 @@ fn launch_race(
         args.records = Some(RecordMode::Off);
     }
     let mode = ensure_supported_mode(request.mode)?;
+    if args.local_player && mode != RaceMode::TimeAttack {
+        return Err("--local-player requires --mode time-attack".into());
+    }
     ensure_supported_ghost(&request.ghost)?;
     if outputs.remote.is_some() {
         args.records.get_or_insert(RecordMode::Off);
     }
+    // Validate the requested mode before switching to CPU-only initialization.
     let records = records_policy(&args, check, &request.ghost)?;
+    args.headless |= check;
     if let openkart_runtime::GhostMode::Path(path) = &request.ghost {
         openkart_runtime::host::ghost::GhostPlayback::from_file(path)?;
     }
@@ -1134,7 +1129,7 @@ fn launch_race(
                 &mut |_| {},
             ) {
                 Ok((race, _)) => {
-                    let (pack, result) = race.probe_story(args.ticks.unwrap_or(300));
+                    let (pack, result) = race.probe_story(args.ticks.unwrap_or(DEFAULT_TICKS));
                     active = Some((pack, catalog));
                     result
                 }
@@ -1150,7 +1145,7 @@ fn launch_race(
     }
     let summary = if args.headless {
         let mut progress = |_: &str| {};
-        let (race, share) = load_race(
+        let (mut race, share) = load_race(
             prepared,
             &request,
             &resolved,
@@ -1161,31 +1156,37 @@ fn launch_race(
             &mut progress,
         )?;
         if let Some(preflight) = preflight {
-            let reason = race.ineligible_reason().map(str::to_owned);
-            race.into_headless_session()?;
             if matches!(preflight, Preflight::Share) {
+                race.into_headless_session()?;
                 println!("{}", share.token()?);
                 return Ok(None);
             }
-            let mut report = serde_json::json!({
-                "race":share,
-                "officialPb":reason.is_none(),
-                "pbDisabledReason":reason,
-                "command":args.share_command(&share)?
+            // Use the same driver admission as desktop launch, including static grid checks.
+            if !headless_requested {
+                request.controls.active_bindings()?;
+            }
+            add_local_player(&mut race, &args)?;
+            let reason = race.ineligible_reason().map(str::to_owned);
+            race.into_headless_session()?;
+            let report = serde_json::json!({
+                "race": share,
+                "dryRun": true,
+                "records": "off",
+                "officialPb": reason.is_none(),
+                "pbDisabledReason": reason,
+                "effectiveEra": openkart_runtime::SpeedGrade::parse(&share.speed)?.driving_era(share.era),
+                "desktopVerified": false,
+                "execution": {
+                    "headless": headless_requested,
+                    "ticks": headless_requested.then_some(args.ticks.unwrap_or(DEFAULT_TICKS)),
+                    "localPlayer": args.local_player,
+                    "recordRequested": args.record.is_some(),
+                }
             });
-            if args.one_shot {
-                report["records"] = serde_json::json!("off");
-                let (source, placeholder) = args.source_placeholder();
-                report["commandPlaceholders"] =
-                    serde_json::json!({(placeholder):format!("Use the same {source} directory")});
-            }
-            if matches!(preflight, Preflight::Explain) {
-                report["explanation"] = serde_json::json!({"scope":"headlessInitialization","records":"off","effectiveEra":openkart_runtime::SpeedGrade::parse(&share.speed)?.driving_era(share.era),"desktopVerified":false,"omitted":["client","records","externalFiles"]});
-            }
             write_summary(std::io::stdout().lock(), &report)?;
             return Ok(None);
         }
-        race.run_headless_observed(args.ticks.unwrap_or(300), outputs.observer)?
+        race.run_headless_observed(args.ticks.unwrap_or(DEFAULT_TICKS), outputs.observer)?
     } else {
         let controls = request.controls.active_bindings()?;
         let antialiasing = match antialiasing {
@@ -1225,10 +1226,7 @@ fn launch_race(
             race.enable_capture_fixture();
         }
         race.record_to(args.record.clone());
-        if args.local_player {
-            race.add_local_driver(openkart_runtime::ControlBindings::numeric_keypad())
-                .map_err(|e| format!("--local-player: {e}"))?;
-        }
+        add_local_player(&mut race, &args)?;
         if let Some((rules, _, source)) = room_rules {
             room::attach(
                 &mut race,
@@ -1298,6 +1296,14 @@ fn write_summary(
 // Parameter search and garage edits need the inherited row before a race exists.
 fn default_kart_row(config: &ResolvedConfig, profile: Option<&Profile>) -> Option<u16> {
     KartChoice::inherited(config, profile).row()
+}
+
+fn add_local_player(race: &mut Race, args: &RunArgs) -> Result<(), String> {
+    if args.local_player {
+        race.add_local_driver(openkart_runtime::ControlBindings::numeric_keypad())
+            .map_err(|e| format!("--local-player: {e}"))?;
+    }
+    Ok(())
 }
 
 fn load_race(
@@ -1584,7 +1590,7 @@ mod tests {
             "--flying-pet",
             "130",
         ];
-        for command in ["check", "run", "session"] {
+        for command in ["run", "session"] {
             let mut args = vec!["openkart", command];
             if command == "session" {
                 args.extend(["--events-v1", "3"]);
@@ -1603,10 +1609,11 @@ mod tests {
                 );
             }
         }
-        assert!(Cli::try_parse_from(["openkart", "check", "--one-shot"]).is_err());
+        assert!(Cli::try_parse_from(["openkart", "run", "--dry-run", "--one-shot"]).is_err());
         assert!(Cli::try_parse_from([
             "openkart",
-            "check",
+            "run",
+            "--dry-run",
             "--one-shot",
             "--client",
             "data",
@@ -1615,9 +1622,13 @@ mod tests {
         ])
         .is_err());
         for bad in [["--records", "local"], ["--ghost", "best"]] {
-            let cli =
-                Cli::try_parse_from(["openkart", "check"].into_iter().chain(flags).chain(bad))
-                    .unwrap();
+            let cli = Cli::try_parse_from(
+                ["openkart", "run", "--dry-run"]
+                    .into_iter()
+                    .chain(flags)
+                    .chain(bad),
+            )
+            .unwrap();
             assert!(execute(cli).unwrap_err().contains("--one-shot"));
         }
         assert!(
@@ -1630,7 +1641,7 @@ mod tests {
     #[test]
     fn one_shot_rejects_global_config_in_every_position_before_dispatch() {
         for path in [
-            &["check"][..],
+            &["run", "--dry-run"][..],
             &["run"],
             &["session", "--events-v1=3"],
             &["share", "make"],
@@ -1692,6 +1703,7 @@ mod tests {
                     Records::Disabled
                 );
                 assert!(records_policy(&args, false, &GhostMode::Best).is_err());
+                assert!(records_policy(&args, true, &GhostMode::Best).is_err());
             }
             args.records = Some(RecordMode::Local);
             assert_eq!(
@@ -1715,13 +1727,14 @@ mod tests {
                     "--era",
                     era.as_str(),
                 ],
-                vec!["openkart", "check", "--era", era.as_str()],
+                vec!["openkart", "run", "--dry-run", "--era", era.as_str()],
             ] {
                 let cli = parse(&args);
                 cli.validate().unwrap();
                 let run = match cli.command {
-                    Some(Command::Run(run) | Command::Session { args: run, .. }) => run,
-                    Some(Command::Check { args, .. }) => args,
+                    Some(Command::Run { args: run, .. } | Command::Session { args: run, .. }) => {
+                        run
+                    }
                     None => cli.run,
                     _ => panic!("unexpected command"),
                 };
@@ -1798,7 +1811,8 @@ mod tests {
             parse(&["openkart", "--vsync", "off"]).run.vsync,
             Some(Vsync::Off)
         );
-        let Some(Command::Run(args)) = parse(&["openkart", "run", "--vsync", "on"]).command else {
+        let Some(Command::Run { args, .. }) = parse(&["openkart", "run", "--vsync", "on"]).command
+        else {
             panic!()
         };
         assert_eq!(args.vsync, Some(Vsync::On));
@@ -1823,9 +1837,9 @@ mod tests {
             "off"
         ])
         .is_err());
-        assert!(execute(parse(&["openkart", "check", "--vsync", "off"]))
-            .unwrap_err()
-            .contains("--vsync"));
+        assert!(parse(&["openkart", "run", "--dry-run", "--vsync", "off"])
+            .validate()
+            .is_ok());
     }
 
     #[test]
@@ -1851,9 +1865,23 @@ mod tests {
         assert!(parse(&["openkart", "run", "--local-player"])
             .validate()
             .is_ok());
-        assert!(parse(&["openkart", "check", "--local-player"])
+        assert!(parse(&["openkart", "run", "--dry-run", "--local-player"])
             .validate()
+            .is_ok());
+        assert!(Cli::try_parse_from(["openkart", "check"]).is_err());
+        for incompatible in [
+            ["--plan", "plan.json"],
+            ["--story", "list"],
+            ["--screenshot", "shot.png"],
+        ] {
+            assert!(Cli::try_parse_from(
+                ["openkart", "run", "--dry-run"]
+                    .into_iter()
+                    .chain(incompatible)
+            )
             .is_err());
+        }
+        assert!(Cli::try_parse_from(room.into_iter().chain(["--dry-run"])).is_err());
     }
 
     #[test]
@@ -1987,7 +2015,7 @@ mod tests {
             "--headless",
         ]);
         match cli.command {
-            Some(Command::Run(args)) => {
+            Some(Command::Run { args, .. }) => {
                 assert_eq!(args.client, Some(PathBuf::from("/packs/Data")));
                 assert_eq!(args.track.as_deref(), Some("myTrack"));
                 assert!(args.headless);
@@ -2042,7 +2070,9 @@ mod tests {
     #[test]
     fn parses_a_mixed_case_region_for_each_command() {
         let cli = parse(&["openkart", "run", "--region", "KR"]);
-        assert!(matches!(cli.command, Some(Command::Run(args)) if args.region == Some(Region::Kr)));
+        assert!(
+            matches!(cli.command, Some(Command::Run { args, .. }) if args.region == Some(Region::Kr))
+        );
         for argv in [
             ["openkart", "list", "--region", "Tw", "tracks"],
             ["openkart", "list", "tracks", "--region", "Tw"],

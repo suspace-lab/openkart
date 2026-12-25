@@ -51,7 +51,7 @@ def run(executable, client, region, capture):
                 "kartItemId": row, "profile": invoke("api profile read", target)["profile"]}
         selectors = pack + ["--track", spec["trackId"], "--profile", target[1],
                             "--character", spec["characterId"], "--bypass-param-confirm"]
-        assert invoke("check", selectors + ["--explain"])["explanation"]["records"] == "off"
+        assert invoke("run", selectors + ["--dry-run"])["records"] == "off"
         made = subprocess.run([executable, "share", "make", *selectors], cwd=root,
                               env=env, capture_output=True, text=True, timeout=180,
                               stdin=subprocess.DEVNULL)

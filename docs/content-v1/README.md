@@ -62,7 +62,7 @@ Generate the [11-file tree](example.md#generate-the-loose-tree), then run
 these commands from the repository root. The release directory must be new.
 
 ```sh
-openkart check --content target/content-example --track ring
+openkart run --dry-run --content target/content-example --track ring
 openkart-content-tools pack target/content-example --output target/content-release
 openkart run --content target/content-release
 openkart run --content target/content-release --headless --ticks 300

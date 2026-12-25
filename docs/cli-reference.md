@@ -19,7 +19,7 @@ openkart [--config <PATH>] tune show [OPTIONS]
 openkart [--config <PATH>] config init (--client <PATH> | --content <PATH>) [OPTIONS]
 openkart [--config <PATH>] config show
 openkart [--config <PATH>] config path
-openkart skills get [--stub]
+openkart skills get [--stub | --topic <TOPIC>]
 openkart skills install [--harness <NAME>] [--project]
 openkart skills install <SKILLS_DIR>
 openkart schema [--command <DOTTED_PATH> | --protocol <NAME/MAJOR>] [--json]
@@ -36,7 +36,7 @@ openkart api profile create --profile <FILE> --input <FILE|-> [--dry-run]
 openkart api profile patch --profile <FILE> --input <FILE|-> [--if-revision <REV>] [--dry-run]
 openkart config set --config <ABS> [--set PATH=JSON]... [--unset PATH]... [--dry-run] [--if-revision REV] [--json]
 openkart api config patch --config <ABS> --input <FILE|-> [--dry-run] [--if-revision REV]
-openkart check [OPTIONS] [--explain]
+openkart run --dry-run [OPTIONS]
 openkart run --plan <FILE|-> (--client DIR | --content DIR)
 openkart share make [OPTIONS]
 openkart share decode TOKEN
@@ -61,15 +61,10 @@ Desktop control requires events and defaults records to `off`. External
 driving requires control. See [session channels](session.md#desktop-control-and-input).
 
 Only `run` and its shorthand accept the direct room options `--connect`,
-`--invite`, `--pin` and `--rules`. Both `check` and `share make` also reject
+`--invite`, `--pin` and `--rules`. `share make` rejects
 `--local-player`, `--headless`, `--ticks`, `--vsync`, `--screenshot` and `--plan`.
-The `check` command predicts PB eligibility without opening local records.
-For an isolated race, use `--one-shot` with `check`, `run`, `session` or
-`share make`. Supply exactly one of `--client DIR` and `--content DIR` and
-the same race options to each command. Omit `--config` in every position.
-In a one-shot check, `officialPb` reports rule eligibility and `records: "off"`
-confirms that local PB access is disabled. Replace the `DATA` or `CONTENT`
-placeholder in the returned command with the same resource directory.
+For an isolated race, use `--one-shot` with `run`, `session` or `share make`.
+Supply exactly one of `--client DIR` and `--content DIR`. Omit `--config` in every position.
 
 `session` rejects `--screenshot`, `--plan` and the direct room options.
 Use `session --local-player` only for a live desktop time trial. Replay,
@@ -96,7 +91,7 @@ configuration, profiles and record policy for both resource providers. Combining
 ```text
 openkart content validate DIR
 openkart list tracks|karts|characters --content DIR [--region REGION] [--search QUERY] [--json]
-openkart check --content DIR [SELECTION]
+openkart run --dry-run --content DIR [SELECTION]
 openkart run --content DIR [SELECTION] [--local-player] [--width W --height H] [--windowed|--fullscreen] [--vsync on|off] [--screenshot FILE]
 openkart run --content DIR --headless [--ticks N] [SELECTION]
 openkart run --content DIR --track ID --kart ID --character ID --connect IP:PORT --invite FILE --pin HEX
@@ -110,8 +105,9 @@ a [machine error](content-v1/interfaces.md#diagnostics). Use
 
 Mount up to 16 exact leaf packages under `deps/<packageId>/`.
 Use qualified IDs or short IDs unique within the kind. Each omitted selector chooses the first
-qualified ID in byte order. Laps default to the selected track. `check`
-validates the gameplay inputs and slot 0. It skips media decoding and verifies all leaf pins.
+qualified ID in byte order. Laps default to the selected track. `run --dry-run`
+validates gameplay inputs and the starting grid, including the second slot with
+`--local-player`. It skips media decoding and verifies all leaf pins.
 The headless script applies fixed throttle for up to 300 ticks by default.
 Use standard speed and the modern era (auto by default). Both time attack
 and infinite boost are available. Solo desktop races support personal
@@ -139,7 +135,7 @@ Press Esc again to resume, or choose Retry or Leave from the pause menu.
 Once both drivers finish, the results show both times and ranks. Press
 Enter to retry or Esc to exit. Holding Esc while resuming will not dismiss
 the results. The JSON summary lists
-`ranks` in starting order. This option excludes headless runs and checks.
+`ranks` in starting order. This option excludes headless runs. Include it in the dry run to validate the grid.
 
 ## Agent skill
 
@@ -218,23 +214,28 @@ lists. An existing copy may take priority even after a successful install.
 
 ### Skill upgrades
 
-Only the discovery file `openkart/SKILL.md` is installed. It directs the
-agent to read `openkart skills get` on each task. Upgrading the executable
-updates the guide on the next read. The installer scripts do not scan for or
-rewrite skills. If several builds are installed, check `openkart --version`
-and invoke the chosen binary by absolute path for the guide and the task.
-Reload the guide when switching builds. A cached guide or a custom skill
-that never calls `skills get` cannot pick up changes automatically.
+The installer writes `openkart/SKILL.md` and topic pages under
+`openkart/references/`. Keep the directory together when copying or uploading
+the skill. The entry points to the relevant pages for each task.
 
-Check `openkart skills install --help` for older builds. The 5.2.0 release
-requires an explicit directory, and its existing discovery file already
-loads the active guide. If a build lacks `skills get`, use that build's
-help or upgrade before using the skill.
+- `openkart skills get --stub` prints the exact entry file.
+- `openkart skills get --topic race` prints just the race page. Topics are
+  `catalog`, `race`, `tuning`, `profile`, `replay`, `multiplayer`, `advanced` and
+  `troubleshooting`.
+- `openkart skills get` still prints the complete guide for older entries.
+  It combines the entry instructions and the same pages from the active binary.
 
-Repeat the install command to check the discovery file. An identical file
-stays untouched. If it differs, installation stops with a nonzero exit.
-Compare your file with `openkart skills get --stub` and merge any changes
-you want to keep. To uninstall, remove just the installed `SKILL.md`.
+Updating the executable updates these commands. It leaves installed files
+alone. Repeat the install command to add missing files. Identical files stay
+untouched. If any bundled file differs, the installer reports the conflict
+before adding files to that destination. Compare with the command shown in
+the error. To migrate a single-file installation or keep local edits, move
+the existing `openkart` directory outside the skills search path, install
+again and merge your changes. Reload the agent's skills.
+
+For older builds check `openkart skills install --help`. The 5.2.0 release
+requires an explicit directory. To uninstall, remove only the installed entry
+and reference pages, preserving any unrelated files.
 
 ## Local catalog and garage
 
@@ -331,7 +332,7 @@ config, saved choices, capture settings, a local pack or personal records.
   repeated or overlapping paths, aliases and format changes fail.
   When changing a selector with a pinned counterpart, explicitly set or
   unset the other field too. Resolve lamp, coating and stock Exceed conflicts
-  in the same patch. Use `check` separately for pack compatibility.
+  in the same patch. Use `run --dry-run` separately for pack compatibility.
 
 ### Commit protocol
 
@@ -446,7 +447,7 @@ Limits are 8 MiB on disk, 4 MiB decoded, eight riders and 65,536 total samples.
 
 ## Player command migration
 
-Use `check --profile FILE --explain` for preflight and `share decode TOKEN`
+Use `run --dry-run --profile FILE` for preflight and `share decode TOKEN`
 for a portable spec. Use `profile edit --profile FILE` with explicit
 `--set PATH=JSON` and `--unset PATH`. Use `--reset-performance` alone for a reset.
 Both init commands protect existing files. Use `profile use` to switch profiles, or specify a new config path for a fresh configuration.
@@ -474,7 +475,18 @@ default.
 ## `openkart run`
 
 Runs a race from the local pack. `openkart [OPTIONS]` without a subcommand is
-the same as `openkart run [OPTIONS]`.
+the same as `openkart run [OPTIONS]` for live races.
+
+Use `openkart run --dry-run` with the **complete** intended arguments, including
+`--local-player` or `--headless --ticks N` when applicable. Inspect the JSON
+`race` and `execution` fields. Only remove `--dry-run` to start the same setup.
+Repeat piped inputs. The command validates CPU initialization and local driver
+admission without advancing ticks, creating a window or exporting a recording.
+It cannot verify GPU rendering, keyboard input or output file permissions.
+`desktopVerified` is false. `officialPb` reports rule eligibility, whereas
+`records: "off"` describes the preview only. Set `--records off` explicitly
+for live runs that should avoid personal records, or use `--one-shot`.
+Use `share make` separately for a token.
 
 For regular infinite boost on modern packs, use `--speed standard --mode infinite-boost`.
 This keeps the standard boost duration. Reserve `--speed infinite` for extra-long boosts.
@@ -495,6 +507,7 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--character <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.character`, else first local character | Character selector. |
 | `--speed <GRADE>` | `auto`, `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (case-insensitive) | Config `defaults.speed`, else `standard` for modern packs or `l1` for classic packs | Speed grade. Modern packs expose `standard`, `s0`–`s5`, `infinite`, `s8` (`cn` channel); classic packs expose `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (region-aware: `kr-retro` for Korean packs, `cn-retro` otherwise; P872 selectors `beginner`, `l3`, `l2`, `l1` can use a local stock table). |
 | `--mode <MODE>` | `time-attack`, `infinite-boost` (case-insensitive; `speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented) | Config `defaults.mode`, else `time-attack` | Race mode. |
+| `--dry-run` | flag | off | Preview a race without starting it. Explicit `run` only. Excludes story, direct rooms, screenshots and strict plans. |
 | `--local-player` | flag | off | Add a second local keyboard driver in a desktop time trial with a free grid slot. Use the [numeric keypad controls](../README.md). Each half of the screen follows its driver. Local karts collide. Solo records and best ghosts are read-only. |
 | `--connect HOST:PORT` | numeric IP and port | off | Drive or spectate in the native window. Requires an exact `--track`, a writable invitation and a server fingerprint. |
 | `--invite FILE` | private invitation | none | Use the seat in this file. Successful connections update the file for reconnects. |
@@ -529,7 +542,7 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--headless` | flag | off | Run the fixed-tick simulation with scripted full throttle and no window or GPU. |
 | `--ticks <N>` | Integer `>= 1` | `300` | Maximum headless ticks, including countdown. Requires `--headless`; passing it without `--headless` is an error. |
 | `--screenshot <PATH>` | PNG output path | none | Save one race frame to a new file in an existing directory. No capture scripts, sibling images or overwrites. Only for desktop `run` and its shorthand. |
-| `--era <ERA>` | `auto`, `peak`, `origin`, `classic`, `wide-pack`, `wide`, `dual`, `modern` | Shared selection, else `auto` | Advanced override for [cross-era comparisons](driving-eras.md#advanced-comparisons). Available after `run`, `session` or `check`, or without a subcommand. |
+| `--era <ERA>` | `auto`, `peak`, `origin`, `classic`, `wide-pack`, `wide`, `dual`, `modern` | Shared selection, else `auto` | Advanced override for [cross-era comparisons](driving-eras.md#advanced-comparisons). Available after `run` or `session`, or without a subcommand. |
 
 See [defaults by speed](driving-eras.md#defaults-by-speed) and
 [record and share compatibility](driving-eras.md#records-and-sharing).

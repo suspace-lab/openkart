@@ -121,7 +121,7 @@ side margin inside the gate. Reject intersection of the footprint rectangle
 extruded from ground to 1 m with a wall triangle. Use a triangle versus
 oriented box separating-axis test, counting contact as intersection.
 Publish no world if a combination fails. A full package validation checks
-the center points for all assets. `check` also checks the selected vehicle
+the center points for all assets. `run --dry-run` also checks the selected vehicle
 and grid. Never use visual bounds for these checks.
 
 The first frame of the current section is its reset point. Use the existing

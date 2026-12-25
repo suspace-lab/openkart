@@ -144,15 +144,8 @@ fn active_build_supplies_the_guide_without_rewriting_existing_skills() {
         0,
         &[("PATH", root), ("HOME", root), ("USERPROFILE", root)],
     );
-    assert_eq!(
-        guide,
-        concat!(
-            "# OpenKart ",
-            env!("CARGO_PKG_VERSION"),
-            "\n\n",
-            include_str!("../skills/guide.md")
-        )
-    );
+    assert!(guide.contains(include_str!("../skills/openkart/references/race.md")));
+    assert!(!guide.contains("Local instructions"));
     invoke_with_env(root, &["skills", "install"], 1, &vars);
     invoke_with_env(
         root,
@@ -282,6 +275,57 @@ fn install_is_explicit_repeatable_and_preserves_edits() {
     }
 }
 
+#[test]
+fn deepseek_installs_the_same_topics_as_the_cli_and_repairs_missing_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join(".git")).unwrap();
+    let install = ["skills", "install", "--project", "--harness", "deepseek"];
+    invoke(root, &install, 0);
+    let dir = root.join(".dsh/skills/openkart");
+    let entry = fs::read_to_string(dir.join("SKILL.md")).unwrap();
+    let guide = invoke(root, &["skills", "get"], 0);
+    let refs = dir.join("references");
+    let topics = [
+        "catalog",
+        "race",
+        "tuning",
+        "profile",
+        "replay",
+        "multiplayer",
+        "advanced",
+        "troubleshooting",
+    ];
+    assert_eq!(fs::read_dir(&refs).unwrap().count(), topics.len());
+    for topic in topics {
+        let page = invoke(root, &["skills", "get", "--topic", topic], 0);
+        assert_eq!(
+            page,
+            fs::read_to_string(refs.join(format!("{topic}.md"))).unwrap()
+        );
+        assert!(entry.contains(&format!("(references/{topic}.md)")));
+        assert!(!entry.contains(&page));
+        assert_eq!(guide.matches(&page).count(), 1);
+    }
+    invoke(root, &["skills", "get", "--topic", "../race"], 2);
+    invoke(root, &["skills", "get", "--stub", "--topic", "race"], 2);
+
+    let race = refs.join("race.md");
+    let profile = refs.join("profile.md");
+    fs::remove_file(&race).unwrap();
+    fs::write(&profile, "custom").unwrap();
+    assert!(invoke(root, &install, 1).contains("skills get --topic profile"));
+    assert_eq!(fs::read_to_string(&profile).unwrap(), "custom");
+    assert!(!race.exists());
+    fs::remove_file(profile).unwrap();
+    assert!(invoke(root, &install, 0).starts_with("Installed "));
+    assert_eq!(
+        fs::read_to_string(race).unwrap(),
+        include_str!("../skills/openkart/references/race.md")
+    );
+    assert!(invoke(root, &install, 0).starts_with("Unchanged "));
+}
+
 #[cfg(unix)]
 #[test]
 fn install_does_not_follow_skill_links() {
@@ -300,10 +344,70 @@ fn install_does_not_follow_skill_links() {
     assert!(!target.join("SKILL.md").exists());
     fs::remove_file(&dir).unwrap();
     fs::create_dir(&dir).unwrap();
+    let refs = dir.join("references");
+    symlink(&target, &refs).unwrap();
+    invoke(root, &args, 1);
+    assert!(!target.join("race.md").exists());
+    fs::remove_file(&refs).unwrap();
+    fs::create_dir(&refs).unwrap();
+    symlink(target.join("missing"), refs.join("race.md")).unwrap();
+    invoke(root, &args, 1);
+    assert!(!dir.join("SKILL.md").exists());
+    fs::remove_file(refs.join("race.md")).unwrap();
     symlink(target.join("missing"), dir.join("SKILL.md")).unwrap();
     invoke(root, &args, 1);
     assert!(dir.join("SKILL.md").is_symlink());
     assert!(!target.join("missing").exists());
+}
+
+#[test]
+fn ordinary_race_examples_are_reversible_previews() {
+    let tmp = tempfile::tempdir().unwrap();
+    let guide = invoke(tmp.path(), &["skills", "get"], 0);
+    let mut previews = BTreeSet::new();
+    let mut launches = Vec::new();
+    for line in guide.split('`').skip(1).step_by(2) {
+        let Some(args) = line.strip_prefix("openkart run ") else {
+            continue;
+        };
+        let argv: Vec<_> = args.split_whitespace().collect();
+        if argv.iter().any(|arg| {
+            matches!(
+                *arg,
+                "--help" | "--story" | "--connect" | "--plan" | "--screenshot"
+            )
+        }) {
+            continue;
+        }
+        if let Some(live) = argv.strip_prefix(&["--dry-run"]) {
+            // Every preview must be a complete, parseable launch after removing one flag.
+            openkart_cli::Cli::try_parse_from(
+                ["openkart", "run"].into_iter().chain(live.iter().copied()),
+            )
+            .unwrap();
+            previews.insert(live.to_vec());
+        } else {
+            launches.push(argv);
+        }
+    }
+    for launch in launches {
+        assert!(
+            previews.contains(&launch),
+            "missing matching preview: {launch:?}"
+        );
+    }
+    for option in [
+        "--headless",
+        "--local-player",
+        "--record",
+        "--parts",
+        "--profile",
+    ] {
+        assert!(
+            previews.iter().any(|args| args.contains(&option)),
+            "missing {option}"
+        );
+    }
 }
 
 #[test]
@@ -315,9 +419,7 @@ fn guide_routes_public_families_and_examples_parse() {
     assert!(guide.starts_with(concat!("# OpenKart ", env!("CARGO_PKG_VERSION"), "\n")));
     assert!(stub.contains("`openkart skills get`"));
     for hint in [
-        "--kart-item-id",
         "OPENKART_GHOST_DIR",
-        "api.config.patch",
         "`client`",
         "`region`",
         "$HOME/.local/bin/openkart",
@@ -336,8 +438,8 @@ fn guide_routes_public_families_and_examples_parse() {
         "$HOME/.local/bin/openkart",
         r"%LOCALAPPDATA%\OpenKart\bin\openkart.exe",
         "OPENKART_INSTALL_DIR",
-        "user `PATH`",
-        "only\nprints a `PATH` hint",
+        "--kart-item-id",
+        "api.config.patch",
     ] {
         assert!(guide.contains(hint), "guide is missing {hint:?}");
     }

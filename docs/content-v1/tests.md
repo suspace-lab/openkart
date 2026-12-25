@@ -52,7 +52,7 @@ limits and every C0 failure row below.
    the [vehicle vector](example.md#vehicle-vector) and pinned constructor.
    Add differential cases for each public physics key and exercise ground
    contact, wall contact, acceleration, steering and brake.
-3. Add the content constructors, `check`, `run --headless` and training.
+3. Add the content constructors, `run --dry-run`, `run --headless` and training.
    Fail a test on any attempted legacy client, visual mesh, audio device,
    HUD or personal record open. Reading a dependency solely for integrity
    checking remains allowed. Exercise the same prepared race twice and

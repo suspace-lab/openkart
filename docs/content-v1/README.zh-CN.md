@@ -32,7 +32,7 @@
 按[示例生成器](example.md#generate-the-loose-tree)生成 11 个文件，在仓库根目录执行以下命令。发布目录须为新目录。
 
 ```sh
-openkart check --content target/content-example --track ring
+openkart run --dry-run --content target/content-example --track ring
 openkart-content-tools pack target/content-example --output target/content-release
 openkart run --content target/content-release
 openkart run --content target/content-release --headless --ticks 300
