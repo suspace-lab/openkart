@@ -254,11 +254,9 @@ impl SimulationParams<'_, '_> {
                 warp.reset_native(&mut driver).map_err(error)?;
                 serde_json::json!({"state":warp.state})
             }
-            _ => {
-                crate::race_multiplayer::driver_command_native(&mut driver, None, c)
-                    .map_err(error)?
-                    .ok_or_else(|| error("Unregistered native gameplay command"))?
-            }
+            _ => crate::race_multiplayer::driver_command_native(&mut driver, None, c)
+                .map_err(error)?
+                .ok_or_else(|| error("Unregistered native gameplay command"))?,
         };
         let time = c["observationTime"].as_f64().unwrap_or(0.);
         let out = if state.rule.is_some() {
@@ -481,14 +479,17 @@ mod resident_tests {
             active: true,
             ..Default::default()
         });
-        let driver = core::in_world(&mut world, || {
+        core::in_world(&mut world, || {
             core::prepare();
             assert_eq!(
                 core::batch(&[51], &[1., 2., 0., 0., 0., 0.]).unwrap(),
                 vec![0.]
             );
-            Driver::new(&[0.; 38], 0, None).unwrap()
         });
+        let driver = core::with_kernel(&mut world, |kernel| {
+            Driver::new_with(kernel, &[0.; 38], 0, None)
+        })
+        .unwrap();
         let race = crate::race_lifecycle::create(&mut world, 7, &[], true).unwrap();
         let entity = crate::race_lifecycle::race_entity(&world, 7, race).unwrap();
         let mut life = world.get_mut::<Lifecycle>(entity).unwrap();
@@ -507,7 +508,7 @@ mod resident_tests {
             .driver
             .take()
             .unwrap();
-        let multi=core::in_world(&mut world,||crate::race_multiplayer::Driving::new(driver,&serde_json::json!({"capabilities":{"surfaces":[""],"events":[],"movingRoadId":null,"railCaptureDistance":null}}))).unwrap();
+        let multi=core::with_kernel(&mut world, |kernel|crate::race_multiplayer::Driving::new_with(kernel, driver,&serde_json::json!({"capabilities":{"surfaces":[""],"events":[],"movingRoadId":null,"railCaptureDistance":null}}))).unwrap();
         world.get_mut::<Lifecycle>(entity).unwrap().multiplayer = Some(multi);
         crate::race_frame::configure(
             &mut world,
@@ -581,7 +582,7 @@ mod resident_tests {
             .driver
             .take()
             .unwrap();
-        let multi=core::in_world(&mut world,||crate::race_multiplayer::Driving::new(driver,&serde_json::json!({"capabilities":{"surfaces":[""],"events":[],"movingRoadId":null,"railCaptureDistance":null}}))).unwrap();
+        let multi=core::with_kernel(&mut world, |kernel|crate::race_multiplayer::Driving::new_with(kernel, driver,&serde_json::json!({"capabilities":{"surfaces":[""],"events":[],"movingRoadId":null,"railCaptureDistance":null}}))).unwrap();
         world.get_mut::<Lifecycle>(entity).unwrap().multiplayer = Some(multi);
         crate::race_frame::configure(
             &mut world,
@@ -832,8 +833,8 @@ mod resident_tests {
             if early {
                 config["randomAbility"] = serde_json::json!({"draws":{"player":"early-start"}});
             }
-            let mut multi = core::in_world(&mut world, || {
-                crate::race_multiplayer::Driving::new(driver.clone(), &config)
+            let mut multi = core::with_kernel(&mut world, |kernel| {
+                crate::race_multiplayer::Driving::new_with(kernel, driver.clone(), &config)
             })
             .unwrap();
             assert!(!multi.early_booster_window(0.));
@@ -857,8 +858,9 @@ mod resident_tests {
             .driver
             .take()
             .unwrap();
-        let multi = core::in_world(&mut world, || {
-            crate::race_multiplayer::Driving::new(
+        let multi = core::with_kernel(&mut world, |kernel| {
+            crate::race_multiplayer::Driving::new_with(
+            kernel,
                 driver,
                 &serde_json::json!({"capabilities":{"surfaces":[""],"events":[],"movingRoadId":null,"railCaptureDistance":null}}),
             )

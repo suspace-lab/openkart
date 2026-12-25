@@ -628,10 +628,6 @@ impl<K: core::Kernel> AiQueries for ScenarioWorld<'_, K> {
         self.base.contacts(driver, p, m)
     }
 }
-#[cfg(any(test, feature = "test-fixtures"))]
-fn world(config: &Configuration) -> ScenarioWorld<'_, core::LegacyKernel> {
-    world_with(config, core::LegacyKernel)
-}
 fn world_with<K: core::Kernel>(config: &Configuration, kernel: K) -> ScenarioWorld<'_, K> {
     ScenarioWorld {
         base: Environment {
@@ -731,14 +727,7 @@ impl ScenarioFleet {
     }
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn initialize(&mut self) -> Result<()> {
-        if self.ready {
-            return Ok(());
-        }
-        for actor in self.admission_rows(&world(&self.config))? {
-            self.actors.push(actor);
-        }
-        self.ready = true;
-        Ok(())
+        core::with_ecs_world(|world| self.initialize_in_world(world))
     }
 
     fn initialize_in_world(&mut self, world: &mut bevy_ecs::world::World) -> Result<()> {
@@ -875,23 +864,16 @@ impl ScenarioFleet {
         self.winner = None;
         self.trap_actors = None;
     }
-    fn admit<A: shared::storage::Access<Actor>>(&mut self, access: &A) -> Result<()> {
+    fn require_ready(&self) -> Result<()> {
         if self.ready {
-            return Ok(());
+            Ok(())
+        } else {
+            Err("Scenario actors require cold initialization")
         }
-        // Actor creation/reset is an explicit cold admission API. Scheduled
-        // hooks only run after that admission, never loan a World via TLS.
-        if access.native() {
-            return Err("Scenario actors require cold initialization");
-        }
-        #[cfg(any(test, feature = "test-fixtures"))]
-        return self.initialize();
-        #[cfg(not(any(test, feature = "test-fixtures")))]
-        Err("Scenario actors require cold initialization")
     }
-    fn hook_with<A: shared::storage::Access<Actor>, K: core::Kernel>(
+    fn hook_with<K: core::Kernel>(
         &mut self,
-        access: &mut A,
+        access: &mut shared::storage::ActorParams<'_, '_, Actor>,
         w: &ScenarioWorld<'_, K>,
         stage: u32,
         now: u32,
@@ -900,7 +882,7 @@ impl ScenarioFleet {
         passed: Option<bool>,
         interaction: bool,
     ) -> Result<()> {
-        self.admit(access)?;
+        self.require_ready()?;
         let mut actors = access.phase(&self.actors)?;
         match stage {
             0 => {
@@ -1030,11 +1012,11 @@ impl ScenarioFleet {
     }
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn info(&self) -> Result<ScenarioInfo> {
-        self.info_with(&mut shared::storage::LegacyAccess, &world(&self.config))
+        core::with_ecs_world(|world| self.info_in_world(world))
     }
-    fn info_with<A: shared::storage::Access<Actor>>(
+    fn info_with(
         &self,
-        access: &mut A,
+        access: &mut shared::storage::ActorParams<'_, '_, Actor>,
         w: &impl AiQueries,
     ) -> Result<ScenarioInfo> {
         let actors = access.phase(&self.actors)?;
@@ -1088,11 +1070,13 @@ impl ScenarioFleet {
     }
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn observe(&self) -> Result<Vec<ScenarioObservation>> {
-        self.observe_with(&mut shared::storage::LegacyAccess, &world(&self.config))
+        core::with_ecs_world(|world| {
+            with_scenario_kernel(world, |params, kernel| params.observe(self, kernel))
+        })
     }
-    fn observe_with<A: shared::storage::Access<Actor>>(
+    fn observe_with(
         &self,
-        access: &mut A,
+        access: &mut shared::storage::ActorParams<'_, '_, Actor>,
         w: &impl AiQueries,
     ) -> Result<Vec<ScenarioObservation>> {
         let actors = access.phase(&self.actors)?;
@@ -1153,7 +1137,7 @@ impl ScenarioFleet {
         .map(ScenarioResponse)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-fixtures"))]
     fn command_in_world(
         &mut self,
         world: &mut bevy_ecs::world::World,
@@ -1169,18 +1153,12 @@ impl ScenarioFleet {
 
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn command(&mut self, c: &Value) -> Result<Value> {
-        let config = self.config.clone();
-        self.command_with(
-            &mut shared::storage::LegacyAccess,
-            &world(&config),
-            ScenarioCommand::read(c),
-        )
-        .map(|reply| json!(reply))
+        core::with_ecs_world(|world| self.command_in_world(world, c))
     }
 
-    fn apply_force_zone<A: shared::storage::Access<Actor>>(
+    fn apply_force_zone(
         &mut self,
-        access: &mut A,
+        access: &mut shared::storage::ActorParams<'_, '_, Actor>,
         index: usize,
         at: f64,
         life: f64,
@@ -1198,9 +1176,9 @@ impl ScenarioFleet {
         Ok(())
     }
 
-    fn item_road_tag<A: shared::storage::Access<Actor>, K: core::Kernel>(
+    fn item_road_tag<K: core::Kernel>(
         &self,
-        access: &mut A,
+        access: &mut shared::storage::ActorParams<'_, '_, Actor>,
         world: &ScenarioWorld<'_, K>,
         index: Result<usize>,
     ) -> Result<String> {
@@ -1209,9 +1187,9 @@ impl ScenarioFleet {
         route_tag(&self.config, &actor.shared, world)
     }
 
-    fn item_placements<A: shared::storage::Access<Actor>, K: core::Kernel>(
+    fn item_placements<K: core::Kernel>(
         &self,
-        access: &mut A,
+        access: &mut shared::storage::ActorParams<'_, '_, Actor>,
         world: &ScenarioWorld<'_, K>,
         index: usize,
         kind: PlacementKind,
@@ -1256,9 +1234,9 @@ impl ScenarioFleet {
         Ok(())
     }
 
-    fn claim_trap<A: shared::storage::Access<Actor>, K: core::Kernel>(
+    fn claim_trap<K: core::Kernel>(
         &mut self,
-        access: &mut A,
+        access: &mut shared::storage::ActorParams<'_, '_, Actor>,
         world: &ScenarioWorld<'_, K>,
         index: usize,
         active: bool,

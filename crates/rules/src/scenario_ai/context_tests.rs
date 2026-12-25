@@ -2,6 +2,24 @@ use super::test_fixtures::{license_trap_fixture, setup, setup_route};
 use super::*;
 use bevy_ecs::{prelude::World, system::SystemState};
 
+fn run_hook(fleet: &mut ScenarioFleet, stage: u32, now: u32, base: u32, phase: u32) -> Result<()> {
+    let config = fleet.config.clone();
+    core::with_ecs_world(|world| {
+        with_scenario_kernel(world, |params, kernel| {
+            fleet.hook_with(
+                &mut params.actors,
+                &world_with(&config, kernel),
+                stage,
+                now,
+                base,
+                phase,
+                None,
+                false,
+            )
+        })
+    })
+}
+
 #[test]
 fn team_school_only_accepts_the_teammate_first() {
     let mut app = World::new();
@@ -50,19 +68,7 @@ fn school_route_boost_applies_only_to_the_teammate_during_countdown() {
             fleet
                 .command(&json!({"op":"pose","index":actor,"position":{"x":0.,"y":0.,"z":150.}}))
                 .unwrap();
-            let config = fleet.config.clone();
-            fleet
-                .hook_with(
-                    &mut shared::storage::LegacyAccess,
-                    &world(&config),
-                    1,
-                    608,
-                    7000,
-                    1,
-                    None,
-                    false,
-                )
-                .unwrap();
+            run_hook(fleet, 1, 608, 7000, 1).unwrap();
         };
         move_across(&mut fleet, 1);
         move_across(&mut fleet, 0);
@@ -395,19 +401,7 @@ fn npc_route_crossing_does_not_dispatch_or_reject_local_rider_item_callbacks() {
         fleet
             .command(&json!({"op":"pose","index":0,"position":{"x":0.,"y":0.,"z":150.}}))
             .unwrap();
-        let config = fleet.config.clone();
-        fleet
-            .hook_with(
-                &mut shared::storage::LegacyAccess,
-                &world(&config),
-                1,
-                100,
-                0,
-                2,
-                None,
-                false,
-            )
-            .unwrap();
+        run_hook(&mut fleet, 1, 100, 0, 2).unwrap();
         assert_eq!(
             fleet.command(&json!({"op":"route-tag","index":0})).unwrap(),
             json!("event:swaterbomb")
@@ -969,9 +963,7 @@ type Results = (
     Vec<(Result<()>, String, String, [u64; 64])>,
 );
 fn run_fixture(native: bool) -> Results {
-    // One App per thread is the production core contract. Run the two
-    // independent implementations in separate threads, never bypass its
-    // persistent World-identity or lease guards for an A/B fixture.
+    // Compare persistent scheduled queries with freshly acquired World access.
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     let mut access = SystemState::<(ScenarioParams, core::KernelParams)>::new(&mut app);
@@ -1016,16 +1008,7 @@ fn run_fixture(native: bool) -> Results {
                 )
             } else {
                 core::in_world(&mut app, || {
-                    let result = fleet.hook_with(
-                        &mut shared::storage::LegacyAccess,
-                        &world(&config),
-                        stage,
-                        now,
-                        100,
-                        2,
-                        None,
-                        false,
-                    );
+                    let result = run_hook(&mut fleet, stage, now, 100, 2);
                     (
                         result,
                         json!(fleet.observe().unwrap()).to_string(),
@@ -1047,7 +1030,7 @@ fn scheduled_scenario_queries_match_cold_actor_route_and_input_bits() {
 }
 
 #[test]
-fn cold_commands_match_legacy_admission_and_release_only_the_owning_world() {
+fn cold_commands_match_fixture_admission_and_release_only_the_owning_world() {
     let mut reference = World::new();
     let mut legacy = setup_route(&mut reference, false);
     let config = (*legacy.config).clone();

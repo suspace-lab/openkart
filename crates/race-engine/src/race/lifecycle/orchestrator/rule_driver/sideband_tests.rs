@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 const HAS_SIDEBAND: u32 = 1 << 1;
 
 fn bare_driver(world: &mut World) -> Driver {
-    core::in_world(world, || {
+    let packet = core::in_world(world, || {
         core::prepare();
         assert_eq!(
             core::batch(&[1, 46, 51], &[1., 1., 1., 1., 0., 1., 2., 0., 0., 0., 0.]).unwrap(),
@@ -56,8 +56,9 @@ fn bare_driver(world: &mut World) -> Driver {
         packet[6..10].copy_from_slice(&[1., 1., 1., 0.5]);
         packet[18..21].fill(1.);
         packet[23..26].fill(1.);
-        Driver::new(&packet, 0, None).unwrap()
-    })
+        packet
+    });
+    core::with_kernel(world, |kernel| Driver::new_with(kernel, &packet, 0, None)).unwrap()
 }
 
 fn rule_fixture(kind: &str, source: &str) -> (World, u32, u32, Entity) {
@@ -171,8 +172,9 @@ fn multiplayer_fixture() -> (World, u32, Entity) {
         ..Default::default()
     });
     let driver = bare_driver(&mut world);
-    let multi = core::in_world(&mut world, || {
-        crate::race_multiplayer::Driving::new(
+    let multi = core::with_kernel(&mut world, |kernel| {
+        crate::race_multiplayer::Driving::new_with(
+            kernel,
             driver,
             &json!({"capabilities":{"surfaces":[""],"events":[],"movingRoadId":null,"railCaptureDistance":null}}),
         )

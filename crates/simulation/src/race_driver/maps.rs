@@ -541,6 +541,14 @@ mod tests {
     use crate::app_runtime::{self as core, KernelParams};
     use bevy_ecs::{system::SystemState, world::World};
 
+    fn map_fixture(world: &mut World) -> SystemState<KernelParams<'static, 'static>> {
+        core::in_world(world, || {
+            core::prepare();
+            assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 1), 0);
+        });
+        SystemState::new(world)
+    }
+
     fn item(id: u32) -> Item {
         Item {
             id,
@@ -564,48 +572,47 @@ mod tests {
     fn water_escape_releases_only_the_hit_at_half_life() {
         let mut world = World::new();
         for (count, release) in [(10, 2100.), (11, 1100.)] {
+            let mut state = map_fixture(&mut world);
+            let mut kernel = state.get_mut(&mut world);
+            set_flag_with(&mut kernel, Flag::ItemRecoveryBoost, false).unwrap();
+            kernel.buffer(3, 10, 0, 8, 1, Some(&[2.])).unwrap();
+            kernel
+                .buffer(3, 11, 0, 2, 2, Some(&[3000., 2000.]))
+                .unwrap();
+            let mut mine = item(0);
+            let mut events = vec![];
+            let mut basis = None;
+            let mut ctx = MapContext {
+                kernel: &mut kernel,
+                events: &mut events,
+                affect_basis: &mut basis,
+                interaction: &true,
+            };
+            mine.slot12(&mut ctx, 100.).unwrap();
+            mine.slot13(&mut ctx, 100.).unwrap();
+            mine.slot13(&mut ctx, 100.).unwrap();
+            for i in 0..count {
+                mine.press(0, 200. + i as f64);
+            }
+            mine.slot12(&mut ctx, release - 1.).unwrap();
+            assert!(ctx.flag(Flag::FullPhysicsBypass).unwrap());
+            mine.press(2, release - 1.);
+            mine.slot12(&mut ctx, release).unwrap();
+            assert!(!ctx.flag(Flag::FullPhysicsBypass).unwrap());
+            assert!(!mine.state(ctx.kernel).unwrap().effect_active);
+            assert_eq!(mine.state(ctx.kernel).unwrap().phase, 2.);
+            mine.slot13(&mut ctx, release + 1.).unwrap();
+            assert!(!mine.state(ctx.kernel).unwrap().effect_active);
+            assert!(ctx
+                .events
+                .chunks_exact(6)
+                .any(|row| row == [7., release, 0., 0., 0., 0.]));
+            put_with(ctx.kernel, kart_word::GROUNDED, &[1.]).unwrap();
+            put_with(ctx.kernel, kart_word::THROTTLE, &[1.]).unwrap();
+            mine.slot12(&mut ctx, release + 10.).unwrap();
+            assert!(ctx.flag(Flag::ItemRecoveryBoost).unwrap());
+            assert!(mine.hit.is_none());
             core::in_world(&mut world, || {
-                core::prepare();
-                assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 1), 0);
-                let mut kernel = core::LegacyKernel;
-                set_flag_with(&mut kernel, Flag::ItemRecoveryBoost, false).unwrap();
-                kernel.buffer(3, 10, 0, 8, 1, Some(&[2.])).unwrap();
-                kernel
-                    .buffer(3, 11, 0, 2, 2, Some(&[3000., 2000.]))
-                    .unwrap();
-                let mut mine = item(0);
-                let mut events = vec![];
-                let mut basis = None;
-                let mut ctx = MapContext {
-                    kernel: &mut kernel,
-                    events: &mut events,
-                    affect_basis: &mut basis,
-                    interaction: &true,
-                };
-                mine.slot12(&mut ctx, 100.).unwrap();
-                mine.slot13(&mut ctx, 100.).unwrap();
-                mine.slot13(&mut ctx, 100.).unwrap();
-                for i in 0..count {
-                    mine.press(0, 200. + i as f64);
-                }
-                mine.slot12(&mut ctx, release - 1.).unwrap();
-                assert!(ctx.flag(Flag::FullPhysicsBypass).unwrap());
-                mine.press(2, release - 1.);
-                mine.slot12(&mut ctx, release).unwrap();
-                assert!(!ctx.flag(Flag::FullPhysicsBypass).unwrap());
-                assert!(!mine.state(ctx.kernel).unwrap().effect_active);
-                assert_eq!(mine.state(ctx.kernel).unwrap().phase, 2.);
-                mine.slot13(&mut ctx, release + 1.).unwrap();
-                assert!(!mine.state(ctx.kernel).unwrap().effect_active);
-                assert!(ctx
-                    .events
-                    .chunks_exact(6)
-                    .any(|row| row == [7., release, 0., 0., 0., 0.]));
-                put_with(ctx.kernel, kart_word::GROUNDED, &[1.]).unwrap();
-                put_with(ctx.kernel, kart_word::THROTTLE, &[1.]).unwrap();
-                mine.slot12(&mut ctx, release + 10.).unwrap();
-                assert!(ctx.flag(Flag::ItemRecoveryBoost).unwrap());
-                assert!(mine.hit.is_none());
                 crate::track::track_dispose();
             });
         }
@@ -624,47 +631,46 @@ mod tests {
                 (true, 2100., true),
                 (true, 2101., false),
             ] {
+                let mut state = map_fixture(&mut world);
+                let mut kernel = state.get_mut(&mut world);
+                set_flag_with(&mut kernel, Flag::ItemRecoveryBoost, false).unwrap();
+                kernel
+                    .buffer(3, 10, 0, 8, 1, Some(&[kind as u32 as f64]))
+                    .unwrap();
+                kernel
+                    .buffer(3, 11, 0, 2, 2, Some(&[2000., 3000.]))
+                    .unwrap();
+                put_with(&mut kernel, EXTENDED_RECOVERY, &[extended as u8 as f64]).unwrap();
+                put_with(&mut kernel, kart_word::THROTTLE, &[1.]).unwrap();
+                let mut mine = item(0);
+                mine.kind = kind;
+                let mut events = vec![];
+                let mut basis = None;
+                let mut ctx = MapContext {
+                    kernel: &mut kernel,
+                    events: &mut events,
+                    affect_basis: &mut basis,
+                    interaction: &true,
+                };
+                mine.slot12(&mut ctx, 100.).unwrap();
+                mine.contact(&mut ctx, 100., false).unwrap();
+                if offset < 0. {
+                    mine.press(2, 2400. + offset);
+                }
+                mine.slot12(&mut ctx, 2100.).unwrap();
+                assert_eq!(mine.state(ctx.kernel).unwrap().phase, 3.);
+                assert!(!ctx.flag(Flag::ItemRecoveryBoost).unwrap());
+                put_with(ctx.kernel, kart_word::GROUNDED, &[1.]).unwrap();
+                mine.slot12(&mut ctx, 2400.).unwrap();
+                if offset > 0. {
+                    mine.press(2, 2400. + offset);
+                    mine.slot12(&mut ctx, 2400. + offset).unwrap();
+                }
+                assert_eq!(ctx.flag(Flag::ItemRecoveryBoost).unwrap(), accepted);
+                if accepted {
+                    assert!(mine.hit.is_none());
+                }
                 core::in_world(&mut world, || {
-                    core::prepare();
-                    assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 1), 0);
-                    let mut kernel = core::LegacyKernel;
-                    set_flag_with(&mut kernel, Flag::ItemRecoveryBoost, false).unwrap();
-                    kernel
-                        .buffer(3, 10, 0, 8, 1, Some(&[kind as u32 as f64]))
-                        .unwrap();
-                    kernel
-                        .buffer(3, 11, 0, 2, 2, Some(&[2000., 3000.]))
-                        .unwrap();
-                    put_with(&mut kernel, EXTENDED_RECOVERY, &[extended as u8 as f64]).unwrap();
-                    put_with(&mut kernel, kart_word::THROTTLE, &[1.]).unwrap();
-                    let mut mine = item(0);
-                    mine.kind = kind;
-                    let mut events = vec![];
-                    let mut basis = None;
-                    let mut ctx = MapContext {
-                        kernel: &mut kernel,
-                        events: &mut events,
-                        affect_basis: &mut basis,
-                        interaction: &true,
-                    };
-                    mine.slot12(&mut ctx, 100.).unwrap();
-                    mine.contact(&mut ctx, 100., false).unwrap();
-                    if offset < 0. {
-                        mine.press(2, 2400. + offset);
-                    }
-                    mine.slot12(&mut ctx, 2100.).unwrap();
-                    assert_eq!(mine.state(ctx.kernel).unwrap().phase, 3.);
-                    assert!(!ctx.flag(Flag::ItemRecoveryBoost).unwrap());
-                    put_with(ctx.kernel, kart_word::GROUNDED, &[1.]).unwrap();
-                    mine.slot12(&mut ctx, 2400.).unwrap();
-                    if offset > 0. {
-                        mine.press(2, 2400. + offset);
-                        mine.slot12(&mut ctx, 2400. + offset).unwrap();
-                    }
-                    assert_eq!(ctx.flag(Flag::ItemRecoveryBoost).unwrap(), accepted);
-                    if accepted {
-                        assert!(mine.hit.is_none());
-                    }
                     crate::track::track_dispose();
                 });
             }
@@ -676,163 +682,166 @@ mod tests {
         let mut world = World::new();
         core::in_world(&mut world, || {
             core::prepare();
-            let mut kernel = core::LegacyKernel;
-            for state in [2., 10.] {
-                for (locked, throttle, accepted) in
-                    [(true, 1., false), (false, 0., false), (false, 1., true)]
-                {
-                    put_with(
-                        &mut kernel,
-                        RuntimeField::PhysicsState.word(),
-                        &[state, 300.],
-                    )
-                    .unwrap();
-                    let timer = if state == 2. {
-                        RuntimeField::DriftLifecycleB44
-                    } else {
-                        RuntimeField::DualBoosterMode
-                    };
-                    put_with(&mut kernel, timer.word(), &[3.]).unwrap();
-                    put_with(&mut kernel, kart_word::THROTTLE, &[throttle]).unwrap();
-                    set_flag_with(&mut kernel, Flag::RaceMotionLocked, locked).unwrap();
-                    set_flag_with(&mut kernel, Flag::ItemRecoveryBoost, false).unwrap();
-                    kernel
-                        .physics(|p| {
-                            p.item_recovery_boost();
-                            Ok(())
-                        })
-                        .unwrap();
-                    assert_eq!(
-                        flag_with(&mut kernel, Flag::ItemRecoveryBoost).unwrap(),
-                        accepted
-                    );
-                    assert_eq!(
-                        values_with(&mut kernel, timer.word(), 1).unwrap(),
-                        [if accepted { 0. } else { 3. }]
-                    );
-                    assert_eq!(
-                        values_with(&mut kernel, RuntimeField::PhysicsState.word(), 2).unwrap(),
-                        if accepted { [1., 1000.] } else { [state, 300.] }
-                    );
-                }
-            }
         });
+        let mut state = SystemState::<KernelParams>::new(&mut world);
+        let mut kernel = state.get_mut(&mut world);
+        for state in [2., 10.] {
+            for (locked, throttle, accepted) in
+                [(true, 1., false), (false, 0., false), (false, 1., true)]
+            {
+                put_with(
+                    &mut kernel,
+                    RuntimeField::PhysicsState.word(),
+                    &[state, 300.],
+                )
+                .unwrap();
+                let timer = if state == 2. {
+                    RuntimeField::DriftLifecycleB44
+                } else {
+                    RuntimeField::DualBoosterMode
+                };
+                put_with(&mut kernel, timer.word(), &[3.]).unwrap();
+                put_with(&mut kernel, kart_word::THROTTLE, &[throttle]).unwrap();
+                set_flag_with(&mut kernel, Flag::RaceMotionLocked, locked).unwrap();
+                set_flag_with(&mut kernel, Flag::ItemRecoveryBoost, false).unwrap();
+                kernel
+                    .physics(|p| {
+                        p.item_recovery_boost();
+                        Ok(())
+                    })
+                    .unwrap();
+                assert_eq!(
+                    flag_with(&mut kernel, Flag::ItemRecoveryBoost).unwrap(),
+                    accepted
+                );
+                assert_eq!(
+                    values_with(&mut kernel, timer.word(), 1).unwrap(),
+                    [if accepted { 0. } else { 3. }]
+                );
+                assert_eq!(
+                    values_with(&mut kernel, RuntimeField::PhysicsState.word(), 2).unwrap(),
+                    if accepted { [1., 1000.] } else { [state, 300.] }
+                );
+            }
+        }
     }
 
     #[test]
     fn missing_affect_never_emits_a_track_scene_placement() {
         let mut world = World::new();
-        core::in_world(&mut world, || {
-            core::prepare();
-            assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 1), 0);
-            let mut driver = Driver::new(&[0.; 38], 0, None).unwrap();
-            let mut row = vec![1., 2., 0., -1., 0.];
-            row.extend(identity());
-            row.extend([-1., 0., 0.]);
-            driver.maps = vec![Item::parse_with(&mut core::LegacyKernel, 0, &row).unwrap()];
-            assert!(driver.scene_placements().unwrap().is_empty());
-        });
+        let mut state = map_fixture(&mut world);
+        let mut kernel = state.get_mut(&mut world);
+        let mut driver = Driver::new_with(&mut kernel, &[0.; 38], 0, None).unwrap();
+        let mut row = vec![1., 2., 0., -1., 0.];
+        row.extend(identity());
+        row.extend([-1., 0., 0.]);
+        driver.maps = vec![Item::parse_with(&mut kernel, 0, &row).unwrap()];
+        assert!(driver
+            .with_kernel(&mut kernel)
+            .scene_placements()
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
     fn water_mine_rearms_phase_and_effect_clocks_independently() {
         let mut world = World::new();
-        core::in_world(&mut world, || {
+        let mine = core::in_world(&mut world, || {
             core::prepare();
             assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 1), 0);
-            let mut kernel = core::LegacyKernel;
-            kernel.buffer(3, 10, 0, 8, 1, Some(&[2.])).unwrap();
-            kernel
-                .buffer(3, 11, 0, 2, 4, Some(&[1000., 2100., 0., 1500.]))
-                .unwrap();
-            let mut driver = Driver::new(&[0.; 38], 0, None).unwrap();
             let mut mine = item(0);
             mine.models
                 .push((2, crate::scene::scene_create(1, 0, 0, 0, 0, 1) as u32));
             mine.affect_scene = Some(crate::scene::scene_create(1, 0, 0, 0, 0, 1) as u32);
-            driver.maps.push(mine);
-            let mut d = DriverKernel {
-                driver: &mut driver,
-                kernel: &mut kernel,
-            };
-            for at in [100, 4100] {
-                d.map_handlers(at as f64, false).unwrap();
-                d.map_handlers(at as f64, true).unwrap();
-                d.map_handlers((at + 10) as f64, true).unwrap();
-                let rows = d.scene_placements().unwrap();
-                assert_eq!(rows[0].restart_at, Some(at));
-                assert_eq!(rows[1].restart_at, Some(at + 10));
-                assert!(rows.iter().all(|row| row.visible));
-                if at == 4100 {
-                    // Retry while the second hit is still active.
-                    break;
-                }
-                // No authored motion in this fixture. Expire the effect without sampling it.
-                let scene = d.driver.maps[0].affect_scene.take();
-                d.map_handlers((at + 2600) as f64, false).unwrap();
-                d.driver.maps[0].affect_scene = scene;
-                assert!(d
-                    .scene_placements()
-                    .unwrap()
-                    .iter()
-                    .all(|row| !row.visible && row.restart_at.is_none()));
+            mine
+        });
+        let mut state = SystemState::<KernelParams>::new(&mut world);
+        let mut kernel = state.get_mut(&mut world);
+        kernel.buffer(3, 10, 0, 8, 1, Some(&[2.])).unwrap();
+        kernel
+            .buffer(3, 11, 0, 2, 4, Some(&[1000., 2100., 0., 1500.]))
+            .unwrap();
+        let mut driver = Driver::new_with(&mut kernel, &[0.; 38], 0, None).unwrap();
+        driver.maps.push(mine);
+        let mut d = DriverKernel {
+            driver: &mut driver,
+            kernel: &mut kernel,
+        };
+        for at in [100, 4100] {
+            d.map_handlers(at as f64, false).unwrap();
+            d.map_handlers(at as f64, true).unwrap();
+            d.map_handlers((at + 10) as f64, true).unwrap();
+            let rows = d.scene_placements().unwrap();
+            assert_eq!(rows[0].restart_at, Some(at));
+            assert_eq!(rows[1].restart_at, Some(at + 10));
+            assert!(rows.iter().all(|row| row.visible));
+            if at == 4100 {
+                // Retry while the second hit is still active.
+                break;
             }
-            d.kernel.route(|track| track.reset_map(0)).unwrap();
+            // No authored motion in this fixture. Expire the effect without sampling it.
+            let scene = d.driver.maps[0].affect_scene.take();
+            d.map_handlers((at + 2600) as f64, false).unwrap();
+            d.driver.maps[0].affect_scene = scene;
             assert!(d
                 .scene_placements()
                 .unwrap()
                 .iter()
-                .all(|row| row.restart_at.is_none()));
-        });
+                .all(|row| !row.visible && row.restart_at.is_none()));
+        }
+        d.kernel.route(|track| track.reset_map(0)).unwrap();
+        assert!(d
+            .scene_placements()
+            .unwrap()
+            .iter()
+            .all(|row| row.restart_at.is_none()));
     }
 
     #[test]
     fn shared_banana_without_art_still_contacts_and_reappears() {
         let mut world = World::new();
-        core::in_world(&mut world, || {
-            core::prepare();
-            assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 1), 0);
-            let mut kernel = core::LegacyKernel;
-            kernel.buffer(3, 10, 0, 8, 1, Some(&[1.])).unwrap();
-            kernel.buffer(3, 11, 0, 2, 1, Some(&[100.])).unwrap();
-            put_with(&mut kernel, kart_word::UP, &[0., 1., 0.]).unwrap();
-            let mut events = Vec::new();
-            let mut basis = None;
-            let mut context = MapContext {
-                kernel: &mut kernel,
-                events: &mut events,
-                affect_basis: &mut basis,
-                interaction: &true,
-            };
-            let mut banana = item(0);
-            banana.kind = MapItemKind::Banana;
-            banana.slot12(&mut context, 100.).unwrap();
-            banana.slot13(&mut context, 110.).unwrap();
-            assert_eq!(banana.state(context.kernel).unwrap().phase, 2.);
-            assert!(context.flag(Flag::DriveSteeringSuppressed).unwrap());
-            banana.slot12(&mut context, 210.).unwrap();
-            assert_eq!(banana.state(context.kernel).unwrap().phase, 1.);
-            assert!(!context.flag(Flag::DriveSteeringSuppressed).unwrap());
-            assert!(events
-                .chunks_exact(6)
-                .any(|row| row == [7., 110., 0., 1., 0., 0.]));
-            assert!(events
-                .chunks_exact(6)
-                .any(|row| row == [6., 210., 0., 1., 0., 0.]));
-        });
+        let mut state = map_fixture(&mut world);
+        let mut kernel = state.get_mut(&mut world);
+        kernel.buffer(3, 10, 0, 8, 1, Some(&[1.])).unwrap();
+        kernel.buffer(3, 11, 0, 2, 1, Some(&[100.])).unwrap();
+        put_with(&mut kernel, kart_word::UP, &[0., 1., 0.]).unwrap();
+        let mut events = Vec::new();
+        let mut basis = None;
+        let mut context = MapContext {
+            kernel: &mut kernel,
+            events: &mut events,
+            affect_basis: &mut basis,
+            interaction: &true,
+        };
+        let mut banana = item(0);
+        banana.kind = MapItemKind::Banana;
+        banana.slot12(&mut context, 100.).unwrap();
+        banana.slot13(&mut context, 110.).unwrap();
+        assert_eq!(banana.state(context.kernel).unwrap().phase, 2.);
+        assert!(context.flag(Flag::DriveSteeringSuppressed).unwrap());
+        banana.slot12(&mut context, 210.).unwrap();
+        assert_eq!(banana.state(context.kernel).unwrap().phase, 1.);
+        assert!(!context.flag(Flag::DriveSteeringSuppressed).unwrap());
+        assert!(events
+            .chunks_exact(6)
+            .any(|row| row == [7., 110., 0., 1., 0., 0.]));
+        assert!(events
+            .chunks_exact(6)
+            .any(|row| row == [6., 210., 0., 1., 0., 0.]));
     }
 
     #[test]
     fn resident_map_stages_keep_order_and_partial_results_without_taking_owners() {
         let mut world = World::new();
-        let mut driver = core::in_world(&mut world, || {
+        core::in_world(&mut world, || {
             core::prepare();
             assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 3), 0);
             // Water's initial slot13 changes phase without starting a motion
             // asset. Missing map 99 then fails before map two is visited.
             core::buffer(3, 10, 0, 8, 1, Some(&[2.])).unwrap();
-            Driver::new(&[0.; 38], 0, None).unwrap()
         });
+        let mut driver =
+            core::with_kernel(&mut world, |k| Driver::new_with(k, &[0.; 38], 0, None)).unwrap();
         driver.maps = vec![item(0), item(99), item(2)];
         let pointer = driver.maps.as_ptr();
         let mut state = SystemState::<KernelParams>::new(&mut world);
@@ -894,129 +903,123 @@ mod tests {
     #[cfg(any(test, feature = "test-fixtures"))]
     fn authority_contact_captures_entry_once_and_ignores_stale_or_duplicate_reply() {
         let mut world = World::new();
-        core::in_world(&mut world, || {
-            core::prepare();
-            assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 1), 0);
-            let mut kernel = core::LegacyKernel;
-            let mut row = item(0);
-            row.kind = MapItemKind::ForceZone;
-            row.radius = 8.;
-            row.authority(true);
-            kernel
-                .buffer(3, 10, 0, 0, 9, Some(&[1., 0., 1., 0., 0., 0., 0., 0., 4.]))
-                .unwrap();
-            kernel.buffer(1, 0, 0, 3, 3, Some(&[12., 0., -4.])).unwrap();
-            let mut events = vec![];
-            let mut basis = None;
-            let mut context = MapContext {
-                kernel: &mut kernel,
-                events: &mut events,
-                affect_basis: &mut basis,
-                interaction: &true,
-            };
-            // A track force zone checks horizontal distance, including its
-            // exact radius, regardless of the kart's height above the map.
-            put_with(context.kernel, kart_word::POSITION, &[8.01, 1., 0.]).unwrap();
-            row.slot13(&mut context, 99.).unwrap();
-            assert!(row.pending().is_none());
-            put_with(context.kernel, kart_word::POSITION, &[8., 1., 0.]).unwrap();
-            row.slot13(&mut context, 100.).unwrap();
-            let first = row.pending().unwrap();
-            context
-                .kernel
-                .buffer(1, 0, 0, 3, 3, Some(&[0., 0., 99.]))
-                .unwrap();
-            row.slot13(&mut context, 500.).unwrap();
-            assert_eq!(row.pending(), Some(first.clone()));
-            assert_eq!(first["entryVelocity"], serde_json::json!([12., 0., -4.]));
-            let token = first["token"].as_u64().unwrap() as u32;
-            assert!(!row
-                .resolve(&mut context, token + 1, "shield", 200.)
-                .unwrap());
-            assert!(row.resolve(&mut context, token, "shield", 200.).unwrap());
-            let state = row.state(context.kernel).unwrap();
-            assert_eq!(state.phase, 4.);
-            assert_eq!(context.kernel.buffer(3, 10, 0, 3, 1, None).unwrap(), [200.]);
-            assert!(!row.resolve(&mut context, token, "hit", 200.).unwrap());
-            row.authority(true);
-            assert!(row.pending().is_none());
-        });
+        let mut state = map_fixture(&mut world);
+        let mut kernel = state.get_mut(&mut world);
+        let mut row = item(0);
+        row.kind = MapItemKind::ForceZone;
+        row.radius = 8.;
+        row.authority(true);
+        kernel
+            .buffer(3, 10, 0, 0, 9, Some(&[1., 0., 1., 0., 0., 0., 0., 0., 4.]))
+            .unwrap();
+        kernel.buffer(1, 0, 0, 3, 3, Some(&[12., 0., -4.])).unwrap();
+        let mut events = vec![];
+        let mut basis = None;
+        let mut context = MapContext {
+            kernel: &mut kernel,
+            events: &mut events,
+            affect_basis: &mut basis,
+            interaction: &true,
+        };
+        // A track force zone checks horizontal distance, including its
+        // exact radius, regardless of the kart's height above the map.
+        put_with(context.kernel, kart_word::POSITION, &[8.01, 1., 0.]).unwrap();
+        row.slot13(&mut context, 99.).unwrap();
+        assert!(row.pending().is_none());
+        put_with(context.kernel, kart_word::POSITION, &[8., 1., 0.]).unwrap();
+        row.slot13(&mut context, 100.).unwrap();
+        let first = row.pending().unwrap();
+        context
+            .kernel
+            .buffer(1, 0, 0, 3, 3, Some(&[0., 0., 99.]))
+            .unwrap();
+        row.slot13(&mut context, 500.).unwrap();
+        assert_eq!(row.pending(), Some(first.clone()));
+        assert_eq!(first["entryVelocity"], serde_json::json!([12., 0., -4.]));
+        let token = first["token"].as_u64().unwrap() as u32;
+        assert!(!row
+            .resolve(&mut context, token + 1, "shield", 200.)
+            .unwrap());
+        assert!(row.resolve(&mut context, token, "shield", 200.).unwrap());
+        let state = row.state(context.kernel).unwrap();
+        assert_eq!(state.phase, 4.);
+        assert_eq!(context.kernel.buffer(3, 10, 0, 3, 1, None).unwrap(), [200.]);
+        assert!(!row.resolve(&mut context, token, "hit", 200.).unwrap());
+        row.authority(true);
+        assert!(row.pending().is_none());
     }
 
     #[test]
     fn hidden_mine_uses_placed_axis_and_rearms_at_the_shield_deadline() {
         let mut world = World::new();
-        core::in_world(&mut world, || {
-            core::prepare();
-            assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 1), 0);
-            let mut kernel = core::LegacyKernel;
-            let mut mine = item(0);
-            mine.kind = MapItemKind::HiddenMine;
-            mine.radius = 2.5;
-            mine.anchor[10] = f64::from(0.59999996_f32);
-            mine.authority(true);
-            kernel.buffer(3, 10, 0, 8, 1, Some(&[5.])).unwrap();
-            kernel
-                .buffer(
-                    3,
-                    11,
-                    0,
-                    0,
-                    8,
-                    Some(&[1500., 60_000., 2000., 1500., 1500., 1500., 1500., 1500.]),
-                )
-                .unwrap();
-            kernel
-                .buffer(1, 0, 0, kart_word::POSITION, 3, Some(&[2.5, 0., 0.]))
-                .unwrap();
-            let mut events = vec![];
-            let mut basis = None;
-            let mut context = MapContext {
-                kernel: &mut kernel,
-                events: &mut events,
-                affect_basis: &mut basis,
-                interaction: &true,
-            };
-            mine.slot12(&mut context, 100.).unwrap();
-            let vectors: Vec<([f64; 3], f64, bool)> = serde_json::from_str::<serde_json::Value>(
-                include_str!("../../tests/fixtures/hidden-mine-contact.json"),
+        let mut state = map_fixture(&mut world);
+        let mut kernel = state.get_mut(&mut world);
+        let mut mine = item(0);
+        mine.kind = MapItemKind::HiddenMine;
+        mine.radius = 2.5;
+        mine.anchor[10] = f64::from(0.59999996_f32);
+        mine.authority(true);
+        kernel.buffer(3, 10, 0, 8, 1, Some(&[5.])).unwrap();
+        kernel
+            .buffer(
+                3,
+                11,
+                0,
+                0,
+                8,
+                Some(&[1500., 60_000., 2000., 1500., 1500., 1500., 1500., 1500.]),
             )
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| {
-                (
-                    serde_json::from_value(row["offset"].clone()).unwrap(),
-                    row["up"].as_f64().unwrap(),
-                    row["contact"].as_bool().unwrap(),
-                )
-            })
-            .collect();
-            for ([x, y, z], up, contact) in vectors {
-                put_with(context.kernel, kart_word::POSITION, &[x, z, -y]).unwrap();
-                put_with(context.kernel, kart_word::UP, &[0., up, 0.]).unwrap();
-                assert_eq!(mine.overlaps(&mut context, 2.5, true).unwrap(), contact);
-            }
-            put_with(context.kernel, kart_word::POSITION, &[2.5, 0., 0.]).unwrap();
-            put_with(context.kernel, kart_word::UP, &[0., 0.5, 0.]).unwrap();
-            mine.slot13(&mut context, 101.).unwrap();
-            assert!(mine.pending.is_none());
-            put_with(context.kernel, kart_word::UP, &[0., 0.75, 0.]).unwrap();
-            mine.slot13(&mut context, 102.).unwrap();
-            let token = mine.pending.as_ref().unwrap().token;
-            assert!(mine.resolve(&mut context, token, "shield", 102.).unwrap());
-            assert_eq!(mine.state(context.kernel).unwrap().phase, 7.);
-            mine.slot12(&mut context, 1601.).unwrap();
-            assert_eq!(mine.state(context.kernel).unwrap().phase, 7.);
-            mine.slot12(&mut context, 1602.).unwrap();
-            assert_eq!(mine.state(context.kernel).unwrap().phase, 1.);
-            assert!(!mine.resolve(&mut context, token, "hit", 1602.).unwrap());
-            assert_eq!(
-                events,
-                [6., 100., 0., 1., 0., 0., 6., 102., 0., 7., 0., 0., 6., 1602., 0., 1., 0., 0.]
-            );
-        });
+            .unwrap();
+        kernel
+            .buffer(1, 0, 0, kart_word::POSITION, 3, Some(&[2.5, 0., 0.]))
+            .unwrap();
+        let mut events = vec![];
+        let mut basis = None;
+        let mut context = MapContext {
+            kernel: &mut kernel,
+            events: &mut events,
+            affect_basis: &mut basis,
+            interaction: &true,
+        };
+        mine.slot12(&mut context, 100.).unwrap();
+        let vectors: Vec<([f64; 3], f64, bool)> = serde_json::from_str::<serde_json::Value>(
+            include_str!("../../tests/fixtures/hidden-mine-contact.json"),
+        )
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                serde_json::from_value(row["offset"].clone()).unwrap(),
+                row["up"].as_f64().unwrap(),
+                row["contact"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+        for ([x, y, z], up, contact) in vectors {
+            put_with(context.kernel, kart_word::POSITION, &[x, z, -y]).unwrap();
+            put_with(context.kernel, kart_word::UP, &[0., up, 0.]).unwrap();
+            assert_eq!(mine.overlaps(&mut context, 2.5, true).unwrap(), contact);
+        }
+        put_with(context.kernel, kart_word::POSITION, &[2.5, 0., 0.]).unwrap();
+        put_with(context.kernel, kart_word::UP, &[0., 0.5, 0.]).unwrap();
+        mine.slot13(&mut context, 101.).unwrap();
+        assert!(mine.pending.is_none());
+        put_with(context.kernel, kart_word::UP, &[0., 0.75, 0.]).unwrap();
+        mine.slot13(&mut context, 102.).unwrap();
+        let token = mine.pending.as_ref().unwrap().token;
+        assert!(mine.resolve(&mut context, token, "shield", 102.).unwrap());
+        assert_eq!(mine.state(context.kernel).unwrap().phase, 7.);
+        mine.slot12(&mut context, 1601.).unwrap();
+        assert_eq!(mine.state(context.kernel).unwrap().phase, 7.);
+        mine.slot12(&mut context, 1602.).unwrap();
+        assert_eq!(mine.state(context.kernel).unwrap().phase, 1.);
+        assert!(!mine.resolve(&mut context, token, "hit", 1602.).unwrap());
+        assert_eq!(
+            events,
+            [6., 100., 0., 1., 0., 0., 6., 102., 0., 7., 0., 0., 6., 1602., 0., 1., 0., 0.]
+        );
     }
 
     #[test]
@@ -1024,37 +1027,38 @@ mod tests {
         let mut world = World::new();
         core::in_world(&mut world, || {
             core::prepare();
-            let mut kernel = core::LegacyKernel;
-            let driving_basis = [1., 0., 0., 0., 0., 1., 0., 1., 0.];
-            put_with(&mut kernel, kart_word::RIGHT, &driving_basis).unwrap();
-            put_with(&mut kernel, kart_word::VELOCITY, &[8., 4., -2., 1., 2., 3.]).unwrap();
-            let launch = f64::from(6.2666597_f32);
-            let mut motion = identity();
-            motion[14] = launch;
-            let mut visual = None;
-            apply_affect_sample_with(
-                &mut kernel,
-                &mut visual,
-                identity(),
-                motion,
-                MapItemKind::HiddenMine as u32,
-            )
-            .unwrap();
-            assert_eq!(
-                values_with(&mut kernel, kart_word::POSITION, 3).unwrap(),
-                [0., launch, 0.]
-            );
-            assert_eq!(
-                values_with(&mut kernel, kart_word::RIGHT, 9).unwrap(),
-                driving_basis
-            );
-            assert_eq!(
-                values_with(&mut kernel, kart_word::VELOCITY, 6).unwrap(),
-                [0.; 6]
-            );
-            let visual = visual.unwrap();
-            assert_eq!([visual[0], visual[5], visual[10]], [1.5; 3]);
-            assert_eq!(visual[12..15], [0.; 3]);
         });
+        let mut state = SystemState::<KernelParams>::new(&mut world);
+        let mut kernel = state.get_mut(&mut world);
+        let driving_basis = [1., 0., 0., 0., 0., 1., 0., 1., 0.];
+        put_with(&mut kernel, kart_word::RIGHT, &driving_basis).unwrap();
+        put_with(&mut kernel, kart_word::VELOCITY, &[8., 4., -2., 1., 2., 3.]).unwrap();
+        let launch = f64::from(6.2666597_f32);
+        let mut motion = identity();
+        motion[14] = launch;
+        let mut visual = None;
+        apply_affect_sample_with(
+            &mut kernel,
+            &mut visual,
+            identity(),
+            motion,
+            MapItemKind::HiddenMine as u32,
+        )
+        .unwrap();
+        assert_eq!(
+            values_with(&mut kernel, kart_word::POSITION, 3).unwrap(),
+            [0., launch, 0.]
+        );
+        assert_eq!(
+            values_with(&mut kernel, kart_word::RIGHT, 9).unwrap(),
+            driving_basis
+        );
+        assert_eq!(
+            values_with(&mut kernel, kart_word::VELOCITY, 6).unwrap(),
+            [0.; 6]
+        );
+        let visual = visual.unwrap();
+        assert_eq!([visual[0], visual[5], visual[10]], [1.5; 3]);
+        assert_eq!(visual[12..15], [0.; 3]);
     }
 }

@@ -119,46 +119,6 @@ impl<T: Send + Sync> ActorParams<'_, '_, T> {
         })
     }
 }
-/// Shared numerical kernels can use cold ABI loans or scheduled resident
-/// queries without copying actor authority or changing authored iteration.
-pub trait Access<T: Send + Sync + 'static> {
-    type Row<'a>: DerefMut<Target = T>
-    where
-        Self: 'a;
-    type Phase<'a>: DerefMut<Target = [Self::Row<'a>]>
-    where
-        Self: 'a;
-    fn phase<'a>(&'a mut self, actors: &Actors<T>) -> Result<Self::Phase<'a>>;
-    fn native(&self) -> bool {
-        false
-    }
-}
-#[cfg(any(test, feature = "test-fixtures"))]
-pub struct LegacyAccess;
-#[cfg(any(test, feature = "test-fixtures"))]
-impl<T: Send + Sync + 'static> Access<T> for LegacyAccess {
-    type Row<'a> = Box<T>;
-    type Phase<'a> = Phase<T>;
-    fn phase<'a>(&'a mut self, actors: &Actors<T>) -> Result<Phase<T>> {
-        actors.phase()
-    }
-}
-impl<T: Send + Sync + 'static> Access<T> for ActorParams<'_, '_, T> {
-    type Row<'a>
-        = ActorBorrow<'a, T>
-    where
-        Self: 'a;
-    type Phase<'a>
-        = NativePhase<'a, T>
-    where
-        Self: 'a;
-    fn phase<'a>(&'a mut self, actors: &Actors<T>) -> Result<NativePhase<'a, T>> {
-        ActorParams::phase(self, actors)
-    }
-    fn native(&self) -> bool {
-        true
-    }
-}
 pub struct Actors<T: Send + Sync + 'static> {
     world: Option<bevy_ecs::world::WorldId>,
     handles: Vec<Entity>,
@@ -174,10 +134,6 @@ impl<T: Send + Sync + 'static> Actors<T> {
             marker: PhantomData,
         }
     }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn from_values(values: impl IntoIterator<Item = T>) -> Self {
-        core::with_ecs_world(|world| Self::from_values_in(world, values))
-    }
     pub fn from_values_in(world: &mut World, values: impl IntoIterator<Item = T>) -> Self {
         let mut actors = Self::new();
         for value in values {
@@ -187,10 +143,6 @@ impl<T: Send + Sync + 'static> Actors<T> {
     }
     pub fn len(&self) -> usize {
         self.handles.len()
-    }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn push(&mut self, state: T) {
-        core::with_ecs_world(|world| self.push_in(world, state));
     }
     pub fn push_in(&mut self, world: &mut World, state: T) {
         if let Some(id) = self.world {
@@ -343,7 +295,7 @@ mod tests {
     fn scheduled_query_keeps_payload_resident_and_authored_order_on_failure() {
         use bevy_ecs::system::SystemState;
         let mut world = World::new();
-        let mut actors = core::in_world(&mut world, || Actors::from_values([[1., 2.], [3., 4.]]));
+        let mut actors = Actors::from_values_in(&mut world, [[1., 2.], [3., 4.]]);
         actors.handles.reverse();
         let handles = actors.handles.clone();
         let pointer = actors.get(&world, 0).unwrap().as_ptr();
@@ -380,9 +332,7 @@ mod tests {
     #[test]
     fn actual_component_phase_preserves_author_order_restores_and_retires() {
         let mut world = World::new();
-        let actors = core::in_world(&mut world, || {
-            Actors::<[f64; 2]>::from_values([[-0., 1.], [2., 3.]])
-        });
+        let actors = Actors::<[f64; 2]>::from_values_in(&mut world, [[-0., 1.], [2., 3.]]);
         let entities = actors.handles.clone();
         let pointer = actors.get(&world, 0).unwrap().as_ptr();
         core::in_world(&mut world, || {

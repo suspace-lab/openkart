@@ -19,7 +19,8 @@
 | 驾驶指令、重置 | [DriverKernel::apply_driving_command、request_reset、reset_tick](../crates/simulation/src/race_driver/reset_and_coordinator.rs) | 规则层决定能否复位，车辆层负责取消加速、暂时关闭交互和执行复位。手动复位与自动复位的条件有差异 |
 | 车辆协调 | 同文件的 coordinator_with_handlers 组织输入、上一帧已提交的障碍快照、物理推进和路线事件 | [Kernel::drive_frame](../crates/simulation/src/app_runtime/native_kernel.rs) 连接车辆实例。计时、剧情和多人提供不同回调 |
 | 数值推进 | [outer_frame::advance_in](../crates/simulation/src/kart/substep/outer_frame.rs) 将正常行驶时间切成最多 2 ms 的子步。[Step::begin_in、resume_in](../crates/simulation/src/kart/substep/mod.rs) 按序执行接触查询和积分 | [dynamics](../crates/simulation/src/kart/dynamics.rs) 负责悬挂、阻力、速度、转向和姿态等计算。保持单精度舍入顺序、剩余时间和物理暂停期间的计时 |
-| 测试与底层操作 | [LegacyKernel](../crates/simulation/src/app_runtime/native_kernel.rs) 和 [Driver 包装](../crates/simulation/src/race_driver/mod.rs) 中的测试适配受编译条件控制。[driving_probe](../crates/simulation/src/kart/driving_probe.rs) 直接复用车辆算法 | [数字操作分发](../crates/simulation/src/kart/commands.rs) 仍有调用，例如 SimSession 使用操作 30。删除前按操作编号核对，保留数值对照测试 |
+| 车辆间碰撞 | [p3563_pair_response](../crates/rules/src/scenario_ai/collision.rs) 求碰撞响应，[PhysicsPhase::apply_pair_impulse](../crates/simulation/src/kart/substep/native.rs) 写入线速度、角速度和碰撞标记 | [同场多车](../crates/race-engine/src/race/multiplayer/pairs/grid.rs) 先固定所有车辆的姿态再累计冲量。[多人远端对手](../crates/race-engine/src/race/multiplayer/pairs/mod.rs) 按接触顺序逐次处理，只改变本车 |
+| 测试与底层操作 | 驾驶测试和正式比赛均通过 [KernelParams](../crates/simulation/src/app_runtime/native_kernel.rs) 访问当前世界的车辆。独立参数探针 [driving_probe](../crates/simulation/src/kart/driving_probe.rs) 直接调用车辆算法 | [数字操作分发](../crates/simulation/src/kart/commands.rs) 仍有独立用途，例如 SimSession 使用操作 30。移除编号前分别核对调用方和算法本身 |
 
 ### 竞速加速
 
@@ -71,3 +72,15 @@
 | [比赛时钟](../crates/race-engine/src/race/lifecycle/mod.rs)、[多人排期](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs) | 窗口两端、窗口外 1 ms、小数毫秒、整数回绕、时钟偏移和提前起跑 |
 | [子步测试](../crates/simulation/src/kart/substep/mod.rs)、[驾驶事件测试](../crates/simulation/src/race_driver/observation_tests.rs) | 无油门时不消耗，重新踩下后只启动一次。检查 HUD 事件、充能到期时间，以及已有待激活充能时运动锁的作用 |
 | [实车起步](../crates/race-host/src/host/tests/equipment_sweep/triggers.rs)、[剧情与同场比赛](../crates/race-host/src/world_session/m1_world.rs) | 使用 P3563 车辆和关卡资源验证装备起步、剧情与同场加速时长 |
+
+## B3　统一驾驶内核和碰撞写入
+
+驾驶测试使用 [Driver::new_with 和 with_kernel](../crates/simulation/src/race_driver/mod.rs) 绑定当前车辆。旧的测试内核及其 48 个 Driver 入口已删除。需要复用测试世界时，在每次取得 World 访问权之后再借用内核，结束借用后才切换车辆或重置世界。
+
+[普通 AI](../crates/rules/src/ai/mod.rs) 使用 AiParams。[剧情 NPC](../crates/rules/src/scenario_ai/mod.rs) 的创建与重置由持有 World 的入口处理。逐帧查询使用 ScenarioParams 和已创建的车手，未初始化时返回错误。[剧情回归](../crates/rules/src/scenario_ai/context_tests.rs) 比较常驻查询与每次重新取得查询的观察值、路线信息和输入。
+
+| 回归位置 | 保留的依据 |
+| --- | --- |
+| [驾驶内核](../crates/simulation/src/app_runtime/native_kernel.rs) | [参考数据](../crates/simulation/src/app_runtime/driver_frame_bits.json) 来自提交 `1d0d95f` 的旧路径。五次推进覆盖正常、同时间戳和时间回退，第六次在规则回调中主动失败。按顺序从全零开始应用每组变更，每条记录依次为缓冲区序号、偏移和 f64 原始位。逐次比较 13 组完整缓冲区，另查回调顺序和失败后的状态 |
+| [碰撞写入](../crates/simulation/src/kart/substep/native.rs) | 两处比赛入口均直接调用 apply_pair_impulse。保留数字操作 77 做逐位对照，检查 512 个车辆数值与 35 个标记 |
+| [同场接触](../crates/race-host/src/world_session/m4b_contact.rs) | 检查正碰、追尾、侧碰、多车同时接触、复位、完赛与检查点恢复。累计冲量后将本车最终速度写回本帧 |

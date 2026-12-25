@@ -1,5 +1,4 @@
-//! Explicit numerical dependencies. Native schedules borrow their actual ECS
-//! columns; only the public compatibility adapter selects the thread-local scope.
+//! Race schedules and driver tests borrow the same ECS columns through KernelParams.
 use crate::app_runtime::{self as core, physics, route, Result as KernelResult};
 use crate::kart::substep::native::{static_contacts_error, static_ray_error};
 use bevy_ecs::{prelude::*, system::SystemParam};
@@ -105,93 +104,6 @@ pub trait Kernel {
 }
 
 /// Old external ABI only. Both adapters execute the same Driver/Step kernels.
-#[cfg(any(test, feature = "test-fixtures"))]
-pub struct LegacyKernel;
-#[cfg(any(test, feature = "test-fixtures"))]
-impl Kernel for LegacyKernel {
-    fn command(&mut self, operation: u32, delta: f64, parameter: u32) -> KernelResult<u32> {
-        Ok(crate::kart::kart_kernel(operation, delta, parameter))
-    }
-    fn physics<R>(
-        &mut self,
-        run: impl FnOnce(&mut physics::PhysicsPhase<'_>) -> KernelResult<R>,
-    ) -> KernelResult<R> {
-        physics::with_phase(run)
-    }
-    fn route<R>(
-        &mut self,
-        run: impl FnOnce(&mut route::TrackPhase<'_>) -> KernelResult<R>,
-    ) -> KernelResult<R> {
-        crate::track::storage::with_phase(run)
-    }
-    fn buffer(
-        &mut self,
-        d: u32,
-        k: u32,
-        id: u32,
-        o: usize,
-        n: usize,
-        v: Option<&[f64]>,
-    ) -> KernelResult<Vec<f64>> {
-        core::buffer(d, k, id, o, n, v)
-    }
-    fn outer_frame(
-        &mut self,
-        p: &[f64],
-        f: impl FnMut(core::ModeFrame<'_>) -> KernelResult<()>,
-    ) -> KernelResult<Vec<f64>> {
-        core::kart_outer_frame_with_policy(p, f)
-    }
-    fn scene_sample(&mut self, s: u32, n: u32, t: f64) -> KernelResult<[f64; 16]> {
-        core::scene_sample(s, n, t)
-    }
-    fn scene_sample_authored_motion(&mut self, s: u32, n: u32, t: f64) -> KernelResult<[f64; 16]> {
-        core::scene_sample_authored_motion(s, n, t)
-    }
-    fn scene_client_matrix(&mut self, s: u32, n: u32) -> Option<[f64; 16]> {
-        core::scene_client_matrix(s, n)
-    }
-    fn scene_matrix(&mut self, s: u32, n: u32) -> Option<[f64; 16]> {
-        core::scene_matrix(s, n)
-    }
-    fn scene_play(&mut self, s: u32, t: f64) -> KernelResult<()> {
-        core::scene_play(s, t)
-    }
-    fn update_road(&mut self, id: u32, t: u32, r: bool) -> KernelResult<()> {
-        core::update_moving_road(id, t, r)
-    }
-    fn obstacle_position(&mut self, p: V) -> KernelResult<()> {
-        crate::dynamic::app_obstacle_position(p)
-    }
-    fn obstacle_prepare(&mut self, t: u32, p: u32) -> i32 {
-        crate::dynamic::obstacle_world_prepare(t, p)
-    }
-    fn obstacle_update(&mut self, t: u32) -> i32 {
-        crate::dynamic::obstacle_world_update(t)
-    }
-    fn obstacle_pair(&mut self) -> i32 {
-        crate::dynamic::obstacle_world_pair()
-    }
-    fn obstacle_commit(&mut self) -> i32 {
-        crate::dynamic::obstacle_world_commit()
-    }
-    fn static_ray(&mut self, o: V, d: V) -> KernelResult<Option<physics::RayHit>> {
-        physics::static_ray(o, d)
-    }
-    fn static_contacts(&mut self, v: &[f64; 15]) -> KernelResult<Vec<V>> {
-        physics::static_contacts(v)
-    }
-    fn dynamic_ray(&mut self, h: u32, o: V, d: V) -> KernelResult<Option<physics::RayHit>> {
-        physics::dynamic_ray(h, o, d)
-    }
-    fn dynamic_contacts(&mut self, h: u32, v: &[f64; 15]) -> KernelResult<Vec<physics::Contact>> {
-        physics::dynamic_contacts(h, v)
-    }
-    fn obstacle_bounds(&mut self, h: u32) -> KernelResult<(f64, V)> {
-        physics::obstacle_bounds(h)
-    }
-}
-
 use crate::kart::storage::Owner;
 use crate::track::storage::Root as TrackRoot;
 
@@ -893,7 +805,7 @@ mod tests {
     }
 
     fn setup(world: &mut World) -> crate::race_driver::Driver {
-        core::in_world(world, || {
+        let packet = core::in_world(world, || {
             core::prepare();
             assert_eq!(crate::configure(1, 4), 0);
             core::buffer(
@@ -985,10 +897,13 @@ mod tests {
             packet[10..13].copy_from_slice(&[1200., 100., 50.]);
             packet[18..21].fill(1.);
             packet[23..35].fill(1.);
-            let mut driver = crate::race_driver::Driver::new(&packet, 0, None).unwrap();
-            driver.configure_capabilities(r#"{"surfaces":[""],"events":[],"movingRoadId":null,"railCaptureDistance":null}"#).unwrap();
-            driver
-        })
+            packet
+        });
+        core::with_kernel(world, |kernel| {
+            let mut driver = crate::race_driver::Driver::new_with(kernel, &packet, 0, None)?;
+            driver.with_kernel(kernel).configure_capabilities(r#"{"surfaces":[""],"events":[],"movingRoadId":null,"railCaptureDistance":null}"#).unwrap();
+            Ok(driver)
+        }).unwrap()
     }
     fn state(world: &mut World) -> Vec<Vec<u64>> {
         core::in_world(world, || {
@@ -1023,7 +938,7 @@ mod tests {
     #[test]
     fn direct_outer_kernel_and_driver_keep_authority_numeric_bits_and_callback_order() {
         let mut world = World::new();
-        let initial_driver = setup(&mut world);
+        let mut driver = setup(&mut world);
         let address = world
             .query::<&physics::KartColumns>()
             .single(&world)
@@ -1032,40 +947,37 @@ mod tests {
             .unwrap()
             .as_ptr();
         let mut access = SystemState::<KernelParams>::new(&mut world);
-        let mut legacy = initial_driver.clone();
-        let mut direct = initial_driver;
+        // Exact changes from the pre-B3.1 reference run (1d0d95f), including
+        // signed zero. Each entry is (buffer in state(), offset, f64 bits).
+        let changes: [Vec<(usize, usize, u64)>; 6] =
+            serde_json::from_str(include_str!("driver_frame_bits.json")).unwrap();
+        let mut expected = state(&mut world);
+        for buffer in &mut expected {
+            buffer.fill(0);
+        }
+        let mut check_state = |world: &mut World, frame: usize| {
+            for &(buffer, offset, bits) in &changes[frame] {
+                expected[buffer][offset] = bits;
+            }
+            for (i, (actual, reference)) in state(world).iter().zip(&expected).enumerate() {
+                assert_eq!(actual, reference, "frame {frame}, buffer {i}");
+            }
+        };
         let mut observed_substeps = 0.;
-        for time in [10000., 10004., 10004., 10002., 10008.] {
-            let checkpoint = core::capture_practice(&world, 0).unwrap();
-            let old_order = std::cell::RefCell::new(Vec::new());
-            let old = core::in_world(&mut world, || {
-                legacy.coordinator_with_handlers(
-                    time,
-                    &[1., 0., 0., 0., 0., 0., 0., 0.],
-                    |phase, driver| {
-                        old_order.borrow_mut().push(phase);
-                        driver.motion_lock(false)
-                    },
-                    |_, _| Ok(()),
-                    |_| Ok(()),
-                    |phase, _| {
-                        old_order.borrow_mut().push(phase);
-                        Ok(())
-                    },
-                )
-            });
-            let expected = state(&mut world);
-            core::restore_practice(&mut world, &checkpoint).unwrap();
-            let new_order = std::cell::RefCell::new(Vec::new());
+        for (frame, time) in [10000., 10004., 10004., 10002., 10008.]
+            .into_iter()
+            .enumerate()
+        {
+            let order = std::cell::RefCell::new(Vec::new());
             let actual = {
                 let mut kernel = access.get_mut(&mut world);
                 assert!(!crate::ecs_storage::app_scope_active());
-                let result = direct.with_kernel(&mut kernel).coordinator_with_handlers(
+                let result = driver.with_kernel(&mut kernel).coordinator_with_handlers(
                     time,
                     &[1., 0., 0., 0., 0., 0., 0., 0.],
                     |phase, driver| {
                         assert!(!crate::ecs_storage::app_scope_active());
-                        new_order.borrow_mut().push(phase);
+                        order.borrow_mut().push(phase);
                         driver.motion_lock(false)
                     },
                     |_, _| Ok(()),
@@ -1074,7 +986,7 @@ mod tests {
                         Ok(())
                     },
                     |phase, _| {
-                        new_order.borrow_mut().push(phase);
+                        order.borrow_mut().push(phase);
                         Ok(())
                     },
                 );
@@ -1086,14 +998,12 @@ mod tests {
                     .unwrap();
                 result
             };
-            assert_eq!(actual, old);
             assert!(
                 actual.is_ok(),
                 "synthetic normal frame {time} must complete: {actual:?}"
             );
-            assert_eq!(*new_order.borrow(), [0, 3, 1, 5, 2, 4]);
-            assert_eq!(*new_order.borrow(), *old_order.borrow());
-            assert_eq!(state(&mut world), expected);
+            assert_eq!(*order.borrow(), [0, 3, 1, 5, 2, 4]);
+            check_state(&mut world, frame);
             assert!(!world
                 .query::<&physics::KartColumns>()
                 .single(&world)
@@ -1106,27 +1016,9 @@ mod tests {
                 .phase_active());
         }
         assert!(observed_substeps > 0.);
-        let checkpoint = core::capture_practice(&world, 0).unwrap();
-        let old = core::in_world(&mut world, || {
-            legacy.coordinator_with_policy(
-                10012.,
-                &[1., 0., 0., 0., 0., 0., 0., 0.],
-                |_, _| Ok(()),
-                |_, _| Ok(()),
-                |frame| {
-                    if frame.stage == 0 {
-                        Err("expected policy failure")
-                    } else {
-                        Ok(())
-                    }
-                },
-            )
-        });
-        let expected = state(&mut world);
-        core::restore_practice(&mut world, &checkpoint).unwrap();
         let actual = {
             let mut kernel = access.get_mut(&mut world);
-            direct.with_kernel(&mut kernel).coordinator_with_policy(
+            driver.with_kernel(&mut kernel).coordinator_with_policy(
                 10012.,
                 &[1., 0., 0., 0., 0., 0., 0., 0.],
                 |_, _| Ok(()),
@@ -1141,9 +1033,8 @@ mod tests {
                 },
             )
         };
-        assert_eq!(old, Err("expected policy failure"));
-        assert_eq!(actual, old);
-        assert_eq!(state(&mut world), expected);
+        assert_eq!(actual, Err("expected policy failure"));
+        check_state(&mut world, 5);
         // The shared outer failure kernel resets continuation guards, and the
         // same authoritative Boxes remain in their components throughout.
         let mut kernel = access.get_mut(&mut world);

@@ -1456,16 +1456,6 @@ pub(crate) fn app_root_records() -> u32 {
 
 #[cfg(feature = "app-world")]
 #[cfg(any(test, feature = "test-fixtures"))]
-pub(crate) fn app_obstacle_position(position: [f64; 3]) -> crate::app_runtime::Result<()> {
-    DYNAMIC.with(|cell| {
-        let a = cell.borrow();
-        let owner = a.obstacles.as_ref().ok_or("Coordinator not configured")?;
-        owner.with_mut(|w| w.set_position(position));
-        Ok(())
-    })
-}
-#[cfg(feature = "app-world")]
-#[cfg(any(test, feature = "test-fixtures"))]
 pub(crate) fn app_obstacle_bounds(handle: u32) -> crate::app_runtime::Result<(f64, [f64; 3])> {
     with_dynamic(handle, Err("Stale dynamic owner"), |d| {
         Ok((

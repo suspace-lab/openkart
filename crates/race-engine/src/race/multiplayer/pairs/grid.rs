@@ -49,14 +49,14 @@ impl Change {
         frame: &mut RolloutFrame,
     ) -> Result<()> {
         if let Some(strength) = self.strength {
-            let mut impulse = [0.; 6];
-            impulse[..3].copy_from_slice(&self.linear.course().values());
-            impulse[3..].copy_from_slice(&self.angular.course().values());
-            put_native(driver.kernel(), 0, 400, &impulse)?;
-            command_native(driver.kernel(), 77, strength, 1)?;
-            frame
-                .velocity
-                .copy_from_slice(&get_native(driver.kernel(), 0, 3, 3)?);
+            frame.velocity = driver.kernel().physics(|phase| {
+                phase.apply_pair_impulse(
+                    self.linear.course().values(),
+                    self.angular.course().values(),
+                    strength,
+                );
+                Ok(phase.velocity())
+            })?;
         }
         Ok(())
     }

@@ -6,18 +6,19 @@ use crate::{
 };
 use crate::{kart::layout::Flag, race_driver::frame_word};
 #[cfg(any(test, feature = "test-fixtures"))]
-fn driver_test(run: impl FnOnce(&mut DriverKernel<'_, core::LegacyKernel>)) {
+fn driver_test(run: impl FnOnce(&mut DriverKernel<'_, core::KernelParams<'_, '_>>)) {
     let mut world = bevy_ecs::world::World::new();
     core::in_world(&mut world, || {
         core::prepare();
         assert_eq!(crate::track::track_configure(1, 2, 0, 0, 0, 0), 0);
-        core::buffer(1, 0, 0, 73, 1, Some(&[3.]))?;
+        core::buffer(1, 0, 0, 73, 1, Some(&[3.])).unwrap();
+    });
+    core::with_kernel(&mut world, |kernel| {
         let mut packet = [0.; 38];
         packet[18..21].fill(1.);
         packet[23..35].fill(1.);
-        let mut driver = Driver::new(&packet, 0, None)?;
-        let mut kernel = core::LegacyKernel;
-        run(&mut driver.with_kernel(&mut kernel));
+        let mut driver = Driver::new_with(kernel, &packet, 0, None)?;
+        run(&mut driver.with_kernel(kernel));
         Ok::<(), &'static str>(())
     })
     .unwrap();
@@ -231,7 +232,7 @@ fn magnet_adds_force_across_substeps_and_clears_after_the_frame() {
 #[test]
 fn snowman_quadruples_coasting_drag_and_releases_before_ufo() {
     driver_test(|d| {
-        let coast = |d: &mut DriverKernel<'_, core::LegacyKernel>| {
+        let coast = |d: &mut DriverKernel<'_, core::KernelParams<'_, '_>>| {
             d.kernel
                 .physics(|p| {
                     let a = p.values_mut();

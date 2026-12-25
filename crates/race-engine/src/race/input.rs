@@ -10,15 +10,18 @@ mod touch_assist_tests {
         core::in_world(&mut world, || {
             core::prepare();
             core::batch(&[51], &[1., 2., 0., 0., 0., 0.]).unwrap();
-            let mut driver = Driver::new(&[0.; 38], 0, None).unwrap();
-            let mut kernel = core::LegacyKernel;
+        });
+        {
+            let mut access = bevy::ecs::system::SystemState::<core::KernelParams>::new(&mut world);
+            let mut kernel = access.get_mut(&mut world);
+            let mut driver = Driver::new_with(&mut kernel, &[0.; 38], 0, None).unwrap();
             let mut driver = driver.with_kernel(&mut kernel);
             let mut input = Input::default();
             input.command(1, &[2., 1.]).unwrap();
             assert!(input.command(11, &[1.]).unwrap().is_empty());
             let ready = |driver: &mut openkart_simulation::race_driver::DriverKernel<
                 '_,
-                core::LegacyKernel,
+                core::KernelParams<'_, '_>,
             >,
                          state: f64| {
                 driver
@@ -32,7 +35,7 @@ mod touch_assist_tests {
             };
             let remaining = |driver: &mut openkart_simulation::race_driver::DriverKernel<
                 '_,
-                core::LegacyKernel,
+                core::KernelParams<'_, '_>,
             >| {
                 driver
                     .kernel()
@@ -63,8 +66,8 @@ mod touch_assist_tests {
             input.command(11, &[0.]).unwrap();
             input.auto_boost(&mut driver, true).unwrap();
             assert_eq!(remaining(&mut driver), 100.); // Device cancellation.
-        });
-        core::in_world(&mut world, core::reset);
+        }
+        core::reset_world(&mut world);
     }
 }
 #[derive(Clone)]

@@ -1,5 +1,5 @@
 //! P3563 multiplayer kart contact policy for the resident remote fleet.
-use super::{command_native, get_native, number_or_zero, put_native, text_or_empty, Result};
+use super::{command_native, get_native, number_or_zero, text_or_empty, Result};
 use crate::{
     race_ai::{f, V},
     race_mode_physics::Giant,
@@ -325,10 +325,10 @@ impl Pairing {
             // its response with its own balance and contact history.
             let linear = scale_impulse(linear, row.contact_scale, balance, framerate).course();
             let angular = scale_impulse(angular, row.contact_scale, balance, framerate).course();
-            let mut impulse = linear.values().to_vec();
-            impulse.extend(angular.values());
-            put_native(driver.kernel(), 0, 400, &impulse)?;
-            command_native(driver.kernel(), 77, strength, 1)?;
+            driver.kernel().physics(|phase| {
+                phase.apply_pair_impulse(linear.values(), angular.values(), strength);
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -366,6 +366,7 @@ fn local_body<K: core::Kernel>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::put_native;
     use super::*;
 
     #[test]

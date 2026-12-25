@@ -671,7 +671,7 @@ mod timed_input_tests {
         later: bool,
         paused_ms: u32,
     ) -> ([f64; 18], f64, [f64; 24]) {
-        core::in_world(world, || {
+        let packet = core::in_world(world, || {
             core::prepare();
             assert_eq!(
                 core::batch(&[1, 46, 51], &[1., 1., 1., 1., 0., 1., 2., 0., 0., 0., 0.]).unwrap(),
@@ -716,8 +716,11 @@ mod timed_input_tests {
             packet[6..10].copy_from_slice(&[1., 1., 1., 0.5]);
             packet[18..21].fill(1.);
             packet[23..26].fill(1.);
-            let mut driver = Driver::new(&packet, 0, None).unwrap();
-            driver.configure_capabilities(r#"{"surfaces":[""],"events":[],"movingRoadId":null,"railCaptureDistance":null}"#).unwrap();
+            packet
+        });
+        let view = core::with_kernel(world, |kernel| {
+            let mut driver = Driver::new_with(kernel, &packet, 0, None)?;
+            driver.with_kernel(kernel).configure_capabilities(r#"{"surfaces":[""],"events":[],"movingRoadId":null,"railCaptureDistance":null}"#).unwrap();
             let mut life = Lifecycle::new(None, true);
             life.driver = Some(driver);
             life.clock.origin = Some(0.);
@@ -733,21 +736,21 @@ mod timed_input_tests {
                 last = Some(
                     solo(
                         &mut life,
-                        &mut core::LegacyKernel,
+                        kernel,
                         &frame,
                         trial(|_, _, _, _, _, _| Ok(())),
                     )
                     .unwrap(),
                 );
             }
-            let view = last.unwrap();
-            let body = core::buffer(1, 0, 0, 0, 18, None)
-                .unwrap()
-                .try_into()
-                .unwrap();
-            core::reset();
-            (body, view.driver.elapsed, view.input)
-        })
+            Ok(last.unwrap())
+        }).unwrap();
+        let body = core::buffer_in_world(world, 1, 0, 0, 0, 18, None)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        core::reset_world(world);
+        (body, view.driver.elapsed, view.input)
     }
 
     #[test]

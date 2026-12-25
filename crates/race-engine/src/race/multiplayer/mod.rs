@@ -261,11 +261,6 @@ impl DrivingState {
     }
 }
 impl Driving {
-    #[cfg(test)]
-    pub fn new(driver: Driver, config: &Value) -> Result<Self> {
-        Self::new_with(&mut core::LegacyKernel, driver, config)
-    }
-
     pub fn new_with(
         kernel: &mut impl core::Kernel,
         mut driver: Driver,

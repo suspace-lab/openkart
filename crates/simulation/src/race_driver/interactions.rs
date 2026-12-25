@@ -1,42 +1,6 @@
 use super::*;
 
 impl Driver {
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn configure_capabilities(&mut self, source: &str) -> Result<()> {
-        let mut kernel = crate::app_runtime::LegacyKernel;
-        DriverKernel {
-            driver: self,
-            kernel: &mut kernel,
-        }
-        .configure_capabilities(source)
-    }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn update_moving_roads(&mut self, time: f64) -> Result<()> {
-        let mut kernel = crate::app_runtime::LegacyKernel;
-        DriverKernel {
-            driver: self,
-            kernel: &mut kernel,
-        }
-        .update_moving_roads(time)
-    }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn rebase_moving_road(&mut self) -> Result<()> {
-        let mut kernel = crate::app_runtime::LegacyKernel;
-        DriverKernel {
-            driver: self,
-            kernel: &mut kernel,
-        }
-        .rebase_moving_road()
-    }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn reset_track_render(&mut self) -> Result<()> {
-        let mut kernel = crate::app_runtime::LegacyKernel;
-        DriverKernel {
-            driver: self,
-            kernel: &mut kernel,
-        }
-        .reset_track_render()
-    }
     pub fn take_expired_event_effects(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.track_events.expired)
     }
@@ -90,33 +54,6 @@ impl Driver {
             || tag == "flyingPetEnable"
             || tag.starts_with("event")
             || tag.contains("rail") && tag != "rail" && tag != "rail, norain")
-    }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn route_surface(&self) -> Result<String> {
-        let mut kernel = crate::app_runtime::LegacyKernel;
-        DriverReadKernel {
-            driver: self,
-            kernel: &mut kernel,
-        }
-        .route_surface()
-    }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn apply_route_event(&self, event: &RouteEvent) -> Result<()> {
-        let mut kernel = crate::app_runtime::LegacyKernel;
-        DriverReadKernel {
-            driver: self,
-            kernel: &mut kernel,
-        }
-        .apply_route_event(event)
-    }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn kart_anchor(&self, upright: bool) -> Result<[f64; 16]> {
-        let mut kernel = crate::app_runtime::LegacyKernel;
-        DriverReadKernel {
-            driver: self,
-            kernel: &mut kernel,
-        }
-        .kart_anchor(upright)
     }
     pub fn configure_body_scale(&mut self, scale: f64) -> Result<()> {
         if !scale.is_finite() || scale <= 0. {
@@ -192,70 +129,13 @@ impl Driver {
             ]
         }
     }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn apply_affect_sample(
-        &mut self,
-        anchor: [f64; 16],
-        basis: [f64; 16],
-        kind: u32,
-    ) -> Result<()> {
-        let mut kernel = crate::app_runtime::LegacyKernel;
-        DriverKernel {
-            driver: self,
-            kernel: &mut kernel,
-        }
-        .apply_affect_sample(anchor, basis, kind)
-    }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn map_affect(
-        &mut self,
-        scene: u32,
-        node: u32,
-        kind: u32,
-        time: f64,
-        anchor: Option<[f64; 16]>,
-    ) -> Result<[f64; 16]> {
-        let mut kernel = crate::app_runtime::LegacyKernel;
-        DriverKernel {
-            driver: self,
-            kernel: &mut kernel,
-        }
-        .map_affect(scene, node, kind, time, anchor)
-    }
     pub fn release_dynamic_affect(&mut self, scene: u32) {
         if self.dynamic_affect.is_some_and(|v| v.0 == scene) {
             self.dynamic_affect = None;
         }
     }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn warp_next_frame(&self) -> Result<[f64; 9]> {
-        let mut kernel = crate::app_runtime::LegacyKernel;
-        DriverReadKernel {
-            driver: self,
-            kernel: &mut kernel,
-        }
-        .warp_next_frame()
-    }
     pub fn defer_warp_rail(&mut self) {
         self.pending_warp_rail = true;
-    }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn complete_warp_rail(&mut self) -> Result<Vec<RouteEvent>> {
-        let mut kernel = crate::app_runtime::LegacyKernel;
-        DriverKernel {
-            driver: self,
-            kernel: &mut kernel,
-        }
-        .complete_warp_rail()
-    }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn configure_maps(&mut self, values: &[f64]) -> Result<()> {
-        let mut kernel = crate::app_runtime::LegacyKernel;
-        DriverKernel {
-            driver: self,
-            kernel: &mut kernel,
-        }
-        .configure_maps(values)
     }
 }
 

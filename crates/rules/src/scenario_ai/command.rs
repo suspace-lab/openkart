@@ -2,14 +2,14 @@
 use super::*;
 
 impl ScenarioFleet {
-    pub(super) fn command_with<A: shared::storage::Access<Actor>, K: core::Kernel>(
+    pub(super) fn command_with<K: core::Kernel>(
         &mut self,
-        access: &mut A,
+        access: &mut shared::storage::ActorParams<'_, '_, Actor>,
         w: &ScenarioWorld<'_, K>,
         command: ScenarioCommand<'_>,
     ) -> Result<ScenarioReply> {
         if command.initializes_actors() {
-            self.admit(access)?;
+            self.require_ready()?;
         }
         match command {
             ScenarioCommand::Configure(patch) => {
@@ -19,14 +19,7 @@ impl ScenarioFleet {
             ScenarioCommand::Initialize => self
                 .observe_with(access, w)
                 .map(ScenarioReply::Observations),
-            ScenarioCommand::Reset => {
-                #[cfg(any(test, feature = "test-fixtures"))]
-                if !access.native() {
-                    self.reset()?;
-                    return Ok(ScenarioReply::Empty);
-                }
-                Err("Scenario reset requires cold admission")
-            }
+            ScenarioCommand::Reset => Err("Scenario reset requires cold admission"),
             ScenarioCommand::Info => self.info_with(access, w).map(ScenarioReply::Info),
             ScenarioCommand::Observe => self
                 .observe_with(access, w)

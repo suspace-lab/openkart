@@ -789,7 +789,7 @@ mod road_binding_tests {
         assert_eq!(obstacle.fraction, 0.125);
     }
     #[test]
-    fn both_kernel_paths_preserve_static_moving_and_obstacle_surface_identity() {
+    fn kernel_preserves_static_moving_and_obstacle_surface_identity() {
         let mut world = World::new();
         core::in_world(&mut world, || {
             core::prepare();
@@ -823,32 +823,25 @@ mod road_binding_tests {
                 )
                 .unwrap();
             }
-            assert_hits(core::LegacyKernel);
-            let empty: Vec<String> = vec![];
-            let unbound = Environment {
-                kernel: RefCell::new(core::LegacyKernel),
-                moving: &[],
-                obstacles: &[],
-                surfaces: &empty,
-            };
-            assert!(unbound.validate_bindings().is_err());
-            assert!(matches!(
-                unbound.static_ray(V::new(0., 1., 0.), V::new(0., -2., 0.)),
-                Err("Native AI road surface binding missing")
-            ));
         });
         let mut params = SystemState::<core::KernelParams>::new(&mut world);
-        assert_hits(&mut params.get_mut(&mut world));
+        let mut kernel = params.get_mut(&mut world);
+        assert_hits(&mut kernel);
+        let empty: Vec<String> = vec![];
+        let unbound = Environment {
+            kernel: RefCell::new(kernel),
+            moving: &[],
+            obstacles: &[],
+            surfaces: &empty,
+        };
+        assert!(unbound.validate_bindings().is_err());
+        assert!(matches!(
+            unbound.static_ray(V::new(0., 1., 0.), V::new(0., -2., 0.)),
+            Err("Native AI road surface binding missing")
+        ));
     }
 }
 impl Fleet {
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn new(config: Configuration) -> Result<Self> {
-        let (mut fleet, rows) = Self::configure(config, &mut core::LegacyKernel)?;
-        fleet.drivers = storage::Actors::from_values(rows);
-        Ok(fleet)
-    }
-
     pub fn new_in_world(world: &mut bevy_ecs::world::World, config: Configuration) -> Result<Self> {
         let (mut fleet, rows) = core::with_kernel(world, |kernel| Self::configure(config, kernel))?;
         fleet.drivers = storage::Actors::from_values_in(world, rows);
@@ -991,24 +984,6 @@ impl Fleet {
         self.started_at = Some(time);
         Ok(())
     }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn hook(
-        &mut self,
-        phase: u32,
-        time: u32,
-        local_active: bool,
-        local_half: [f64; 2],
-    ) -> Result<()> {
-        let mut rows = self.drivers.phase()?;
-        self.hook_rows(
-            &mut rows,
-            core::LegacyKernel,
-            phase,
-            time,
-            local_active,
-            local_half,
-        )
-    }
     fn hook_rows<K: core::Kernel, D: DerefMut<Target = Driver>>(
         &mut self,
         drivers: &mut [D],
@@ -1102,22 +1077,6 @@ impl Fleet {
     }
     pub fn finish_events(&mut self) -> Vec<Finish> {
         std::mem::take(&mut self.pending)
-    }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    fn legacy_environment(&self) -> Environment<'_, core::LegacyKernel> {
-        Environment {
-            kernel: RefCell::new(core::LegacyKernel),
-            moving: &self.moving_roads,
-            obstacles: &self.obstacles,
-            surfaces: &self.road_surfaces,
-        }
-    }
-
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn observe(&self) -> Result<Value> {
-        let rows = self.drivers.phase()?;
-        self.observe_rows(rows.iter().map(|row| &**row), &self.legacy_environment())
-            .map(|rows| json!(rows))
     }
 
     fn observe_rows<'a>(
