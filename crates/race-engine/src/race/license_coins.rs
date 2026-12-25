@@ -53,13 +53,6 @@ pub(crate) struct CoinObservation {
     used: Vec<bool>,
 }
 
-#[cfg(test)]
-impl CoinObservation {
-    pub(crate) fn used_count(&self) -> usize {
-        self.used.iter().filter(|&&used| used).count()
-    }
-}
-
 impl Fleet {
     pub fn new(config: Configuration) -> Result<Self, RuntimeError> {
         // Shared by licence maps and the admitted B01's 164 authored ToLucci.

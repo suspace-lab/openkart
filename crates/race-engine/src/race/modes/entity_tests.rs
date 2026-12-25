@@ -1,6 +1,79 @@
 use super::*;
 
 #[test]
+fn multiplayer_lifecycle_applies_start_offset_authoritative_finish_and_reset() {
+    let mut life = Lifecycle {
+        last_announced_lap: 1,
+        ..Default::default()
+    };
+    let start =
+        LifecycleCommand::from_wire(&json!({"op":"timing","kind":1,"atMs":1000,"offset":20}))
+            .unwrap();
+    assert!(life.apply(start).unwrap().is_empty());
+    assert_eq!((life.state, life.start_at_ms), (1, 980));
+
+    // A short start time wraps the first countdown threshold.
+    assert!(life
+        .apply(LifecycleCommand::Update {
+            time: 1080,
+            progress: 1.,
+            total: 2.,
+            result_roster_ready: false,
+        })
+        .unwrap()
+        .is_empty());
+    assert_eq!((life.state, life.countdown_step), (1, 0));
+
+    let actions = life
+        .apply(LifecycleCommand::Authoritative { elapsed_ms: 520. })
+        .unwrap();
+    assert!(matches!(
+        actions.as_slice(),
+        [
+            LifecycleAction::AuthoritativeFinish {
+                elapsed_ms: 520.,
+                ..
+            },
+            LifecycleAction::SwitchSurroundCamera,
+        ]
+    ));
+    assert_eq!((life.state, life.finished_elapsed_ms), (3, 520));
+    assert!(life.apply(LifecycleCommand::Reset).unwrap().is_empty());
+    assert_eq!(
+        (
+            life.state,
+            life.start_at_ms,
+            life.finished_elapsed_ms,
+            life.last_announced_lap
+        ),
+        (0, 0, 0, 1)
+    );
+}
+
+#[test]
+fn failed_coin_command_preserves_collection_and_owner() {
+    let mut world = World::new();
+    let coins = create(
+        &mut world,
+        "license-coins",
+        r#"{"positions":[[0,0,0]],"radius":2,"eatenLifeMs":100}"#,
+    )
+    .unwrap();
+    let stage = |stage| json!({"op":"diagnostic-hook","stage":stage,"phase":2,"position":[0,0,0]});
+    invoke(&mut world, coins, &stage(4)).unwrap();
+    invoke(&mut world, coins, &stage(3)).unwrap();
+    assert_eq!(
+        invoke(&mut world, coins, &stage(99))
+            .unwrap_err()
+            .to_string(),
+        "Invalid coin coordinator phase"
+    );
+    let (_, flags) = invoke(&mut world, coins, &json!({"op":"flags"})).unwrap();
+    assert_eq!(flags, json!({"used":[true]}));
+    assert_eq!(world.resource::<ModeOwners>().states.len(), 1);
+}
+
+#[test]
 fn multiplayer_lifecycle_keeps_deferred_action_order_and_host_clock() {
     let mut life = Lifecycle {
         state: 1,

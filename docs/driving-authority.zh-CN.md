@@ -418,3 +418,10 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 - **淘汰赛**　[Knockout](../crates/rules/src/lifecycle_rules/knockout.rs)只接收按车位排列的圈数和连续距离。排名模式按 B6.3.1 的规则为仍在比赛的车手排序，直接淘汰本车之后的车手。逐圈模式只检查剩余车手是否越过阈值。比赛报告直接读取淘汰名单。旧版外部名次输入、名次校验和状态快照已移除。
 
 [检查点测试](../crates/rules/src/lifecycle_rules/checkpoint.rs)覆盖未绑定、非法编号、重复标签、重开重绑、跨圈奖励和速度边界。[淘汰赛测试](../crates/rules/src/lifecycle_rules/knockout/tests.rs)覆盖 2 至 8 人的配置边界、满员同距、淘汰顺序和重开。[剧情实包测试](../crates/race-host/src/story/outcomes.rs)检查关卡装载、结果和重开。
+
+## B7.1–B7.2　模式入口与回归测试
+
+- **多人碰撞**　[多人推进](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs)通过 [ModeFrame::with_peer_modes](../crates/race-engine/src/race/modes/context.rs) 借用碰撞历史和远端巨人状态。查找失败或回调返回错误时都要归还借用，回调已经写入的状态仍然有效。测试在同一帧内依次触发重复编号、回调失败和再次借用，检查碰撞倍率与巨人状态。
+- **多人计时**　[生命周期测试](../crates/race-engine/src/race/modes/entity_tests.rs)直接检查 [Lifecycle::apply](../crates/rules/src/race_lifecycle.rs) 的起跑偏移、倒计时边界、权威完赛与切换镜头的先后顺序、重开后的初值。已移除测试专用的 `invoke_with_kernel`、`ModeKernel`、车辆身份查询和金币借用辅助函数。
+- **旧模式入口**　[cold_runtime](../crates/race-engine/src/cold_runtime.rs) 已移除仓内无人调用的 `race_mode_create`、`race_mode_command`、`race_mode_drop`，同时移除只为旧命令收发 JSON 字符串的包装。[模式模块](../crates/race-engine/src/race/modes/mod.rs)仍由剧情车队使用 `create_packed`、`scenario_command` 和 `drop_owner`。内部 `invoke` 目前仅供仓内回归测试使用，包括驾照靶标、金币、磁铁表现和尾流。
+- **错误后的状态**　金币测试在拾取后送入非法阶段，再通过原编号读取拾取标记。剧情车队测试逐项拒绝旧命令（含 `info`），随后用类型化请求确认原车队仍可观测，重开后旧编号失效。

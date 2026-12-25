@@ -291,21 +291,13 @@ pub fn drop_owner(world: &mut World, id: u32) {
     }
     openkart_simulation::app_runtime::flush_entity_retirements(world);
 }
-pub fn command(world: &mut World, id: u32, source: &str) -> Result<String, RuntimeError> {
-    if source.len() > 2_000_000 {
-        return Err(err("Mode command budget"));
-    }
-    let mut cmd: Value = serde_json::from_str(source).map_err(err)?;
-    decode_numbers(&mut cmd);
-    let (state, result) = invoke(world, id, &cmd)?;
-    let frame = match world.resource::<ModeOwners>().states.get(&id) {
-        Some(Mode::Bound { session, race, .. }) => Some(
-            json!({"session":session,"race":race,"revision":crate::engine_frame::revision(world,*session,*race)?}),
-        ),
-        _ => None,
-    };
-    serde_json::to_string(&json!({"state":state,"result":result,"frame":frame})).map_err(err)
-}
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Only in-crate regression tests exercise the retained mode commands"
+    )
+)]
 pub(crate) fn invoke(
     world: &mut World,
     id: u32,
@@ -693,9 +685,9 @@ mod packed_route_admission_tests {
             "info",
             "observe",
         ] {
-            let request = json!({"op": op}).to_string();
+            let request = json!({"op": op});
             assert_eq!(
-                command(&mut world, id, &request).unwrap_err().to_string(),
+                invoke(&mut world, id, &request).unwrap_err().to_string(),
                 "Scenario fleets require typed requests",
                 "{op}"
             );

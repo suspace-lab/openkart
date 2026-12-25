@@ -167,18 +167,6 @@ pub fn replay_runtime_command(
 pub fn replay_runtime_remove(id: u32) -> Result<bool, RuntimeError> {
     with_world(|world| Ok(crate::replay_runtime::remove(world, id)))
 }
-pub fn race_mode_create(kind: &str, source: &str, routes: &[f64]) -> Result<u32, RuntimeError> {
-    with_world(|world| crate::race_modes::create_packed(world, kind, source, routes))
-}
-pub fn race_mode_command(id: u32, source: &str) -> Result<String, RuntimeError> {
-    with_world(|world| crate::race_modes::command(world, id, source))
-}
-pub fn race_mode_drop(id: u32) -> Result<(), RuntimeError> {
-    with_world(|world| {
-        crate::race_modes::drop_owner(world, id);
-        Ok(())
-    })
-}
 pub fn ui_rules(op: u32, values: &[f64]) -> Result<Vec<f64>, RuntimeError> {
     with_world(|world| {
         crate::session_api::ui_and_hud::flush_pending_hud(world)?;

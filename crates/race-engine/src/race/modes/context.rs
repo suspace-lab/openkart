@@ -1,6 +1,6 @@
-//! Native mode execution borrows resident state. Recursive dispatch moves only
-//! checked Rust references out of this phase map; every payload stays in its
-//! original ECS Resource for the entire simulation and error path.
+//! Multiplayer contact borrows collision history and remote Giant states.
+//! Only references leave the frame's slots. Payloads stay in the ECS resource
+//! even when a lookup or the contact callback fails.
 use super::*;
 use bevy::ecs::system::SystemParam;
 use core::Kernel as _;
@@ -70,24 +70,16 @@ impl ModeReadParams<'_> {
 pub(crate) struct ModeParams<'w, 's> {
     owners: ResMut<'w, ModeOwners>,
     scenario: crate::scenario_ai::ScenarioParams<'w, 's>,
-    #[cfg(test)]
-    identities: Query<'w, 's, &'static crate::race_lifecycle::RaceIdentity>,
 }
 pub(crate) struct ModeFrame<'a> {
     states: ModeReferences<'a>,
-    #[cfg(test)]
-    identities: Vec<&'a crate::race_lifecycle::RaceIdentity>,
 }
 /// Authoritative values stay in ModeOwners. One sorted contiguous allocation
-/// replaces per-node tree allocation; empty slots still reject recursive reentry.
+/// replaces per-node tree allocation; empty slots still prevent borrowing a mode twice.
 struct ModeReferences<'a>(Vec<(u32, Option<&'a mut Mode>)>);
 impl<'a> ModeReferences<'a> {
     fn slot(&self, id: &u32) -> Option<usize> {
         self.0.binary_search_by_key(id, |row| row.0).ok()
-    }
-    #[cfg(test)]
-    fn get(&self, id: &u32) -> Option<&&'a mut Mode> {
-        self.0.get(self.slot(id)?)?.1.as_ref()
     }
     fn remove(&mut self, id: &u32) -> Option<&'a mut Mode> {
         let at = self.slot(id)?;
@@ -160,7 +152,7 @@ impl<'w, 's> ModeParams<'w, 's> {
     }
     // Optimization note (mode-phase-reference-arena): one contiguous reference array
     // still covers all admitted modes. Persistent/scoped storage is NOT_MEASURED;
-    // preserve linked dispatch, reentry rejection and resident payloads.
+    // preserve exclusive access and resident payloads.
     pub(crate) fn frame<'a>(&'a mut self) -> ModeFrame<'a> {
         ModeFrame {
             states: ModeReferences(
@@ -170,29 +162,10 @@ impl<'w, 's> ModeParams<'w, 's> {
                     .map(|(id, value)| (*id, Some(value)))
                     .collect(),
             ),
-            #[cfg(test)]
-            identities: self.identities.iter().collect(),
         }
     }
 }
 impl ModeFrame<'_> {
-    #[cfg(test)]
-    pub(crate) fn with_coins<R>(
-        &mut self,
-        id: u32,
-        run: impl FnOnce(&mut Self, &mut crate::license_coins::Fleet) -> Result<R, RuntimeError>,
-    ) -> Result<R, RuntimeError> {
-        let value = self
-            .states
-            .remove(&id)
-            .ok_or_else(|| err("Stale native coin owner"))?;
-        let result = match value {
-            Mode::Coins(fleet) => run(self, fleet),
-            _ => Err(err("Foreign native coin owner")),
-        };
-        self.states.insert(id, value);
-        result
-    }
     pub(crate) fn with_peer_modes<R>(
         &mut self,
         history: u32,
@@ -240,212 +213,56 @@ impl ModeFrame<'_> {
         }
         result
     }
-    #[cfg(test)]
-    pub(crate) fn invoke_with_kernel<K: core::Kernel>(
-        &mut self,
-        kernel: &mut K,
-        id: u32,
-        cmd: &Value,
-    ) -> Result<(Value, Value), RuntimeError> {
-        let value = self
-            .states
-            .remove(&id)
-            .ok_or_else(|| err("Stale gameplay owner"))?;
-        let result = {
-            let mut context = ModeKernel {
-                frame: self,
-                kernel,
-            };
-            match &mut *value {
-                Mode::CollisionQuery => crate::collision_queries::command(cmd),
-                Mode::PracticeHistory(x) => x.command(cmd),
-                Mode::Lifecycle(x) => LifecycleCommand::from_wire(cmd)
-                    .and_then(|command| x.apply(command).map_err(str::to_owned))
-                    .map_err(err)
-                    .and_then(|reply| serde_json::to_value(reply).map_err(err)),
-                Mode::Lesson(x) => LessonCommand::from_wire(cmd)
-                    .map(|command| x.apply(command))
-                    .map_err(err)
-                    .and_then(|reply| serde_json::to_value(reply).map_err(err)),
-                Mode::Warp(x) => WarpCommand::from_wire(cmd, x.phase == 0)
-                    .map(|command| x.apply(command))
-                    .map_err(err)
-                    .and_then(|reply| serde_json::to_value(reply).map_err(err)),
-                Mode::Ability(x) => AbilityCommand::from_wire(cmd)
-                    .and_then(|command| x.apply(command))
-                    .map_err(err)
-                    .and_then(|reply| serde_json::to_value(reply).map_err(err)),
-                Mode::Random(x) => RandomAbilityCommand::from_wire(cmd)
-                    .and_then(|command| x.apply(command))
-                    .map_err(err)
-                    .and_then(|reply| serde_json::to_value(reply).map_err(err)),
-                Mode::Magnet(x) => MagnetCommand::from_wire(cmd)
-                    .and_then(|command| x.apply(command))
-                    .map_err(err)
-                    .and_then(|reply| serde_json::to_value(reply).map_err(err)),
-                Mode::MagnetVisual(x) => x.command(cmd),
-                Mode::Maze(x) => x.command(cmd),
-                Mode::Giant(x) => x.command(cmd),
-                Mode::Lte(x) => x.command(cmd),
-                Mode::LicenseTargets(x) => x.command_with(&mut context, cmd),
-                Mode::LicenseArrow(x) => x.command(&mut context, cmd),
-                Mode::Slipstream(x) => x.command_with(&mut context, cmd),
-                Mode::Collision(x) => x.command(cmd).map_err(err),
-                Mode::Drift(x) => x.command(cmd).map_err(err),
-                Mode::Coins(x) => x.command(cmd),
-                Mode::Scenario(_) => Err(err("Scenario fleets require typed requests")),
-                Mode::Bound { .. } => Err(err("Bound mode requires its resident driving owner")),
-            }
-        };
-        let state = match &mut *value {
-            Mode::CollisionQuery => Ok(Value::Null),
-            Mode::PracticeHistory(_) => Ok(Value::Null),
-            Mode::Lifecycle(x) => serde_json::to_value(x),
-            Mode::Lesson(x) => serde_json::to_value(x),
-            Mode::Warp(x) => serde_json::to_value(x),
-            Mode::Ability(x) => serde_json::to_value(x),
-            Mode::Random(x) => serde_json::to_value(x),
-            Mode::Magnet(x) => serde_json::to_value(x),
-            Mode::MagnetVisual(_) => Ok(Value::Null),
-            Mode::Maze(x) => serde_json::to_value(x),
-            Mode::Giant(x) => serde_json::to_value(x),
-            Mode::Lte(x) => serde_json::to_value(x),
-            Mode::LicenseTargets(x) => Ok(x.snapshot()),
-            Mode::LicenseArrow(_) => Ok(Value::Null),
-            Mode::Collision(x) => serde_json::to_value(x),
-            Mode::Drift(x) => Ok(x.snapshot()),
-            Mode::Coins(x) => Ok(x.snapshot()),
-            Mode::Slipstream(x) => Ok(x.snapshot()),
-            Mode::Scenario(_) | Mode::Bound { .. } => Ok(Value::Null),
-        };
-        self.states.insert(id, value);
-        Ok((state.map_err(err)?, result?))
-    }
-}
-#[cfg(test)]
-pub(crate) struct ModeKernel<'a, 'm, K: core::Kernel> {
-    frame: &'a mut ModeFrame<'m>,
-    kernel: &'a mut K,
-}
-#[cfg(test)]
-impl<K: core::Kernel> ModeContext for ModeKernel<'_, '_, K> {
-    fn scene_matrix(&mut self, s: u32, n: u32) -> Option<[f64; 16]> {
-        self.kernel.scene_matrix(s, n)
-    }
-    fn guidance_route(&mut self) -> core::Result<core::route::GuidanceRoute> {
-        self.kernel.route(|route| route.guidance(0))
-    }
-    fn guidance_target(&self, id: u32) -> core::Result<Option<[f64; 3]>> {
-        match self.frame.states.get(&id).map(|value| &**value) {
-            Some(Mode::LicenseTargets(owner)) => Ok(owner.first_unstruck()),
-            _ => Err("Foreign license guidance targets"),
-        }
-    }
-    fn project_route(&mut self) -> core::Result<()> {
-        self.kernel.route(|r| {
-            // The source batch ignores this numeric status, then reads the
-            // shared scratch and restores it. Preserve that partial-error path.
-            r.query(0, 0);
-            Ok(())
-        })
-    }
-    fn validate_driver(&mut self, s: u32, r: u32) -> Result<(), RuntimeError> {
-        if self
-            .frame
-            .identities
-            .iter()
-            .any(|v| v.session == s && v.handle == r)
-        {
-            Ok(())
-        } else {
-            Err(err("Stale native race"))
-        }
-    }
-}
-
-#[cfg(test)]
-impl<K: core::Kernel> ModeBuffer for ModeKernel<'_, '_, K> {
-    fn buffer(
-        &mut self,
-        d: u32,
-        k: u32,
-        id: u32,
-        o: usize,
-        n: usize,
-        v: Option<&[f64]>,
-    ) -> core::Result<Vec<f64>> {
-        self.kernel.buffer(d, k, id, o, n, v)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use bevy::ecs::system::SystemState;
+
     #[test]
-    fn scheduled_modes_match_cold_commands_and_keep_partial_owner_mutations() {
-        let mut expected = World::new();
-        let mut actual = World::new();
-        crate::replay_runtime::initialize_fleets(&mut actual);
-        let old = super::super::create(&mut expected, "multiplayer-lifecycle", "{}").unwrap();
-        let new = super::super::create(&mut actual, "multiplayer-lifecycle", "{}").unwrap();
-        let config = json!({"drivers":[{"speed":10.,"accel":2.,"startTick":0,"mass":100.,"halfWidth":0.7,"halfLength":1.4}],"totalLaps":1,"start":{"position":{"x":0.,"y":0.,"z":0.},"forward":{"x":0.,"y":0.,"z":1.},"up":{"x":0.,"y":1.,"z":0.}}});
-        let scenario =
-            super::super::create(&mut actual, "scenario-fleet", &config.to_string()).unwrap();
-        let coins = super::super::create(
-            &mut actual,
-            "license-coins",
-            r#"{"positions":[[0,0,0]],"radius":2,"eatenLifeMs":100}"#,
+    fn peer_modes_restore_borrows_on_lookup_and_callback_errors_without_rolling_back() {
+        let mut world = World::new();
+        let history = create(
+            &mut world,
+            "collision-framerate",
+            r#"{"opponents":["peer"],"enabled":true}"#,
         )
         .unwrap();
-        let mut access = SystemState::<(
-            ModeParams,
-            crate::replay_runtime::ReplayParams,
-            core::KernelParams,
-        )>::new(&mut actual);
-        for cmd in [
-            json!({"op":"timing","kind":1,"atMs":1000,"offset":20}),
-            json!({"op":"update","nowMs":1080,"routeProgress":1,"routeTotal":2}),
-            json!({"op":"authoritative","elapsedMs":520}),
-            json!({"op":"reset"}),
-        ] {
-            let result = super::super::invoke(&mut expected, old, &cmd).unwrap();
-            let (mut modes, _, mut kernel) = access.get_mut(&mut actual);
-            // No in_world scope is installed for the scheduled dispatch.
-            let mut frame = modes.frame();
-            assert_eq!(
-                frame.invoke_with_kernel(&mut kernel, new, &cmd).unwrap(),
-                result
-            );
-        }
-        {
-            let (mut modes, _, mut kernel) = access.get_mut(&mut actual);
-            let mut frame = modes.frame();
-            let outcome: Result<(), RuntimeError> = frame.with_coins(coins, |_, fleet| {
-                for stage in [4, 3] {
-                    fleet.command(
-                        &json!({"op":"diagnostic-hook", "stage":stage, "phase":2, "position":[0,0,0]}),
-                    )?;
-                }
-                Err(RuntimeError::message("Test callback failed"))
-            });
-            assert_eq!(outcome.unwrap_err().to_string(), "Test callback failed");
-            assert_eq!(
-                frame
-                    .invoke_with_kernel(&mut kernel, scenario, &json!({"op":"info"}))
-                    .unwrap_err()
-                    .to_string(),
-                "Scenario fleets require typed requests"
-            );
-        }
-        let owners = actual.resource::<ModeOwners>();
-        assert!(matches!(
-            owners.states.get(&scenario),
-            Some(Mode::Scenario(_))
-        ));
-        assert!(
-            matches!(owners.states.get(&coins), Some(Mode::Coins(fleet)) if fleet.observation().used_count() == 1)
+        let giant = create(&mut world, "giant", "{}").unwrap();
+        let mut access = SystemState::<ModeParams>::new(&mut world);
+        let mut modes = access.get_mut(&mut world);
+        let mut frame = modes.frame();
+
+        // The first Giant and history have already been borrowed when the duplicate fails.
+        let duplicate = frame.with_peer_modes(
+            history,
+            &[giant, giant],
+            |_, _| -> Result<(), RuntimeError> { panic!("invalid roster reached contact") },
         );
-        assert_eq!(owners.states.len(), 3);
+        assert_eq!(
+            duplicate.unwrap_err().to_string(),
+            "Duplicate remote Giant owner"
+        );
+
+        let failed: Result<(), RuntimeError> =
+            frame.with_peer_modes(history, &[giant], |contacts, giants| {
+                contacts
+                    .command(&json!({"op":"record","id":"peer","collided":true}))
+                    .unwrap();
+                giants.get_mut(&giant).unwrap().main = 1;
+                Err(err("contact failed"))
+            });
+        assert_eq!(failed.unwrap_err().to_string(), "contact failed");
+        frame
+            .with_peer_modes(history, &[giant], |contacts, giants| {
+                let factor = contacts
+                    .command(&json!({"op":"factor","id":"peer","fps":20}))
+                    .unwrap();
+                assert_eq!(factor, json!(2.));
+                assert_eq!(giants[&giant].main, 1);
+                Ok(())
+            })
+            .unwrap();
     }
 }
