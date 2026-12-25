@@ -2,6 +2,7 @@
 pub mod challenger;
 pub mod checkpoint;
 pub mod knockout;
+pub mod pursuit;
 
 /// Numerical state shared by driving modes, license targets and item commands.
 pub trait ModeBuffer {

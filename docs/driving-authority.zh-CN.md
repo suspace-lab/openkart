@@ -354,4 +354,22 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 
 [规则测试](../crates/rules/src/lifecycle_rules/knockout/tests.rs)覆盖同距、淘汰顺序、名次连续性、已淘汰对手过线、逐圈淘汰、重开和无效输入。[实包测试](../crates/race-host/src/story/outcomes.rs)用 `chapter1:11:0` 加载录像并模拟本车完赛，重开后比较完整报告。此项只验证关卡接入和结算。
 
-[旧课程驱动](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs)仍按输入顺序处理同距，经 `apply_update` 传入已有名次，共用淘汰判定。仓库内只找到测试建立旧绑定。后续退役时无需把这个顺序引入正式剧情。[回放榜单](../crates/race-hud/src/rank.rs)的完赛时间排序和[车队课程](../crates/rules/src/scenario_ai/course.rs)的同帧过线登记继续独立。追逐与逃脱留到 B6.3.2 查证。
+[旧课程驱动](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs)仍按输入顺序处理同距，经 `apply_update` 传入已有名次，共用淘汰判定。仓库内只找到测试建立旧绑定。后续退役时无需把这个顺序引入正式剧情。[回放榜单](../crates/race-hud/src/rank.rs)的完赛时间排序和[车队课程](../crates/rules/src/scenario_ai/course.rs)的同帧过线登记继续独立。
+
+## B6.3.3.2　追逐和逃脱判定核心
+
+**正式剧情仍由 [Mission::update 和 pursuit](../crates/race-host/src/story.rs) 判胜。** 现有的连续距离差、落后记录、录像可见性和结果发布路径未切换。[旧课程 Challenger](../crates/rules/src/lifecycle_rules/challenger.rs) 仍服务旧绑定。以下为独立测试的 P3563 单对手规则，当前没有生产调用者。
+
+[新核心](../crates/rules/src/lifecycle_rules/pursuit.rs)仅维护待处理的失败、已判定的结果和发布状态。宿主提供扣除暂停的本车用时、发车切换标志、本车过线、刷新前后两份零基名次和同一坐标系的更新后位置。对手位置为空表示槽中没有对象。是否绘制录像由表现层处理。
+
+| 顺序 | 判定 |
+| --- | --- |
+| 发车切换 | 只执行本次世界更新后的检查，不重复执行比赛前置判定 |
+| 正常比赛前置 | 追逐读取刷新前的名次，第一即可成功。两种模式均允许本车过线成功。超时或此前留下的失败优先于这两项成功 |
+| 仍在比赛且对手存在 | 单精度计算两车三维距离并除以 8。严格超过配置上限时，追逐记下失败，逃脱直接判胜 |
+| 逃脱刷新排名后 | 严格晚于公共起跑时刻且刷新后失去第一时记下失败。只有仍在比赛才会在下次判定消费该标志，不能翻转已成立的逃脱成功 |
+| 结算和重开 | 判定时发出一次 `Finish`，严格超过 5000 毫秒后发出一次携带原结果的 `Publish`。`reset` 清空本局状态，保留关卡参数 |
+
+起跑偏移为正表示本车晚出发。公共起跑后的经过时间等于本车用时加偏移。录像时长非零时，追逐将公共经过时间与录像时长比较，逃脱将本车用时与录像时长加偏移绝对值比较，均以严格超过为超时。核心不推进时钟或录像。
+
+[自动化测试](../crates/rules/src/lifecycle_rules/pursuit/tests.rs)覆盖 14 组边界，包括距离和对象存在性 4 组、追逐 3 组、逃脱 3 组、过线冲突 1 组、时限与发布 3 组。另测发车切换和重开。后续接入前需核对开局名次、对手槽的存续以及两次排名采样，并避免让宿主和核心重复发布结果。实包剧情测试目前只验证已接入的路径。

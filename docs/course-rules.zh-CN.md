@@ -1,4 +1,4 @@
-# B6.1–B6.3.1　课程规则与测试保留清单
+# B6.1–B6.3.3.2　课程规则与测试保留清单
 
 B6.1 以 `55d2ad9` 为清点基线，B6.2 从 `209a14f` 提取判胜规则。本文整理 OpenKart 已实现的规则、代码注释中保留的原版研究结论和已退役的课程脚本。测试断言描述项目行为。本次没有重新核对原版程序分支或实测录像。
 
@@ -58,7 +58,8 @@ B6.1 以 `55d2ad9` 为清点基线，B6.2 从 `209a14f` 提取判胜规则。本
 | 靶标和引导 | [靶标](../crates/race-engine/src/race/license_targets.rs)的 `target_query_and_strike_preserve_pose_and_flags` 保留姿态、进度和命中标志。铁靶或保留靶只置 `struck`。[箭头](../crates/race-engine/src/race/license_arrow.rs)保留切向终点、100 ms 插值和指定路段隐藏至重试的两项测试 |
 | 金币 | [驾照金币](../crates/race-engine/src/race/license_coins.rs)保留 `coins_follow_the_complete_driver_cycle_without_collecting_before_pairing` 和 `eaten_source_follows_the_collectors_basis_without_rebasing_the_clock`。阶段 4 配对、下一次阶段 3 才记入收集，阶段 5 不提前处理 |
 | 车队和陷阱 | [车队测试](../crates/rules/src/scenario_ai/context_tests.rs)保留失败停车、比赛中才登记完赛、同刻过线顺序、首位锁定、队友倒计时加速、陷阱归属与单次消耗、重开清理 |
-| 共享规则 | [检查点](../crates/rules/src/lifecycle_rules/checkpoint.rs)和[淘汰赛](../crates/rules/src/lifecycle_rules/knockout.rs)继续由正式剧情复用。保留 `linked_story_reads_checkpoint_knockout_and_coins_through_resident_owners` 和[实包重开测试](../crates/race-host/src/story/outcomes.rs)。B6.3.1 已将正式剧情的同距排序和有效名次计算移到 `Knockout::update_from_progress`，由[淘汰赛规则测试](../crates/rules/src/lifecycle_rules/knockout/tests.rs)验证。旧课程继续提供预先算好的名次。[追逐旧规则](../crates/rules/src/lifecycle_rules/challenger.rs)的距离上下限与[正式剧情](../crates/race-host/src/story.rs)的超车条件留待 B6.3.2 查证 |
+| 共享规则 | [检查点](../crates/rules/src/lifecycle_rules/checkpoint.rs)和[淘汰赛](../crates/rules/src/lifecycle_rules/knockout.rs)继续由正式剧情复用。保留 `linked_story_reads_checkpoint_knockout_and_coins_through_resident_owners` 和[实包重开测试](../crates/race-host/src/story/outcomes.rs)。B6.3.1 已将正式剧情的同距排序和有效名次计算移到 `Knockout::update_from_progress`，由[淘汰赛规则测试](../crates/rules/src/lifecycle_rules/knockout/tests.rs)验证。旧课程继续提供预先算好的名次。 |
+| 追逐和逃脱 | [正式剧情](../crates/race-host/src/story.rs)与[旧课程绑定](../crates/rules/src/lifecycle_rules/challenger.rs)的调用关系保持不变。B6.3.3.2 的[判定核心](../crates/rules/src/lifecycle_rules/pursuit.rs)由[合成测试](../crates/rules/src/lifecycle_rules/pursuit/tests.rs)单独验证。接入边界见[驾驶权威清单](driving-authority.zh-CN.md)的 B6.3.3.2 |
 | 生命周期和发布 | 迁移前用 `resident_driver_frames_match_public_rule_actions_and_clock` 校验时钟和动作。[结果发布测试](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/sideband_tests.rs)继续验证重开、状态变化、单次动作、失败后重试和多人结果。仅随旧协议删除专属格式断言 |
 
 **后续退役边界**　B6.2 的纯判胜测试已脱离旧引擎。后续核对旧绑定的调用者和重试状态，逐项确认教学、靶标、金币、箭头、车队和结果发布测试仍有归属。正式淘汰赛与旧课程的同距处理差异见[驾驶权威清单](driving-authority.zh-CN.md)的 B6.3.1。
