@@ -222,7 +222,6 @@ pub(super) trait RaceRules<K: core::Kernel> {
     ) -> Result<FrameResult, Self::Error>;
 }
 
-#[derive(Clone)]
 pub(super) struct PreparedFrame {
     pub(super) raw: f64,
     pub(super) time: f64,
@@ -230,7 +229,6 @@ pub(super) struct PreparedFrame {
     pub(super) deferred: bool,
     pub(super) cancel: bool,
     pub(super) timed: bool,
-    pub(super) dispatched_driving_command: bool,
 }
 
 impl PreparedFrame {
@@ -338,7 +336,6 @@ where
             deferred: false,
             cancel: input.cancel,
             timed,
-            dispatched_driving_command: false,
         };
         frame.ready(clock, driver, previous_phase)?;
         Ok(frame)
@@ -477,9 +474,7 @@ pub(super) fn advance<K: core::Kernel, R: RaceRules<K>>(
         driver.synchronize_clock(time, driver.check_framerate)?;
     } else {
         rules.validate_bindings(&life)?;
-        let cancelled = frame.cancel || input.cancel;
-        let mut timeline =
-            InputTimeline::new(input, &mut driver, time as u32, frame.timed && !cancelled)?;
+        let mut timeline = InputTimeline::new(input, &mut driver, time as u32, frame.timed)?;
         let mut events = R::Events::default();
         let segment = |rules: &mut R,
                        life: &mut State<'_>,
@@ -524,7 +519,7 @@ pub(super) fn advance<K: core::Kernel, R: RaceRules<K>>(
             }
         }
         life.input.set_item_reversal(driver.item_reversal(time));
-        let racing = life.word(0) == 2 && !cancelled;
+        let racing = life.word(0) == 2 && !frame.cancel;
         life.input.auto_boost(&mut driver, racing)?;
         let controls = life.input.controls();
         if timeline.needs_tail() {
@@ -605,7 +600,7 @@ pub(super) fn control<K: core::Kernel>(
         if rules.is_none() {
             return Err(error("Missing control rules"));
         }
-        binding.discard_pending();
+        binding.clear_actions();
     }
     if control.kind == ControlKind::RestoreObservation {
         if rules.is_some() {

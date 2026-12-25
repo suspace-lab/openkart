@@ -110,12 +110,11 @@ pub fn ai_pose(world: &World, session: u32, actor: u32) -> Option<([f64; 3], [[f
 }
 
 pub fn resident_stats(world: &World) -> Vec<f64> {
+    // Keep the positions of the following diagnostics stable.
     let mut out = [0.; 9];
-    for (_, _, life) in iter(world) {
-        for (i, n) in rule_driver::resident_stats(life).into_iter().enumerate() {
-            out[i] += n;
-        }
-    }
+    out[0] = iter(world)
+        .filter(|(_, _, life)| life.rule.is_some())
+        .count() as f64;
     out.to_vec()
 }
 pub fn bind_recording(

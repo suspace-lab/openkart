@@ -32,7 +32,6 @@ struct BindingRequest {
     config: Value,
 }
 
-use super::resident::PreparedFrame;
 pub struct RuleBinding {
     config: BindingConfig,
     bindings: DriverRuleBindings,
@@ -40,15 +39,13 @@ pub struct RuleBinding {
     actions: Vec<StoryAction>,
     scenario: Option<Vec<crate::scenario_ai::ScenarioObservation>>,
     admitted: bool,
-    pending_frame: Option<PreparedFrame>,
 }
 impl RuleBinding {
     pub(super) fn note_reset(&mut self) {
         self.actions.push(StoryAction::ResetKart);
     }
-    pub(super) fn discard_pending(&mut self) {
+    pub(super) fn clear_actions(&mut self) {
         self.actions.clear();
-        self.pending_frame = None;
     }
 }
 pub(super) fn detached<T>(
@@ -87,15 +84,6 @@ pub(super) fn coins_handle(world: &World, session: u32) -> Option<u32> {
         })
 }
 
-pub(super) fn resident_stats(life: &Lifecycle) -> [f64; 9] {
-    let mut out = [0.; 9];
-    if let Some(rule) = &life.rule {
-        out[0] = 1.;
-        out[1] = rule.pending_frame.is_some() as u8 as f64;
-    }
-    // Keep the diagnostics record width. The last seven counters are reserved.
-    out
-}
 pub fn configure_rule(
     world: &mut World,
     session: u32,
@@ -188,7 +176,6 @@ pub fn configure_rule(
                 actions: vec![],
                 scenario: None,
                 admitted,
-                pending_frame: None,
             });
         }
         crate::race_modes::invoke(world, handle, &json!({"op":"info","config":wire}))?;
@@ -273,8 +260,7 @@ pub(crate) fn observe_resident_sideband(
     }
 }
 
-/// Native callback seam for item assets/service entropy. The pending frame is
-/// held in this owner; the host cannot upload a replacement physical snapshot.
+/// Driver and warp commands outside the input timeline. Only advance dispatches driving edges.
 pub fn command_rule(
     world: &mut World,
     session: u32,

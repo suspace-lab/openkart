@@ -1009,14 +1009,8 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
     fn teleport_checkpoint(&mut self, time: f64) -> Result<bool> {
         teleport_checkpoint_native(&mut self.driver, &self.state.transfer, time)
     }
-    pub fn command(
-        &mut self,
-        c: &Value,
-        input: &[f64],
-        forward_reverse_swapped: bool,
-    ) -> Result<Value> {
-        if let Some(value) =
-            driver_command_native(&mut self.driver, self.state.giant.as_mut(), c)?
+    pub fn command(&mut self, c: &Value) -> Result<Value> {
+        if let Some(value) = driver_command_native(&mut self.driver, self.state.giant.as_mut(), c)?
         {
             return Ok(value);
         }
@@ -1045,8 +1039,6 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
                 }
             }
             "flag-restarting" => value = json!(self.flag_restarting(time)),
-            "driving-available" => value = json!(self.driving_available(time)),
-            "start-booster-window" => value = json!(self.early_booster_window(time)),
             "cancel-mode" => self.cancel_mode_input(time)?,
             "reset-sound" => value = json!(std::mem::take(&mut self.state.reset_sound)),
             "reset-visible" => {
@@ -1150,36 +1142,6 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
             "magnet-input" => {
                 value = json!(self.apply_magnet_input(time, boolean_or_false(&c["down"]))?)
             }
-            "driving-command" => {
-                let command = &c["command"];
-                let kind = text_or_empty(&command["kind"]);
-                let (code, arg) = match kind {
-                    "drift-start" => (Some(0), number_or_zero(&command["direction"])),
-                    "drift-stop" => (
-                        Some(1),
-                        f64::from(boolean_or_false(&command["active"]) as u8),
-                    ),
-                    "forward-down" => (Some(2), 0.),
-                    "forward-up" => (Some(3), 0.),
-                    "reverse-down" => (Some(4), 0.),
-                    "reverse-up" => (Some(5), 0.),
-                    "use-item-or-booster" => (Some(6), 0.),
-                    "reorder-items" => (Some(7), 0.),
-                    "reset" => (Some(8), 0.),
-                    "instant-acceleration" => (Some(9), 0.),
-                    "unsupported-action" => (Some(10), number_or_zero(&command["action"])),
-                    _ => (None, 0.),
-                };
-                if let Some(code) = code {
-                    value = self.apply_driving_command(
-                        code,
-                        arg,
-                        input,
-                        time,
-                        forward_reverse_swapped,
-                    )?;
-                }
-            }
             _ => return Err("Unknown native multiplayer semantic command"),
         }
         Ok(value)
@@ -1191,12 +1153,13 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
         input: &[f64],
         time: f64,
         forward_reverse_swapped: bool,
-    ) -> Result<Value> {
+    ) -> Result<()> {
         if code == 8 {
-            return Ok(json!(self.request_reset(true, time)?));
+            self.request_reset(true, time)?;
+            return Ok(());
         }
         if self.state.life.state >= 3 {
-            return Ok(Value::Null);
+            return Ok(());
         }
         if code == 10 {
             if [25., 26.].contains(&arg) {
@@ -1208,22 +1171,20 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
                 if let Some(lte) = &mut self.state.lte {
                     let mut mode = self.driver.kernel().buffer(1, 4, 0, 0, 64, None)?;
                     lte.from_core(&mode);
-                    let value = lte
-                        .command(&json!({
-                            "op": "dispatch",
-                            "kind": "unsupported-action",
-                            "action": arg,
-                            "direction": if arg == 25. { 1. } else { -1. },
-                            "time": time,
-                            "available": available
-                        }))
-                        .map_err(|_| "LTE input rejected")?;
+                    lte.command(&json!({
+                        "op": "dispatch",
+                        "kind": "unsupported-action",
+                        "action": arg,
+                        "direction": if arg == 25. { 1. } else { -1. },
+                        "time": time,
+                        "available": available
+                    }))
+                    .map_err(|_| "LTE input rejected")?;
                     lte.to_core(&mut mode);
                     self.driver.kernel().buffer(1, 4, 0, 0, 64, Some(&mode))?;
-                    return Ok(value);
                 }
             }
-            return Ok(Value::Null);
+            return Ok(());
         }
         self.driver.driving_command(
             code,
@@ -1232,7 +1193,7 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
             self.early_booster_window(time),
             forward_reverse_swapped,
         )?;
-        Ok(Value::Null)
+        Ok(())
     }
     fn apply_magnet_frame(
         &mut self,

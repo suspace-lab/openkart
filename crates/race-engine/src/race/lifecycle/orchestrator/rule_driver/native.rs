@@ -1,6 +1,6 @@
 //! Resident Story/License phases. All owners are borrowed from explicit
 //! mode/replay/physics parameters; Driver and lifecycle never leave their Entity.
-use super::super::resident::{self, RaceRules, State, WorldStep};
+use super::super::resident::{self, PreparedFrame, RaceRules, State, WorldStep};
 use super::*;
 use crate::lifecycle_rules::{
     CheckpointSurface, DriverStoryFrame, KnockoutRow, LessonDisplay, PursuitFrame, Story,
@@ -252,76 +252,6 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
         };
         Ok(out)
     }
-    fn step_clock<K: core::Kernel>(
-        &mut self,
-        life: &mut State<'_>,
-        driver: &mut DriverKernel<'_, K>,
-        input: &InputFrame,
-    ) -> Result<WorldStep, RuntimeError> {
-        if let Some(pending) = life.rule.as_ref().unwrap().pending_frame.as_ref() {
-            return Ok(WorldStep {
-                raw: pending.raw,
-                effective: pending.time,
-                origin: life.origin,
-                countdown: None,
-            });
-        }
-        if !life.rule.as_ref().unwrap().admitted {
-            return Err(error("Native Rule dispatchers are not admitted"));
-        }
-        let bindings = self.refresh_story(life, driver, |story| Ok(story.driver_bindings()))?;
-        let rule = life.rule.as_mut().unwrap();
-        rule.bindings = bindings;
-        rule.actions.clear();
-        let raw = life.execute(10, &[input.now, 1.])?.0;
-        let effective =
-            self.refresh_story(life, driver, |story| story.effective_time(wire_number(raw)))?;
-        if !effective.is_finite() {
-            return Err(error("Native rule effective clock missing"));
-        }
-        Ok(WorldStep {
-            raw,
-            effective,
-            origin: life.origin,
-            countdown: None,
-        })
-    }
-
-    fn begin_frame<K: core::Kernel>(
-        &mut self,
-        life: &mut State<'_>,
-        driver: &mut DriverKernel<'_, K>,
-        input_frame: &InputFrame,
-        step: &WorldStep,
-        timed: bool,
-    ) -> Result<PreparedFrame, RuntimeError> {
-        let raw = step.raw;
-        let time = step.effective;
-        PreparedFrame::start(driver, input_frame, time, timed)?;
-        let previous_phase = life.word(0);
-        let input = life.input.controls();
-        let before = self.frame(life, driver, raw, &input, false)?;
-        let deferred = life.word(0) == 2;
-        let before_lap = before.observed_lap;
-        if !deferred {
-            let emitted = self.update_story(life, driver, |story, context| {
-                story.step_resident(context, before, true)
-            })?;
-            self.actions(life, driver, emitted)?;
-        }
-        let frame = PreparedFrame {
-            raw,
-            time,
-            before_lap,
-            deferred,
-            cancel: input_frame.cancel,
-            timed,
-            dispatched_driving_command: false,
-        };
-        frame.ready(life.clock, driver, previous_phase)?;
-        Ok(frame)
-    }
-
     pub(crate) fn pause<K: core::Kernel>(
         &mut self,
         life: &mut State<'_>,
@@ -360,97 +290,13 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
         if life.rule.is_none() {
             return Err(error("Native rule is not configured"));
         }
-        let input = life.input.command(0, &[]).map_err(error)?;
-        let op = command["op"]
+        command["op"]
             .as_str()
             .ok_or_else(|| error("Missing native gameplay command"))?;
-        let mut value = Value::Null;
-        match op {
-            "frame-begin" => {
-                if life.rule.as_ref().unwrap().pending_frame.is_some() {
-                    return Err(error("Native item frame already pending"));
-                }
-                let now = command["now"]
-                    .as_f64()
-                    .ok_or_else(|| error("Native frame time missing"))?;
-                let ack = command["acknowledgements"]
-                    .as_u64()
-                    .filter(|v| *v <= 63)
-                    .ok_or_else(|| error("Invalid native frame acknowledgement"))?;
-                let input = InputFrame {
-                    now,
-                    cancel: command["cancelled"].as_bool().unwrap_or(false),
-                    acknowledged: ack as u32,
-                    edges: Default::default(),
-                };
-                let sample = self.step_clock(life, driver, &input)?;
-                let prepared = self.begin_frame(
-                    life,
-                    driver,
-                    &input,
-                    &sample,
-                    command["timedInput"].as_bool().unwrap_or(false),
-                )?;
-                value = json!({"time":prepared.time,"active":![4,5].contains(&life.word(0))});
-                life.rule.as_mut().unwrap().pending_frame = Some(prepared);
-            }
-            "driving-command" => {
-                if let Some(pending) = life.rule.as_mut().unwrap().pending_frame.as_mut() {
-                    pending.dispatched_driving_command = true;
-                }
-                let kind = command["command"]["kind"].as_str().unwrap_or("");
-                let code = match kind {
-                    "drift-start" => 0,
-                    "drift-stop" => 1,
-                    "forward-down" => 2,
-                    "forward-up" => 3,
-                    "reverse-down" => 4,
-                    "reverse-up" => 5,
-                    "use-item-or-booster" => 6,
-                    "reorder-items" => 7,
-                    "reset" => 8,
-                    "instant-acceleration" => 9,
-                    _ => 10,
-                };
-                let time = life
-                    .rule
-                    .as_ref()
-                    .unwrap()
-                    .pending_frame
-                    .as_ref()
-                    .map_or(command["time"].as_f64().unwrap_or(0.), |p| p.time);
-                let window = self.refresh_story(life, driver, |story| {
-                    story.booster_window(wire_number(time))
-                })?;
-                let requested = numerical(|| {
-                    driver.driving_command(
-                        code,
-                        command["command"]["direction"].as_f64().unwrap_or(0.),
-                        &input[16..24],
-                        window,
-                        life.input.forward_reverse_swapped(),
-                    )
-                })?;
-                if requested {
-                    resident::reset(life, driver, true, &mut Vec::new())?;
-                }
-            }
-            _ => {
-                value = numerical(|| {
-                    crate::race_multiplayer::driver_command_native(driver, None, &command)
-                })?
-                .ok_or_else(|| error("Unregistered native Rule gameplay command"))?
-            }
-        }
-        let time = life
-            .rule
-            .as_ref()
-            .unwrap()
-            .pending_frame
-            .as_ref()
-            .map_or(command["observationTime"].as_f64().unwrap_or(0.), |p| {
-                p.time
-            });
+        let value =
+            numerical(|| crate::race_multiplayer::driver_command_native(driver, None, command))?
+                .ok_or_else(|| error("Unregistered native Rule gameplay command"))?;
+        let time = command["observationTime"].as_f64().unwrap_or(0.);
         Ok((
             self.result_view_kind(
                 life,
@@ -478,8 +324,34 @@ impl<K: core::Kernel> RaceRules<K> for Rules<'_, '_, '_, '_, '_, '_> {
         input: &InputFrame,
     ) -> Result<WorldStep, RuntimeError> {
         let (mut life, driver) = resident::split(life)?;
-        self.step_clock(&mut life, &mut driver.with_kernel(kernel), input)
+        let mut driver = driver.with_kernel(kernel);
+        let rule = life
+            .rule
+            .as_ref()
+            .ok_or("Missing rule binding for this driver")?;
+        if !rule.admitted {
+            return Err(error("Native Rule dispatchers are not admitted"));
+        }
+        let bindings =
+            self.refresh_story(&mut life, &mut driver, |story| Ok(story.driver_bindings()))?;
+        let rule = life.rule.as_mut().unwrap();
+        rule.bindings = bindings;
+        rule.actions.clear();
+        let raw = life.execute(10, &[input.now, 1.])?.0;
+        let effective = self.refresh_story(&mut life, &mut driver, |story| {
+            story.effective_time(wire_number(raw))
+        })?;
+        if !effective.is_finite() {
+            return Err(error("Native rule effective clock missing"));
+        }
+        Ok(WorldStep {
+            raw,
+            effective,
+            origin: life.origin,
+            countdown: None,
+        })
     }
+
     fn prepare(
         &mut self,
         life: &mut State<'_>,
@@ -488,31 +360,33 @@ impl<K: core::Kernel> RaceRules<K> for Rules<'_, '_, '_, '_, '_, '_> {
         step: &WorldStep,
         _: &mut Vec<[f64; 5]>,
     ) -> Result<PreparedFrame, RuntimeError> {
-        let pending = life
-            .rule
-            .as_mut()
-            .ok_or("Missing rule binding for this driver")?
-            .pending_frame
-            .take();
-        if pending
-            .as_ref()
-            .is_some_and(|frame| frame.dispatched_driving_command)
-            && !input_frame.edges.is_empty()
-        {
-            return Err(error("Prepared native frame cannot repeat input edges"));
+        let timed = input_frame.has_timed_edges();
+        let raw = step.raw;
+        let time = step.effective;
+        PreparedFrame::start(driver, input_frame, time, timed)?;
+        let previous_phase = life.word(0);
+        let input = life.input.controls();
+        let before = self.frame(life, driver, raw, &input, false)?;
+        let deferred = life.word(0) == 2;
+        let before_lap = before.observed_lap;
+        if !deferred {
+            let emitted = self.update_story(life, driver, |story, context| {
+                story.step_resident(context, before, true)
+            })?;
+            self.actions(life, driver, emitted)?;
         }
-        if let Some(frame) = pending {
-            Ok(frame)
-        } else {
-            self.begin_frame(
-                life,
-                driver,
-                input_frame,
-                step,
-                input_frame.has_timed_edges(),
-            )
-        }
+        let frame = PreparedFrame {
+            raw,
+            time,
+            before_lap,
+            deferred,
+            cancel: input_frame.cancel,
+            timed,
+        };
+        frame.ready(life.clock, driver, previous_phase)?;
+        Ok(frame)
     }
+
     fn validate_bindings(&mut self, life: &State<'_>) -> Result<(), RuntimeError> {
         let scenario_id = life.rule.as_ref().unwrap().bindings.ai as u32;
         if scenario_id != 0 {

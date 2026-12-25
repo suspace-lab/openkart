@@ -208,11 +208,7 @@ impl SimulationParams<'_, '_> {
                         magnet_rows.ok_or("Native magnet requires resident fleet rows")?,
                     )?;
                 }
-                _ => {
-                    let input = clock.input.command(0, &[])?;
-                    value =
-                        multi.command(c, &input[16..24], clock.input.forward_reverse_swapped())?;
-                }
+                _ => value = multi.command(c)?,
             }
             Ok(value)
         })()
@@ -456,7 +452,11 @@ pub(super) fn run<T>(
 #[cfg(test)]
 mod resident_tests {
     use super::*;
-    const RETIRED_ITEM_COMMANDS: &[&str] = &[
+    const RETIRED_COMMANDS: &[&str] = &[
+        r#"{"op":"frame-begin","now":0,"cancelled":false,"acknowledgements":0}"#,
+        r#"{"op":"driving-command","command":{"kind":"forward-down"},"time":10000}"#,
+        r#"{"op":"driving-available","time":10000}"#,
+        r#"{"op":"start-booster-window","time":10000}"#,
         r#"{"op":"ai-item"}"#,
         r#"{"op":"ai-local-effects","action":"observe"}"#,
         r#"{"op":"item-authority-configure"}"#,
@@ -516,7 +516,7 @@ mod resident_tests {
             r#"{"slotCount":2,"bodyScale":1,"surfaces":[""]}"#,
         )
         .unwrap();
-        for command in RETIRED_ITEM_COMMANDS {
+        for command in RETIRED_COMMANDS {
             let err = super::super::command_multiplayer(&mut world, 7, race, command).unwrap_err();
             assert_eq!(
                 err.to_string(),
@@ -894,11 +894,11 @@ mod resident_tests {
     }
 
     #[test]
-    fn rule_advance_dispatches_driver_edges_after_frame_begin() {
+    fn rule_advance_consumes_one_booster_with_throttle_held() {
         check_driver_edges(true, [14., -1.]);
     }
 
-    fn check_driver_edges(throttle: bool, expected_slots: [f64; 2]) {
+    fn configured_rule() -> (World, u32) {
         let (mut world, race, entity) = fixture();
         crate::race_frame::configure(
             &mut world,
@@ -933,14 +933,8 @@ mod resident_tests {
             .to_string(),
         )
         .unwrap();
-        for command in RETIRED_ITEM_COMMANDS {
-            let err = super::super::command_rule(&mut world, 7, race, command).unwrap_err();
-            assert_eq!(err.to_string(), "Unregistered native Rule gameplay command");
-        }
-        // Active driving with two speed slots. Use and reorder go to the driver.
         {
             let mut life = world.get_mut::<Lifecycle>(entity).unwrap();
-            life.clock.state[0] = 2.;
             let driver = life.driver.as_mut().unwrap();
             driver.set_collision_effect_scale([1.; 3]);
             driver.configure_body_scale(1.).unwrap();
@@ -958,32 +952,57 @@ mod resident_tests {
             params.with_driver(7, race, |driver| driver.synchronize_clock(10000., false))
         })
         .unwrap();
-        // Stage a frame via frame-begin, then pass driving + item edges in advance.
-        super::super::command_rule(
-            &mut world,
-            7,
-            race,
-            r#"{"op":"frame-begin","now":0,"cancelled":false,"acknowledgements":0}"#,
-        )
-        .unwrap();
-        let forward = f64::from(throttle);
-        let mut access = SystemState::<SimulationParams>::new(&mut world);
-        {
-            let mut params = access.get_mut(&mut world);
-            let out = params
-                .advance(
-                    7,
-                    race,
-                    &InputFrame::decode(
-                        &[0., 0., 0., 0., 1., 2., forward, 4., 1., 5., 1., 6., 1.],
-                        true,
-                    )
-                    .unwrap(),
-                )
-                .unwrap();
-            assert_eq!(out.input[4], 1.);
+        (world, race)
+    }
+
+    fn advance_rule(world: &mut World, race: u32, words: &[f64]) -> FrameResult {
+        let input = InputFrame::decode(words, false).unwrap();
+        run(world, |params| params.advance(7, race, &input)).unwrap()
+    }
+
+    fn finish_countdown(world: &mut World, race: u32, countdown: &FrameResult) -> f64 {
+        assert_eq!(countdown.life[0], 1.);
+        let start = countdown.life[2] - countdown.time;
+        // The countdown emits at most one cue per advance.
+        for remaining in [6000., 3000., 2000., 1000.] {
+            advance_rule(world, race, &[start - remaining, 0., 0.]);
         }
-        access.apply(&mut world);
+        let racing = advance_rule(world, race, &[start, 0., 0.]);
+        assert_eq!(racing.life[0], 2.);
+        start
+    }
+
+    #[test]
+    fn rule_rejects_retired_commands_and_accepts_reset_on_the_input_timeline() {
+        let (mut world, race) = configured_rule();
+        for command in RETIRED_COMMANDS {
+            let err = super::super::command_rule(&mut world, 7, race, command).unwrap_err();
+            assert_eq!(err.to_string(), "Unregistered native Rule gameplay command");
+        }
+        let countdown = advance_rule(&mut world, race, &[0., 0., 0., 11., 1.]);
+        assert_eq!(countdown.driver.reset_phase, 0.);
+        let start = finish_countdown(&mut world, race, &countdown);
+        let reset = advance_rule(
+            &mut world,
+            race,
+            &[start + 16., 0., 0., f64::NEG_INFINITY, 11., 1., start + 8.],
+        );
+        assert_ne!(reset.driver.reset_phase, 0.);
+        core::in_world(&mut world, core::reset);
+    }
+
+    fn check_driver_edges(throttle: bool, expected_slots: [f64; 2]) {
+        let (mut world, race) = configured_rule();
+        let countdown = advance_rule(&mut world, race, &[0., 0., 0.]);
+        // Stay outside the start boost window when testing ordinary boosters.
+        let at = finish_countdown(&mut world, race, &countdown) + 112.;
+        let forward = f64::from(throttle);
+        let out = advance_rule(
+            &mut world,
+            race,
+            &[at, 0., 0., 0., 1., 2., forward, 4., 1., 5., 1., 6., 1.],
+        );
+        assert_eq!(out.input[4], 1.);
         let drift_dir =
             core::in_world(&mut world, || core::buffer(1, 0, 0, 227, 1, None)).unwrap()[0];
         assert_eq!(drift_dir, 1.);
@@ -991,28 +1010,10 @@ mod resident_tests {
         let slots = core::in_world(&mut world, || core::buffer(1, 0, 0, 240, 2, None)).unwrap();
         assert_eq!(slots, expected_slots);
 
-        // Legacy path: frame-begin + driving-command + empty advance still succeeds.
-        super::super::command_rule(
-            &mut world,
-            7,
-            race,
-            r#"{"op":"frame-begin","now":0,"cancelled":false,"acknowledgements":0}"#,
-        )
-        .unwrap();
-        super::super::command_rule(
-            &mut world,
-            7,
-            race,
-            r#"{"op":"driving-command","command":{"kind":"forward-down"},"time":10000}"#,
-        )
-        .unwrap();
-        {
-            let mut params = access.get_mut(&mut world);
-            params
-                .advance(7, race, &InputFrame::decode(&[0., 0., 0.], true).unwrap())
-                .unwrap();
-        }
-        access.apply(&mut world);
+        // A following empty frame must not replay any of the pressed keys.
+        advance_rule(&mut world, race, &[at + 16., 0., 0.]);
+        let slots = core::in_world(&mut world, || core::buffer(1, 0, 0, 240, 2, None)).unwrap();
+        assert_eq!(slots, expected_slots);
         core::in_world(&mut world, core::reset);
     }
 }

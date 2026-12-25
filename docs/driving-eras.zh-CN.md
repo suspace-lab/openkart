@@ -1,6 +1,6 @@
 # 驾驶时代
 
-[English](driving-eras.md) · [命令行参考](cli-reference.md#openkart-run)
+[English](driving-eras.md) · [命令行参考](cli-reference.md#openkart-run) · [驾驶行为权威清单](driving-authority.zh-CN.md)
 
 ## 速度档与默认时代
 

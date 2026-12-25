@@ -1,0 +1,61 @@
+# 车辆物理、竞速加速与 AI 驾驶行为权威清单
+
+查一个驾驶行为时，先找决定结果和写入状态的函数，再看比赛模式给它传了什么。本文记录仓库内的实际调用关系。表中的参数描述当前实现，尚未逐条与 P3563 原版核对。车辆参数来源见[驾驶时代](driving-eras.zh-CN.md)，道具命中、奖励和锁槽见[道具行为权威清单](item-authority.zh-CN.md)。
+
+## B0　谁推进一帧
+
+| 路径 | 入口和状态归属 | 复用边界 |
+| --- | --- | --- |
+| 单人计时、剧情和驾照 | [SimulationParams::advance](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs) 选择计时或剧情规则。原生客户端经 [RaceField::drive](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs) 进入 [resident::advance](../crates/race-engine/src/race/lifecycle/orchestrator/resident.rs) | 计时与剧情共享按键和分段推进。[剧情规则](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs)提供有效时钟、关卡动作、胜负和 NPC 回调 |
+| 同场多车与房间 | [grid](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs) 收齐同一时刻的车手输入，共享本步时间采样，逐车调用 resident::advance | 每辆车各自持有驾驶和物理状态。同场车辆的配对、道具互动和比赛结果另行处理 |
+| 多人生命周期 | [advance_multiplayer](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs) 经 dispatch_multiplayer_edge 和 [DrivingKernel](../crates/race-engine/src/race/multiplayer/mod.rs) 推进 | 保留排期、提前起跑、终点、特殊能力和同伴快照的处理顺序。与单人共用按键解码及车辆协调器 |
+| 独立数值模拟 | [SimSession::advance_frame](../crates/simulation/src/session.rs) 从 ControlInput 构造车辆输入，自己持有路线和碰撞环境 | 直接调用同一套 outer_frame::advance_in。这里不负责剧情判定或多人状态 |
+
+### 玩家车辆与时间顺序
+
+| 行为 | 决定结果的代码 | 维护时要保留的边界 |
+| --- | --- | --- |
+| 按键、组合键、方向反转 | [InputFrame](../crates/race-core/src/protocol.rs) 读取输入批次，[AcceptedEdge::apply](../crates/race-engine/src/race/lifecycle/orchestrator/input_timeline.rs) 调用 [command_inline](../crates/race-engine/src/race/input.rs) 更新按键并发出驾驶指令 | 先按事件时间推进到按键发生处，再处理按键。无时间戳的批次按到达顺序处理。多人快照可以延后处理端点按键 |
+| 驾驶指令、重置 | [DriverKernel::apply_driving_command、request_reset、reset_tick](../crates/simulation/src/race_driver/reset_and_coordinator.rs) | 规则层决定能否复位，车辆层负责取消加速、暂时关闭交互和执行复位。手动复位与自动复位的条件有差异 |
+| 车辆协调 | 同文件的 coordinator_with_handlers 组织输入、上一帧已提交的障碍快照、物理推进和路线事件 | [Kernel::drive_frame](../crates/simulation/src/app_runtime/native_kernel.rs) 连接车辆实例。计时、剧情和多人提供不同回调 |
+| 数值推进 | [outer_frame::advance_in](../crates/simulation/src/kart/substep/outer_frame.rs) 将正常行驶时间切成最多 2 ms 的子步。[Step::begin_in、resume_in](../crates/simulation/src/kart/substep/mod.rs) 按序执行接触查询和积分 | [dynamics](../crates/simulation/src/kart/dynamics.rs) 负责悬挂、阻力、速度、转向和姿态等计算。保持单精度舍入顺序、剩余时间和物理暂停期间的计时 |
+| 测试与底层操作 | [LegacyKernel](../crates/simulation/src/app_runtime/native_kernel.rs) 和 [Driver 包装](../crates/simulation/src/race_driver/mod.rs) 中的测试适配受编译条件控制。[driving_probe](../crates/simulation/src/kart/driving_probe.rs) 直接复用车辆算法 | [数字操作分发](../crates/simulation/src/kart/commands.rs) 仍有调用，例如 SimSession 使用操作 30。删除前按操作编号核对，保留数值对照测试 |
+
+### 竞速加速
+
+下表中的 Kart 方法集中在 [boost_and_gauge.rs](../crates/simulation/src/kart/boost_and_gauge.rs)。驾驶输入经[车辆协调器](../crates/simulation/src/race_driver/reset_and_coordinator.rs)和[物理接口](../crates/simulation/src/kart/substep/native.rs)到达 Kart。
+
+| 行为 | 判定和写入点 | 关键差异 |
+| --- | --- | --- |
+| 起步加速 | [比赛时钟操作 6](../crates/race-engine/src/race/lifecycle/mod.rs) 与 [early_booster_window](../crates/race-engine/src/race/multiplayer/mod.rs) 判断起跑前后 100 ms，含两端。start_booster 读取车辆时长并调用 request_start_boost | 多人还检查排期、提前起跑和时钟原点。两处时间比较可以单独收拢 |
+| 普通、团队氮气 | normal_booster 检查车辆状态、油门、槽位和团队资格，成功后移除首槽。apply_booster 写入时长、物理状态、计数和显示事件 | 手动使用走 normal_booster_with_charger，驾驶指令另触发 arm_dual。槽位换序走 reorder，独立于消耗 |
+| 双重加速与充能器 | arm_dual 在普通或团队加速状态下通过 refresh_dual 检查窗口。[Kart::finish_frame](../crates/simulation/src/kart/mod.rs) 调用 update_dual 推进双重加速 | activate_charger、charger_expiry 管理充能器的独立状态。改普通氮气时需分别验证这两种联动 |
+| 尾流加速 | [slipstream](../crates/race-engine/src/race/slipstream.rs) 的 advance 计算蓄力、生效和冷却，publish_scale 写入 DraftAccelerationScale | [地面驱动力](../crates/simulation/src/kart/rail_and_ground.rs) 使用该倍率。无需占用或消耗氮气槽 |
+| 无缝氮气 | [Step 子步](../crates/simulation/src/kart/substep/mod.rs) 在更新计时器后尝试 normal_booster，成功时清请求、登记启动并按运动锁状态激活充能器 | 与手动使用的充能器判断有重叠。请求消费、成功标记和启动时刻归子步管理 |
+| 漂移小喷与触屏辅助 | driving_command 和 start_button_boost 消耗小喷窗口。[auto_boost](../crates/race-engine/src/race/input.rs) 在人工按键之后检查就绪、安全和油门，再交给 touch_forward_command | 合成的前进按键不应被当成人工松油门来取消氮气显示 |
+| 集气、入槽与团队转换 | drift_gauge、speed_gauge 等累计集气，[commit_gauge](../crates/simulation/src/kart/dynamics.rs) 提交读数。mode_inventory 处理满气与空槽。team_gauge、convert_team_slots 管理团队转换 | [团队同步](../crates/race-engine/src/replay/policy.rs)通过 [Driver 接口](../crates/race-engine/src/replay/io.rs) 读取充能并提交团队目标。车辆协调器接收队列命令，先追加后弹出。道具赛的拾取和奖励由道具库存处理 |
+| 受击恢复与道具加速 | [车辆反应](../crates/simulation/src/race_driver/reactions.rs) 接收 ItemReaction。[地图及受击处理](../crates/simulation/src/race_driver/maps.rs) 可请求恢复加速 | 恢复复用 request_start_boost 的恢复分支，检查运动锁和油门。道具提供的加速时长由道具规则决定，不消费竞速首槽 |
+
+### AI 驾驶
+
+| 策略 | 主要实现 | 共享与差异 |
+| --- | --- | --- |
+| 普通路径 AI | [Fleet::hook_rows、Driver::update](../crates/rules/src/ai/mod.rs) | accelerate 计算速度，distance 计算行驶距离，move_path 沿路径推进。check_periodic_booster 根据时间、名次和车辆状态触发，道具队伍禁用周期加速 |
+| 普通剧情 NPC | [剧情车队](../crates/rules/src/scenario_ai/mod.rs) 持有 PathDriver，[Actor::drive](../crates/rules/src/scenario_ai/actor.rs) 走 move_route | 加速上限为路线限速或基础速度的 1.5 倍，强制停车按 4 倍基础减速度处理。保留限速变化、路线标记和课程队友触发条件 |
+| Ex 剧情 NPC | 同一 Actor::drive 的 Ex 分支 | 调用普通 AI 的 surface、distance、move_path。加速上限为 2 倍，强制停车使用基础减速度。保留道具速度修正和剧情观测状态 |
+
+两类 AI 均复用 Environment 的接触查询，但选取脚下道路时有实际差异。普通 AI 的 course_ray 有移动道路命中时优先选移动道路，按 world 决定是否再查障碍物。剧情 ScenarioWorld::course_ray 先查静态路面，移动道路更近或等距时替换，障碍物只在严格更近时替换。收拢前需核对 P3563，并覆盖静态路面更近、等距、移动平台和障碍物重叠的场景。
+
+## B1　旧驾驶入口退役
+
+仓库内没有生产调用方发送下列命令。原实现和旧测试可从提交 `4a2b1af` 查阅。
+
+| 已移除入口 | 当前行为 |
+| --- | --- |
+| 规则和多人分发的 `driving-command` | 一次 advance 接收整批 InputFrame。按键经 AcceptedEdge 进入驾驶处理，保留多人重置与特殊能力分支 |
+| 规则分发的 `frame-begin` | 规则在本次推进内完成 sample、prepare、分段驾驶和判定。PreparedFrame 只服务当前调用，移除跨命令的 pending_frame 和手工分发标记 |
+| 多人查询 `driving-available`、`start-booster-window` | 多人比赛仍在本地调用 driving_available 判断能否行驶，调用 early_booster_window 判断起步时机 |
+
+同场车辆等待其他车手输入、帧内按时间戳分段和结果投递重试各有实际用途，均保留。诊断记录中原来的暂存帧计数位置保留为零，后续字段位置不变。
+
+[入口测试](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs)检查旧命令被拒绝、真实倒计时前后复位、组合键、油门对首槽消耗的影响、换序、空帧和完赛后的输入限制。[分段测试](../crates/race-engine/src/race/lifecycle/orchestrator/resident.rs)对比带时间戳输入和显式短帧的逐位结果。[同场测试](../crates/race-host/src/world_session/m1_world.rs)覆盖移动道路、独立复位、起步和回滚。
