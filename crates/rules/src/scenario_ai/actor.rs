@@ -2,13 +2,23 @@
 use super::*;
 
 impl Actor {
+    pub(super) fn pose(&self) -> ([f64; 3], [[f64; 3]; 3]) {
+        let state = &self.shared.state;
+        (
+            state.position.values(),
+            std::array::from_fn(|i| axis(&state.matrix, i).values()),
+        )
+    }
+
     pub(super) fn boosted(&self, time: u32) -> bool {
         self.boost
-            .is_some_and(|at| time.saturating_sub(at) <= self.boost_ms)
+            .is_some_and(|b| time.saturating_sub(b.started) <= b.duration)
     }
     pub(super) fn start_boost(&mut self, time: u32, duration: u32) {
-        self.boost = Some(time);
-        self.boost_ms = duration;
+        self.boost = Some(Boost {
+            started: time,
+            duration,
+        });
     }
     pub(super) fn cancel_boost(&mut self) {
         self.boost = None;
@@ -16,6 +26,10 @@ impl Actor {
             self.shared.state.status = 0;
         }
     }
+    pub(super) fn item_active(&self) -> bool {
+        self.effect.is_none() && self.last.unwrap_or_default() >= self.stun_until
+    }
+
     pub(super) fn item_basis(&self, time: u32, current: Option<[f64; 16]>) -> Option<[f64; 16]> {
         let basis = current.or(self.affect_basis);
         if time >= self.shrink_until {
@@ -121,10 +135,11 @@ impl Actor {
             }
         }
         let target = f(0.5f64.powi(count));
-        self.item_factor = if self.item_factor > target {
+        let factor = &mut self.shared.state.acceleration_eased_factor;
+        *factor = if *factor > target {
             target
         } else {
-            target.min(f(self.item_factor + accel / 80. * dt))
+            target.min(f(*factor + accel / 80. * dt))
         };
         accel
     }
@@ -315,7 +330,6 @@ impl Actor {
             }
             let acceleration = self.update_speed_effects(dt, now);
             self.shared.state.speed = f(self.ex_speed(acceleration, dt) + speed_delta).max(0.);
-            self.shared.state.acceleration_eased_factor = self.item_factor;
             self.shared.distance(dt, self.ex_contact_factor(now))
         };
 
@@ -338,7 +352,7 @@ impl Actor {
                 self.cancel_boost();
             }
         }
-        self.ex_observed = Some(self.shared.state.clone());
+        self.path_position = self.shared.state.position;
         if advance {
             self.tick_contact(now);
             if let Some(contact) = self.contact {
@@ -507,10 +521,7 @@ impl Actor {
         if self.source.ex {
             self.shared
                 .relocate_selected(&config.paths[self.shared.path], w, config.total_laps)?;
-            if let Some(observed) = &mut self.ex_observed {
-                observed.path_index = self.shared.state.path_index;
-                observed.matrix = self.shared.state.matrix;
-            }
+            self.path_position = self.shared.state.position;
         } else {
             let frame = w.route_relocate(self.shared.actor)?;
             let forward = V::read(&frame[3..]).ai();

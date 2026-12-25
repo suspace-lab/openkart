@@ -1,4 +1,4 @@
-use crate::ai::{f, State, V};
+use crate::ai::{State, V};
 use serde::{ser::SerializeMap, Serialize, Serializer};
 use std::collections::BTreeSet;
 
@@ -83,100 +83,6 @@ impl ScenarioObservation {
     }
 }
 
-#[derive(Serialize)]
-pub(super) struct ScenarioPose {
-    pub position: V,
-    pub right: V,
-    pub forward: V,
-    pub up: V,
-}
-
-impl ScenarioPose {
-    pub(super) fn read(position: V, rows: [[f64; 3]; 3]) -> Self {
-        Self {
-            position: V::new(position.x, position.z, f(-position.y)),
-            right: V::new(rows[0][0], rows[2][0], f(-rows[1][0])),
-            forward: V::new(f(-rows[0][1]), f(-rows[2][1]), rows[1][1]),
-            up: V::new(rows[0][2], rows[2][2], f(-rows[1][2])),
-        }
-    }
-}
-
-#[derive(Serialize)]
-struct ScenarioQuaternion {
-    pub x: f64,
-    pub y: f64,
-    pub z: f64,
-    pub w: f64,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct ScenarioSample {
-    #[serde(flatten)]
-    pub position: V,
-    quaternion: ScenarioQuaternion,
-    pub time_ms: u32,
-    pub status: u8,
-}
-
-impl ScenarioSample {
-    pub(super) fn read(position: V, [w, x, y, z]: [f64; 4], time: u32, boosted: bool) -> Self {
-        Self {
-            position,
-            quaternion: ScenarioQuaternion { x, y, z, w },
-            time_ms: time,
-            status: if boosted { 1 } else { 0 },
-        }
-    }
-}
-
-#[cfg(test)]
-mod pose_wire_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn pose_and_sample_keep_legacy_coordinates_and_boost_time() {
-        let position = V::new(-0.0, 3.5, 4.25);
-        let basis = [[0., 0.5, 0.], [-0.0, 0., 1.], [0.5, -0.0, 0.]];
-        let pose = json!(ScenarioPose::read(position, basis));
-        assert_eq!(
-            pose,
-            json!({
-                "position":{"x":-0.0,"y":4.25,"z":-3.5},
-                "right":{"x":0.,"y":0.5,"z":0.},
-                "forward":{"x":-0.5,"y":0.,"z":0.},
-                "up":{"x":0.,"y":0.,"z":-1.}
-            })
-        );
-        assert_eq!(
-            pose["position"]["x"].as_f64().unwrap().to_bits(),
-            (-0.0_f64).to_bits()
-        );
-        for (boosted, time, status) in [(false, 4000, 0), (true, 4000, 1)] {
-            let sample = json!(ScenarioSample::read(
-                position,
-                [0.5, -0.0, 0.75, 0.25],
-                time,
-                boosted
-            ));
-            assert_eq!(
-                sample,
-                json!({
-                    "x":-0.0,"y":3.5,"z":4.25,
-                    "quaternion":{"x":-0.0,"y":0.75,"z":0.25,"w":0.5},
-                    "timeMs":time,"status":status
-                })
-            );
-            assert_eq!(
-                sample["quaternion"]["x"].as_f64().unwrap().to_bits(),
-                (-0.0_f64).to_bits()
-            );
-        }
-    }
-}
-
 #[derive(Clone, PartialEq)]
 pub(super) struct ScenarioState {
     pub(super) extended: Option<State>,
@@ -200,7 +106,6 @@ impl Serialize for ScenarioState {
             fields.serialize_entry("grounded", &state.grounded)?;
             fields.serialize_entry("cornerFactor", &state.corner_factor)?;
             fields.serialize_entry("steering", &state.steering)?;
-            fields.serialize_entry("lateral", &0.0f64)?;
             fields.serialize_entry("lateralDecay", &state.lateral_decay)?;
             fields.serialize_entry("contacting", &self.contact.is_some())?;
             fields.serialize_entry(
@@ -216,7 +121,6 @@ impl Serialize for ScenarioState {
             )?;
             fields.serialize_entry("contactStrength", &self.contact.map_or(0., |c| c.strength))?;
             fields.serialize_entry("forceStop", &state.force_stop)?;
-            fields.serialize_entry("suppressTurnStatus", &false)?;
             fields.serialize_entry("turn", &state.turn)?;
             fields.serialize_entry("turning", &state.turning)?;
             fields.serialize_entry("left", &state.left)?;
@@ -227,7 +131,6 @@ impl Serialize for ScenarioState {
             fields.serialize_entry("surfaceFactor", &state.surface_factor)?;
             fields.serialize_entry("boosting", &self.boosting)?;
             fields.serialize_entry("slopeAccumulator", &state.slope_accumulator)?;
-            fields.serialize_entry("easedFactor", &1.0f64)?;
             fields.serialize_entry("accelerationEasedFactor", &state.acceleration_eased_factor)?;
         }
         if let Some(basis) = self.affect_basis {

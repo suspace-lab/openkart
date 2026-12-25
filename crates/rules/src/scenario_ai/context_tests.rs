@@ -2,6 +2,26 @@ use super::test_fixtures::{license_trap_fixture, setup, setup_route};
 use super::*;
 use bevy_ecs::{prelude::World, system::SystemState};
 
+fn set_position(fleet: &ScenarioFleet, index: usize, position: V) {
+    let mut actors = fleet.actors.phase().unwrap();
+    let actor = &mut actors[index];
+    actor.shared.state.position = position.ai();
+    actor.path_position = actor.shared.state.position;
+}
+
+fn first_route_tag(fleet: &ScenarioFleet) -> Result<&str> {
+    core::with_ecs_world(|world| {
+        with_scenario_kernel(world, |params, kernel| {
+            let actor = params.actors.get(&fleet.actors, 0).unwrap();
+            route_tag(
+                &fleet.config,
+                &actor.shared,
+                &mut world_with(&fleet.config, kernel),
+            )
+        })
+    })
+}
+
 fn run_hook(fleet: &mut ScenarioFleet, stage: u32, now: u32, base: u32, phase: u32) -> Result<()> {
     let config = fleet.config.clone();
     core::with_ecs_world(|world| {
@@ -65,9 +85,7 @@ fn school_route_boost_applies_only_to_the_teammate_during_countdown() {
         let mut fleet = ScenarioFleet::new(config).unwrap();
         fleet.initialize().unwrap();
         let move_across = |fleet: &mut ScenarioFleet, actor| {
-            fleet
-                .command(&json!({"op":"pose","index":actor,"position":{"x":0.,"y":0.,"z":150.}}))
-                .unwrap();
+            set_position(fleet, actor, V::new(0., 0., 150.));
             run_hook(fleet, 1, 608, 7000, 1).unwrap();
         };
         move_across(&mut fleet, 1);
@@ -85,7 +103,7 @@ fn school_route_boost_applies_only_to_the_teammate_during_countdown() {
         move_across(&mut fleet, 1);
         move_across(&mut fleet, 0);
         let actors = fleet.actors.phase().unwrap();
-        assert_eq!(actors[0].boost, Some(608));
+        assert_eq!(actors[0].boost.map(|b| b.started), Some(608));
         assert_eq!(actors[1].boost, None);
         assert!(actors[0].boosted(3608));
         assert!(!actors[0].boosted(3609));
@@ -241,13 +259,12 @@ fn fallback_stop_ends_at_deadline_and_yields_to_active_speed_effects() {
 }
 
 #[test]
-fn scenario_pose_and_replay_sample_preserve_east_west_and_tilt() {
+fn scenario_pose_and_actor_input_preserve_east_west_and_tilt() {
     use openkart_simulation::kart_basis::basis;
 
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     let half = std::f64::consts::FRAC_1_SQRT_2;
-    let n = |value: &Value, field: &str| value[field].as_f64().unwrap();
     let close = |actual: &[f64], expected: &[f64]| {
         assert_eq!(actual.len(), expected.len());
         for (&actual, &expected) in actual.iter().zip(expected) {
@@ -287,19 +304,17 @@ fn scenario_pose_and_replay_sample_preserve_east_west_and_tilt() {
                 let input = view.input_with_affect(state, 100, 0, Some(affect));
                 close(&input[12..28], &world);
             }
-            let pose = fleet
-                .command(&json!({"op":"observe-pose","index":0}))
-                .unwrap();
-            for (field, expected) in [("right", right), ("forward", forward), ("up", up)] {
-                close(
-                    &[
-                        n(&pose[field], "x"),
-                        n(&pose[field], "y"),
-                        n(&pose[field], "z"),
-                    ],
-                    &expected,
-                );
-            }
+            core::with_ecs_world(|world| {
+                let pose = fleet.pose(world, 1).unwrap();
+                let mut access = SystemState::<ScenarioParams>::new(world);
+                let mut params = access.get_mut(world);
+                assert_eq!(params.pose(&fleet, 1), Some(pose));
+                let input = params.actor_input(&fleet, 1, 100, None).unwrap();
+                close(&input[12..15], &right);
+                close(&input[16..19], &up);
+                close(&input[20..23], &forward);
+                close(&input[24..27], &forward);
+            });
             let observed = fleet.command(&json!({"op":"observe"})).unwrap();
             for (column, field) in [(0, "itemRight"), (2, "itemUp")] {
                 let actual: [f64; 3] = serde_json::from_value(observed[0][field].clone()).unwrap();
@@ -308,11 +323,8 @@ fn scenario_pose_and_replay_sample_preserve_east_west_and_tilt() {
                     &[rows[0][column], rows[1][column], rows[2][column]],
                 );
             }
-            let sample = fleet
-                .command(&json!({"op":"sample","index":0,"time":100}))
-                .unwrap();
-            let q = &sample["quaternion"];
-            let out = basis([n(q, "w"), n(q, "x"), n(q, "y"), n(q, "z")]);
+            let actors = fleet.actors.phase().unwrap();
+            let out = basis(actors[0].shared.state.presentation_quaternion());
             for (actual, expected) in out.iter().zip(rows) {
                 close(actual, &expected);
             }
@@ -684,7 +696,7 @@ fn ex_surface_cancels_boost_only_on_activation_before_accelerating() {
             }
             run_hook(&mut fleet, 0, 300, 100, 2).unwrap();
             let actors = fleet.actors.phase().unwrap();
-            assert_eq!(actors[0].boost, Some(200));
+            assert_eq!(actors[0].boost.map(|b| b.started), Some(200));
             assert_eq!(actors[0].shared.state.surface_factor, 1.);
             drop(actors);
             fleet.reset().unwrap();
@@ -766,7 +778,7 @@ fn ex_uses_the_previous_route_slope_until_forced_to_stop() {
             let a = &mut actors[0];
             a.apply_speed_effect(SpeedSource::Contact, 300, 800);
             a.update_speed_effects(0., 300);
-            assert_eq!(a.item_factor, 0.5);
+            assert_eq!(a.shared.state.acceleration_eased_factor, 0.5);
         }
         run_hook(&mut fleet, 0, 400, 100, 2).unwrap();
         let actors = fleet.actors.phase().unwrap();
@@ -806,9 +818,9 @@ fn ex_path_observation_precedes_scenario_contact_offset() {
         assert_eq!(state["contactDeadline"], 1100);
         assert_eq!(state["contactStrength"], 150.);
         assert_eq!(state["boosting"], true);
-        assert_eq!(state["suppressTurnStatus"], false);
-        assert_eq!(state["lateral"], 0.);
-        assert_eq!(state["easedFactor"], 1.);
+        for removed in ["suppressTurnStatus", "lateral", "easedFactor"] {
+            assert!(state.get(removed).is_none());
+        }
         assert_eq!(state["turnOffset"], 0.);
         assert_eq!(state["turning"], false);
         // A latched turn changes the facing direction without steering the route sample itself.
@@ -898,13 +910,9 @@ fn scenario_mines_project_three_lateral_points_onto_the_road() {
         let ground = json!({"op":"ground-item-placement","index":0});
         let point: [f64; 3] = serde_json::from_value(fleet.command(&ground).unwrap()).unwrap();
         assert!(point.iter().all(|value| value.abs() < 1e-5));
-        fleet
-            .command(&json!({"op":"pose","index":0,"position":{"x":50.,"y":0.,"z":0.}}))
-            .unwrap();
+        set_position(&fleet, 0, V::new(50., 0., 0.));
         assert_points(read(&mut fleet), [None, Some(50.), Some(44.)]);
-        fleet
-            .command(&json!({"op":"pose","index":0,"position":{"x":70.,"y":0.,"z":0.}}))
-            .unwrap();
+        set_position(&fleet, 0, V::new(70., 0., 0.));
         assert_eq!(fleet.command(&ground).unwrap(), Value::Null);
     });
 }
@@ -913,14 +921,9 @@ fn npc_route_crossing_does_not_dispatch_or_reject_local_rider_item_callbacks() {
     let mut app = World::new();
     let mut fleet = setup_route(&mut app, true);
     core::in_world(&mut app, || {
-        fleet
-            .command(&json!({"op":"pose","index":0,"position":{"x":0.,"y":0.,"z":150.}}))
-            .unwrap();
+        set_position(&fleet, 0, V::new(0., 0., 150.));
         run_hook(&mut fleet, 1, 100, 0, 2).unwrap();
-        assert_eq!(
-            fleet.command(&json!({"op":"route-tag","index":0})).unwrap(),
-            json!("event:swaterbomb")
-        );
+        assert_eq!(first_route_tag(&fleet).unwrap(), "event:swaterbomb");
         assert!(!ScenarioFleet::accepts_surface("event:swaterbomb"));
         assert_eq!(
             json!(fleet.observe().unwrap())[0]["route"]["section"],
@@ -945,7 +948,7 @@ fn missing_route_bindings_reject_admission_and_never_become_an_empty_surface() {
         // the immutable-after-admission configuration contract.
         std::sync::Arc::make_mut(&mut fleet.config).surfaces.clear();
         assert_eq!(
-            fleet.command(&json!({"op":"route-tag","index":0})),
+            first_route_tag(&fleet),
             Err("Scenario route surface binding missing")
         );
     });
@@ -1055,7 +1058,7 @@ fn route_slowdowns_limit_cruise_without_scaling_low_speed_or_recovery() {
                     (a.shared.state.speed - expected).abs() < 0.001,
                     "{item} at {now}"
                 );
-                assert_eq!(a.item_factor, 1., "{item}");
+                assert_eq!(a.shared.state.acceleration_eased_factor, 1., "{item}");
             }
         }
     });
@@ -1147,7 +1150,13 @@ fn ex_lockdown_clear_waits_for_the_other_rocket() {
                 )
                 .unwrap();
         }
-        assert_eq!(fleet.actors.phase().unwrap()[0].item_factor, 1.);
+        assert_eq!(
+            fleet.actors.phase().unwrap()[0]
+                .shared
+                .state
+                .acceleration_eased_factor,
+            1.
+        );
         for (item, remaining) in [(117, 1), (117, 1), (104, 0)] {
             fleet
                 .command(&json!({"op":"clear-item","index":0,"item":item}))
@@ -1180,17 +1189,17 @@ fn ex_lockdown_waits_for_the_last_cast_before_resuming_drag_recovery() {
             let actors = fleet.actors.phase().unwrap();
             let a = &actors[0];
             assert_eq!(a.speed_effects.len(), 3);
-            assert_eq!(a.item_factor, 1.);
+            assert_eq!(a.shared.state.acceleration_eased_factor, 1.);
         }
         fleet.command(&hit(112, 3, 100)).unwrap();
         let mut actors = fleet.actors.phase().unwrap();
         let a = &mut actors[0];
         for now in [99, 100, 200, 300, 399] {
             assert_eq!(a.update_speed_effects(0.1, now), 0.);
-            assert_eq!(a.item_factor, 0.5);
+            assert_eq!(a.shared.state.acceleration_eased_factor, 0.5);
         }
         assert_eq!(a.update_speed_effects(0.1, 400), 2.);
-        assert!((a.item_factor - 0.5025).abs() < 0.00001);
+        assert!((a.shared.state.acceleration_eased_factor - 0.5025).abs() < 0.00001);
     });
 }
 
@@ -1232,7 +1241,7 @@ fn route_each_expiry_resets_the_current_limit_and_emp_only_removes_ufo() {
             .speed_effects
             .iter()
             .all(|(source, _)| source.item() != Some(3)));
-        assert_eq!(actors[0].item_factor, 1.);
+        assert_eq!(actors[0].shared.state.acceleration_eased_factor, 1.);
     });
 }
 
@@ -1252,14 +1261,14 @@ fn ex_ufo_and_rockets_keep_independent_drag_and_eased_recovery() {
         let mut actors = fleet.actors.phase().unwrap();
         let a = &mut actors[0];
         assert_eq!(a.route_limit, None);
-        assert_eq!(a.item_factor, 0.125);
+        assert_eq!(a.shared.state.acceleration_eased_factor, 0.125);
         a.source.accel = 80.;
         a.update_speed_effects(1., 100);
-        assert_eq!(a.item_factor, 0.25);
+        assert_eq!(a.shared.state.acceleration_eased_factor, 0.25);
         a.update_speed_effects(1., 200);
-        assert_eq!(a.item_factor, 0.5);
+        assert_eq!(a.shared.state.acceleration_eased_factor, 0.5);
         a.update_speed_effects(0.125, 300);
-        assert_eq!(a.item_factor, 0.625);
+        assert_eq!(a.shared.state.acceleration_eased_factor, 0.625);
     });
 }
 
@@ -1296,7 +1305,7 @@ fn route_snowmen_limit_boost_then_restore_the_base_cap_on_first_expiry() {
                 "{time}: {}",
                 a.shared.state.speed
             );
-            assert_eq!(a.item_factor, 1.);
+            assert_eq!(a.shared.state.acceleration_eased_factor, 1.);
             assert!(a.boosted(time));
         }
         // The second shrink is still visible but no longer limits speed.
@@ -1322,10 +1331,10 @@ fn ex_snowmen_stack_by_cast_and_recover_independently_of_contact_drag() {
         {
             let mut actors = fleet.actors.phase().unwrap();
             let a = &mut actors[0];
-            assert_eq!(a.item_factor, 0.5);
+            assert_eq!(a.shared.state.acceleration_eased_factor, 0.5);
             a.source.accel = 80.;
             a.update_speed_effects(0.125, 100);
-            assert_eq!(a.item_factor, 0.625);
+            assert_eq!(a.shared.state.acceleration_eased_factor, 0.625);
         }
         for cmd in [
             contact(200),
@@ -1337,18 +1346,18 @@ fn ex_snowmen_stack_by_cast_and_recover_independently_of_contact_drag() {
         }
         let mut actors = fleet.actors.phase().unwrap();
         let a = &mut actors[0];
-        assert_eq!(a.item_factor, 0.125);
+        assert_eq!(a.shared.state.acceleration_eased_factor, 0.125);
         a.update_speed_effects(1., 199);
-        assert_eq!(a.item_factor, 0.125);
+        assert_eq!(a.shared.state.acceleration_eased_factor, 0.125);
         a.update_speed_effects(1., 200);
-        assert_eq!(a.item_factor, 0.25);
+        assert_eq!(a.shared.state.acceleration_eased_factor, 0.25);
         a.update_speed_effects(1., 300);
-        assert_eq!(a.item_factor, 0.5);
+        assert_eq!(a.shared.state.acceleration_eased_factor, 0.5);
         a.source.accel = 40.;
         a.update_speed_effects(0.25, 400);
-        assert_eq!(a.item_factor, 0.625);
+        assert_eq!(a.shared.state.acceleration_eased_factor, 0.625);
         a.update_speed_effects(1., 1400);
-        assert_eq!(a.item_factor, 1.);
+        assert_eq!(a.shared.state.acceleration_eased_factor, 1.);
     });
 }
 
@@ -1487,7 +1496,7 @@ fn run_fixture(native: bool) -> Results {
     for cmd in [
         json!({"op":"boost","index":0,"time":100}),
         json!({"op":"stop","index":0,"item":113,"at":100,"until":300}),
-        json!({"op":"pose","index":0,"position":{"x":1.,"y":0.,"z":0.}}),
+        json!({"op":"pull","index":0,"force":{"x":1.,"y":0.,"z":0.}}),
         json!({"op":"receive","item":0,"action":"hit","targets":["ai-0"]}),
     ] {
         commands.push(if native {
@@ -1528,7 +1537,13 @@ fn run_fixture(native: bool) -> Results {
                         result,
                         json!(fleet.observe().unwrap()).to_string(),
                         json!(fleet.info().unwrap()).to_string(),
-                        fleet.actor_input(1, now).unwrap().map(f64::to_bits),
+                        core::with_ecs_world(|world| {
+                            SystemState::<ScenarioParams>::new(world)
+                                .get_mut(world)
+                                .actor_input(&fleet, 1, now, None)
+                                .unwrap()
+                                .map(f64::to_bits)
+                        }),
                     )
                 })
             };
@@ -1611,7 +1626,7 @@ fn cold_commands_match_fixture_admission_and_release_only_the_owning_world() {
     for command in [
         initialize.clone(),
         json!({"op":"boost","index":0,"time":200}),
-        json!({"op":"pose","index":1.5,"position":{"x":1.,"y":0.,"z":0.}}),
+        json!({"op":"boost","index":1.5,"time":200}),
         json!({"op":"observe"}),
         reset.clone(),
         initialize,
@@ -1648,11 +1663,7 @@ fn story_tick_pairs_only_moving_ex_cars_while_player_is_protected() {
         let mut fleet = ScenarioFleet::new(config).unwrap();
         fleet.initialize().unwrap();
         for i in 0..3 {
-            fleet
-                .command(
-                    &json!({"op":"pose","index":i,"position":{"x":i as f64 * 0.25,"y":0.,"z":0.}}),
-                )
-                .unwrap();
+            set_position(&fleet, i, V::new(i as f64 * 0.25, 0., 0.));
         }
         let tick = |time| json!({"op":"story-tick","time":time,"racing":true,"interaction":false});
         let launch = fleet.command(&tick(100)).unwrap();
@@ -1725,4 +1736,53 @@ fn story_tick_respects_start_stun_and_finish_before_contact() {
         fleet.command(&tick(136)).unwrap();
         assert_eq!(fleet.contacts, 1);
     });
+}
+
+#[test]
+fn ex_observation_tracks_stun_and_boost_cancellation_without_another_drive() {
+    let mut app = World::new();
+    let mut seed = setup(&mut app);
+    core::in_world(&mut app, || {
+        let mut fleet = ex_path_fleet(&mut seed, V::new(0., -1., 0.));
+        let tick = |time| json!({"op":"story-tick","time":time,"racing":true,"interaction":false});
+        fleet.command(&tick(100)).unwrap();
+        fleet
+            .command(&json!({"op":"boost","index":0,"time":100}))
+            .unwrap();
+        let moving = fleet.command(&tick(350)).unwrap();
+        assert!(moving[0]["speed"].as_f64().unwrap() > 0.);
+        assert_eq!(moving[0]["state"]["status"], 3);
+        fleet
+            .command(&json!({"op":"stop","index":0,"item":111,"at":350,"until":500}))
+            .unwrap();
+        let cancelled = fleet.command(&json!({"op":"observe"})).unwrap();
+        assert_eq!(cancelled[0]["state"]["boosting"], false);
+        assert_eq!(cancelled[0]["state"]["status"], 0);
+        let stopped = fleet.command(&tick(366)).unwrap();
+        let row = &stopped[0];
+        assert_eq!(row["speed"], 0.);
+        assert_eq!(row["state"]["speed"], row["speed"]);
+        assert_eq!(row["state"]["velocity"], row["velocity"]);
+        assert_eq!(row["state"]["position"], row["position"]);
+        assert_eq!(moving[0]["state"]["status"], 3);
+    });
+}
+
+#[test]
+fn actor_input_exposes_boost_through_the_inclusive_deadline() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    let mut access = SystemState::<(ScenarioParams, core::KernelParams)>::new(&mut app);
+    let (mut params, mut kernel) = access.get_mut(&mut app);
+    params
+        .command(
+            &mut fleet,
+            &mut kernel,
+            &json!({"op":"boost","index":0,"time":1000,"life":3000}),
+        )
+        .unwrap();
+    for (time, expected) in [(4000, 3.), (4001, 0.)] {
+        let input = params.actor_input(&fleet, 1, time, None).unwrap();
+        assert_eq!((input[3], input[43]), (expected, expected));
+    }
 }

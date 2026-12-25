@@ -12,15 +12,10 @@ type Result<T, E = &'static str> = std::result::Result<T, E>;
 #[derive(Component)]
 pub struct ActorColumns<T: Send + Sync + 'static> {
     state: Option<Box<T>>,
-    revision: u64,
 }
 impl<T: Send + Sync + 'static> ActorColumns<T> {
     pub fn state(&self) -> Option<&T> {
         self.state.as_deref()
-    }
-    #[cfg(test)]
-    pub fn revision(&self) -> u64 {
-        self.revision
     }
 }
 /// Explicit hot actor access. The payload remains in its component throughout
@@ -48,31 +43,6 @@ impl<T: Send + Sync> DerefMut for ActorBorrow<'_, T> {
             .expect("Validated resident AI actor")
     }
 }
-pub struct NativePhase<'a, T: Send + Sync + 'static> {
-    rows: Vec<ActorBorrow<'a, T>>,
-    dirty: bool,
-}
-impl<'a, T: Send + Sync> Deref for NativePhase<'a, T> {
-    type Target = [ActorBorrow<'a, T>];
-    fn deref(&self) -> &Self::Target {
-        &self.rows
-    }
-}
-impl<T: Send + Sync> DerefMut for NativePhase<'_, T> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.dirty = true;
-        &mut self.rows
-    }
-}
-impl<T: Send + Sync> Drop for NativePhase<'_, T> {
-    fn drop(&mut self) {
-        if self.dirty {
-            for row in &mut self.rows {
-                row.0.revision = row.0.revision.wrapping_add(1);
-            }
-        }
-    }
-}
 impl<T: Send + Sync> ActorParams<'_, '_, T> {
     pub fn get<'a>(&'a self, actors: &Actors<T>, index: usize) -> Option<&'a T> {
         if actors.world != Some(self.world) {
@@ -83,7 +53,7 @@ impl<T: Send + Sync> ActorParams<'_, '_, T> {
     pub fn iter<'a>(&'a self, actors: &'a Actors<T>) -> impl Iterator<Item = &'a T> {
         (0..actors.len()).filter_map(move |i| self.get(actors, i))
     }
-    pub fn phase<'a>(&'a mut self, actors: &Actors<T>) -> Result<NativePhase<'a, T>> {
+    pub fn phase<'a>(&'a mut self, actors: &Actors<T>) -> Result<Vec<ActorBorrow<'a, T>>> {
         if !actors.handles.is_empty() && actors.world != Some(self.world) {
             return Err("Foreign AI actor World");
         }
@@ -108,15 +78,11 @@ impl<T: Send + Sync> ActorParams<'_, '_, T> {
             .filter(|(entity, _)| wanted.contains(entity))
             .map(|(entity, row)| (entity, ActorBorrow(row)))
             .collect::<std::collections::BTreeMap<_, _>>();
-        let ordered = actors
+        Ok(actors
             .handles
             .iter()
             .map(|entity| rows.remove(entity).expect("Validated resident AI actor"))
-            .collect();
-        Ok(NativePhase {
-            rows: ordered,
-            dirty: false,
-        })
+            .collect())
     }
 }
 pub struct Actors<T: Send + Sync + 'static> {
@@ -156,7 +122,6 @@ impl<T: Send + Sync + 'static> Actors<T> {
             world
                 .spawn(ActorColumns {
                     state: Some(Box::new(state)),
-                    revision: 0,
                 })
                 .id(),
         );
@@ -195,7 +160,6 @@ impl<T: Send + Sync + 'static> Actors<T> {
                 world: self.world,
                 handles: Vec::new(),
                 values: Vec::new(),
-                dirty: false,
             });
         }
         core::with_ecs_world(|world| {
@@ -226,7 +190,6 @@ impl<T: Send + Sync + 'static> Actors<T> {
                 world: self.world,
                 handles: self.handles.clone(),
                 values,
-                dirty: false,
             })
         })
     }
@@ -243,7 +206,6 @@ pub struct Phase<T: Send + Sync + 'static> {
     world: Option<bevy_ecs::world::WorldId>,
     handles: Vec<Entity>,
     values: Vec<Box<T>>,
-    dirty: bool,
 }
 #[cfg(any(test, feature = "test-fixtures"))]
 impl<T: Send + Sync + 'static> Deref for Phase<T> {
@@ -255,7 +217,6 @@ impl<T: Send + Sync + 'static> Deref for Phase<T> {
 #[cfg(any(test, feature = "test-fixtures"))]
 impl<T: Send + Sync + 'static> DerefMut for Phase<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.dirty = true;
         &mut self.values
     }
 }
@@ -276,9 +237,6 @@ impl<T: Send + Sync + 'static> Drop for Phase<T> {
                     "AI actor acquired duplicate authority"
                 );
                 actor.state = Some(value);
-                if self.dirty {
-                    actor.revision = actor.revision.wrapping_add(1);
-                }
             }
         });
     }
@@ -317,13 +275,7 @@ mod tests {
             assert_eq!(access.get(&actors, 0).unwrap()[1], 7.);
             assert_eq!(access.get(&actors, 0).unwrap().as_ptr(), pointer);
         }
-        assert_eq!(
-            world
-                .get::<ActorColumns<[f64; 2]>>(handles[0])
-                .unwrap()
-                .revision(),
-            1
-        );
+        assert_eq!(actors.get(&world, 0), Some(&[3., 7.]));
         // A stale second handle must reject before mutating the first row.
         world.despawn(handles[1]);
         let mut access = query.get_mut(&mut world);
@@ -359,19 +311,12 @@ mod tests {
         assert_eq!(actors.get(&world, 0).unwrap().as_ptr(), pointer);
         assert_eq!(actors.get(&world, 0).unwrap()[1], 7.);
         assert_eq!(actors.get(&world, 1).unwrap()[0], 11.);
-        assert_eq!(
-            world
-                .get::<ActorColumns<[f64; 2]>>(entities[0])
-                .unwrap()
-                .revision(),
-            2
-        );
+        assert_eq!(actors.get(&world, 0), Some(&[-0., 7.]));
         assert!(actors.get(&World::new(), 0).is_none());
         world.despawn(entities[0]);
         let replacement = world
             .spawn(ActorColumns {
                 state: Some(Box::new([23., 24.])),
-                revision: 0,
             })
             .id();
         core::in_world(&mut world, || assert!(actors.phase().is_err()));

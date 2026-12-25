@@ -86,29 +86,6 @@ impl ScenarioFleet {
                 self.observe_with(access, w)
                     .map(ScenarioReply::Observations)
             }
-            ScenarioCommand::ObservePose(actor) => {
-                let actors = access.phase(&self.actors)?;
-                let a = actors.get(actor?).ok_or("Foreign scenario actor")?;
-                let rows = openkart_simulation::kart_basis::basis(
-                    a.shared.state.presentation_quaternion(),
-                );
-                Ok(ScenarioReply::Pose(ScenarioPose::read(
-                    a.shared.state.position,
-                    rows,
-                )))
-            }
-            ScenarioCommand::Sample { actor, time } => {
-                let actors = access.phase(&self.actors)?;
-                let a = actors.get(actor?).ok_or("Foreign scenario actor")?;
-                let quaternion = a.shared.state.presentation_quaternion();
-                let time = time?;
-                Ok(ScenarioReply::Sample(ScenarioSample::read(
-                    a.shared.state.position,
-                    quaternion,
-                    time,
-                    a.boosted(time),
-                )))
-            }
             ScenarioCommand::Boost { actor, time, life } => {
                 let mut actors = access.phase(&self.actors)?;
                 let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
@@ -122,7 +99,7 @@ impl ScenarioFleet {
                 if !force.length().is_finite() {
                     return Err("Invalid magnet force");
                 }
-                if a.effect.is_none() && a.last.unwrap_or_default() >= a.stun_until {
+                if a.item_active() {
                     a.pull = Some(force);
                 }
                 Ok(ScenarioReply::Empty)
@@ -204,15 +181,6 @@ impl ScenarioFleet {
                 self.apply_force_zone(access, actor?, at?, life?)?;
                 Ok(ScenarioReply::Empty)
             }
-            ScenarioCommand::Pose { actor, position } => {
-                let mut actors = access.phase(&self.actors)?;
-                let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
-                a.shared.state.position = position?.ai();
-                Ok(ScenarioReply::Empty)
-            }
-            ScenarioCommand::RouteTag(actor) => self
-                .item_road_tag(access, w, actor)
-                .map(ScenarioReply::RouteTag),
             ScenarioCommand::Placement { actor, ground_item } => {
                 let kind = if ground_item {
                     PlacementKind::Ground

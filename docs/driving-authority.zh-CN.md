@@ -210,3 +210,19 @@
 **证据范围**　P3563 常规车辆组合、行驶与接触顺序、Ex 恢复分段依据静态核查。正式剧情仅在比赛进行中、时间为正且玩家未完赛时检测接触，另排除未到发车时间和已过终点的 NPC。倒计时、完赛和特殊道具的资格映射采用项目现有阶段与受控状态，未逐帧核实全部原版例外。
 
 **回归**　[规则测试](../crates/rules/src/scenario_ai/context_tests.rs)覆盖重复投递、发车、受控、完赛、Ex 互撞和恢复边界。[实包测试](../crates/race-host/src/story/outcomes.rs)在普通和 Ex 关卡中设置玩家接近 NPC 的初态，经正式比赛入口检查玩家速度、重复更新与下一步 NPC 推移。测试使用项目模拟，未进行原客户端逐帧对照。
+
+## B5.7.4　剧情车辆状态与观测
+
+[车队](../crates/rules/src/scenario_ai/mod.rs)只在请求观测时生成独立快照。Ex 行驶时单独保留推移前的路径位置，重新定位时一并更新。取消加速、眩晕或重定位后，下一次观测直接读取当前驾驶状态，已经交出的快照保持不变。
+
+| 数据 | 权威来源与边界 |
+| --- | --- |
+| 位置 | `state.position` 是最近的 Ex 路径采样，外层 `position` 包含车辆推移或道具动作。赛道过线、路径推进和画面插值使用不同坐标或采样时刻，各自保留上一位置 |
+| 车速、速度向量、转向和状态码 | [Driver 的 State](../crates/rules/src/ai/mod.rs) 保存实时数值。观测不再读取另一份常驻 Ex 状态 |
+| 道具减速 | [update_speed_effects](../crates/rules/src/scenario_ai/actor.rs) 直接更新 `acceleration_eased_factor`。距离计算和观测共用该值。普通车仍按路线限速行驶 |
+| 加速 | 一次加速同时记录起点与持续时间。表现按含截止时刻的时间窗判断，Ex 行驶保留先消耗本步、再检查到期的顺序 |
+| 车身姿态与表现输入 | 相机和场景共用 `Actor::pose`。测试与正式场景共用 `ScenarioParams::actor_input`，道具动作矩阵和插值历史仍由表现路径处理 |
+
+剧情车队移除仅供测试使用的 `pose`、`observe-pose`、`sample`、`route-tag` 命令，以及固定输出的 `lateral`、`suppressTurnStatus`、`easedFactor`。保留实际参与运算的 `lateralDecay` 和 `accelerationEasedFactor`。其他模式的同名接口不受影响。
+
+[车辆存储](../crates/rules/src/ai/storage.rs)移除仅由测试读取的逐车修订计数和整队写回。保留世界、实体有效性、重复借用检查及关卡指定顺序。[回归](../crates/rules/src/scenario_ai/context_tests.rs)覆盖碰撞前后位置、加速到期、取消加速、停车状态、朝向、道具减速恢复和路线标签。

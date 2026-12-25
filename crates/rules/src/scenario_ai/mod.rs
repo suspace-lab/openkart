@@ -14,7 +14,7 @@ use serde_json::json;
 use serde_json::Value;
 use std::collections::BTreeSet;
 mod view;
-use view::{ActorBody, ScenarioPose, ScenarioSample, ScenarioState};
+use view::{ActorBody, ScenarioState};
 pub use view::{RouteObservation, ScenarioInfo, ScenarioObservation};
 type Result<T, E = &'static str> = std::result::Result<T, E>;
 
@@ -127,13 +127,18 @@ enum Recovery {
     Relocated(u32),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Boost {
+    started: u32,
+    duration: u32,
+}
+
 pub struct Actor {
     source: ActorSource,
     shared: PathDriver,
     last: Option<u32>,
     ex_started_at: Option<u32>,
-    boost: Option<u32>,
-    boost_ms: u32,
+    boost: Option<Boost>,
     pull: Option<V>,
     recovery: Option<Recovery>,
     stuck: Option<u32>,
@@ -147,15 +152,13 @@ pub struct Actor {
     speed_effects: Vec<(SpeedSource, u32)>,
     route_limit: Option<f64>,
     route_limit_changed: bool,
-    item_factor: f64,
     force_zone: Option<(f64, f64, V)>,
     effect: Option<Effect>,
     affect_basis: Option<[f64; 16]>,
     affect_seen: bool,
     view: shared::RenderView,
-    // Extended-scenario actors retain a path state separately from the outer
-    // actor pose.
-    ex_observed: Option<shared::State>,
+    // Ex path position before direct contact displacement or item animation.
+    path_position: V,
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -225,11 +228,6 @@ enum ScenarioCommand<'a> {
         racing: bool,
         interaction: bool,
     },
-    ObservePose(Result<usize>),
-    Sample {
-        actor: Result<usize>,
-        time: Result<u32>,
-    },
     Boost {
         actor: Result<usize>,
         time: Result<u32>,
@@ -270,11 +268,6 @@ enum ScenarioCommand<'a> {
         at: Result<f64>,
         life: Result<f64>,
     },
-    Pose {
-        actor: Result<usize>,
-        position: Result<V>,
-    },
-    RouteTag(Result<usize>),
     Placement {
         actor: Result<usize>,
         ground_item: bool,
@@ -293,9 +286,6 @@ enum ScenarioReply {
     Empty,
     Info(ScenarioInfo),
     Observations(Vec<ScenarioObservation>),
-    Pose(ScenarioPose),
-    Sample(ScenarioSample),
-    RouteTag(String),
     Placements(ItemPlacements),
     TrapAssigned(bool),
     Trap(Option<TrapClaim>),
@@ -320,8 +310,6 @@ impl<'a> ScenarioCommand<'a> {
             self,
             Self::Initialize
                 | Self::StoryTick { .. }
-                | Self::ObservePose(_)
-                | Self::Sample { .. }
                 | Self::Boost { .. }
                 | Self::Pull { .. }
                 | Self::Stop { .. }
@@ -329,7 +317,6 @@ impl<'a> ScenarioCommand<'a> {
                 | Self::Item { .. }
                 | Self::ClearItem { .. }
                 | Self::Affect { .. }
-                | Self::Pose { .. }
         )
     }
 
@@ -373,11 +360,6 @@ impl<'a> ScenarioCommand<'a> {
                 time: time(),
                 racing: command["racing"] == true,
                 interaction: command["interaction"] == true,
-            },
-            "observe-pose" => Self::ObservePose(actor()),
-            "sample" => Self::Sample {
-                actor: actor(),
-                time: time(),
             },
             "boost" => Self::Boost {
                 life: command["life"]
@@ -426,11 +408,6 @@ impl<'a> ScenarioCommand<'a> {
                     .filter(|value| *value > 0.)
                     .ok_or("Invalid force-zone life"),
             },
-            "pose" => Self::Pose {
-                actor: actor(),
-                position: vector(&command["position"]),
-            },
-            "route-tag" => Self::RouteTag(index("Invalid route-tag actor")),
             "mine-placements" | "ground-item-placement" => Self::Placement {
                 actor: index("Invalid mine actor"),
                 ground_item: op == "ground-item-placement",
@@ -486,15 +463,10 @@ impl ScenarioParams<'_, '_> {
         )
     }
     pub fn pose(&self, fleet: &ScenarioFleet, actor: u32) -> Option<([f64; 3], [[f64; 3]; 3])> {
-        let state = &self
+        let actor = self
             .actors
-            .get(&fleet.actors, actor.checked_sub(1)? as usize)?
-            .shared
-            .state;
-        Some((
-            state.position.values(),
-            std::array::from_fn(|i| axis(&state.matrix, i).values()),
-        ))
+            .get(&fleet.actors, actor.checked_sub(1)? as usize)?;
+        Some(actor.pose())
     }
     pub fn hook<K: core::Kernel>(
         &mut self,
@@ -741,14 +713,12 @@ impl ScenarioFleet {
                 source.half_width,
                 source.half_length,
             );
-            let ex_observed = source.ex.then(|| shared.state.clone());
             actors.push(Actor {
                 source,
                 shared,
                 last: None,
                 ex_started_at: None,
                 boost: None,
-                boost_ms: 3000,
                 pull: None,
                 recovery: None,
                 stuck: None,
@@ -762,13 +732,12 @@ impl ScenarioFleet {
                 speed_effects: Vec::new(),
                 route_limit: None,
                 route_limit_changed: false,
-                item_factor: 1.,
                 force_zone: None,
                 effect: None,
                 affect_basis: None,
                 affect_seen: false,
                 view: shared::RenderView::default(),
-                ex_observed,
+                path_position: position,
             });
         }
         Ok(actors)
@@ -802,7 +771,7 @@ impl ScenarioFleet {
     }
     fn drive_all<K: core::Kernel>(
         &self,
-        actors: &mut shared::storage::NativePhase<'_, Actor>,
+        actors: &mut [shared::storage::ActorBorrow<'_, Actor>],
         w: &mut Environment<'_, K>,
         now: u32,
         base: u32,
@@ -816,7 +785,7 @@ impl ScenarioFleet {
 
     fn update_courses<K: core::Kernel>(
         &self,
-        actors: &mut shared::storage::NativePhase<'_, Actor>,
+        actors: &mut [shared::storage::ActorBorrow<'_, Actor>],
         w: &mut Environment<'_, K>,
         now: u32,
     ) -> Result<()> {
@@ -828,7 +797,7 @@ impl ScenarioFleet {
 
     fn finish_step<K: core::Kernel>(
         &mut self,
-        actors: &mut shared::storage::NativePhase<'_, Actor>,
+        actors: &mut [shared::storage::ActorBorrow<'_, Actor>],
         w: &mut Environment<'_, K>,
         now: u32,
         base: u32,
@@ -912,33 +881,13 @@ impl ScenarioFleet {
         }
         Ok(())
     }
-    #[cfg(test)]
-    pub fn actor_input(&mut self, actor: u32, time: u32) -> Option<[f64; 64]> {
-        let mut actors = self.actors.phase().ok()?;
-        let a = &mut **actors.get_mut(actor.checked_sub(1)? as usize)?;
-        let status = if a.boosted(time) { 1 } else { 0 };
-        let affect = a.item_basis(time, None);
-        Some(
-            a.view
-                .input_with_affect(&a.shared.state, time, status, affect),
-        )
-    }
     pub fn pose(
         &self,
         world: &bevy_ecs::prelude::World,
         actor: u32,
-    ) -> Option<(V, [[f64; 3]; 3], V)> {
-        let a = self.actors.get(world, actor.checked_sub(1)? as usize)?;
-        let s = &a.shared.state;
-        Some((
-            s.position,
-            [
-                axis(&s.matrix, 0).values(),
-                axis(&s.matrix, 1).values(),
-                axis(&s.matrix, 2).values(),
-            ],
-            s.velocity,
-        ))
+    ) -> Option<([f64; 3], [[f64; 3]; 3])> {
+        let actor = self.actors.get(world, actor.checked_sub(1)? as usize)?;
+        Some(actor.pose())
     }
     pub fn stats(&self, world: &bevy_ecs::prelude::World) -> [f64; 6] {
         [
@@ -1042,18 +991,21 @@ impl ScenarioFleet {
                 velocity: s.velocity,
                 speed: s.speed,
                 state: ScenarioState {
-                    extended: a.ex_observed.clone(),
+                    extended: a.source.ex.then(|| shared::State {
+                        position: a.path_position,
+                        ..s.clone()
+                    }),
                     boosting: a.boost.is_some(),
                     contact: a.contact,
                     affect_basis: a.affect_seen.then_some(a.affect_basis),
                 },
-                boost_at: a.boost,
+                boost_at: a.boost.map(|b| b.started),
                 previous_position: a.previous,
                 contact_at: a.contact.map(|c| c.started),
                 force_stop: s.force_stop,
                 item_right: [item_basis[0][0], item_basis[1][0], item_basis[2][0]],
                 item_up: [item_basis[0][2], item_basis[1][2], item_basis[2][2]],
-                item_active: a.effect.is_none() && a.last.unwrap_or_default() >= a.stun_until,
+                item_active: a.item_active(),
                 route_actor: a.shared.actor,
                 body: ActorBody {
                     position: s.position.values(),
@@ -1121,17 +1073,6 @@ impl ScenarioFleet {
         let force = core::force_zone_vector(actor.shared.state.velocity.values());
         actor.force_zone = Some((at, at + life, V::read(&force)));
         Ok(())
-    }
-
-    fn item_road_tag<K: core::Kernel>(
-        &self,
-        access: &mut shared::storage::ActorParams<'_, '_, Actor>,
-        world: &mut Environment<'_, K>,
-        index: Result<usize>,
-    ) -> Result<String> {
-        let actors = access.phase(&self.actors)?;
-        let actor = actors.get(index?).ok_or("Foreign route-tag actor")?;
-        route_tag(&self.config, &actor.shared, world)
     }
 
     fn item_placements<K: core::Kernel>(
@@ -1212,17 +1153,17 @@ impl ScenarioFleet {
         }))
     }
 }
-fn route_tag(
-    config: &Configuration,
+fn route_tag<'a>(
+    config: &'a Configuration,
     a: &PathDriver,
     w: &mut Environment<'_, impl core::Kernel>,
-) -> Result<String> {
+) -> Result<&'a str> {
     let r = a.route_with(w)?;
     let index = w.route_section(r[0] as u32)?;
     config
         .surfaces
         .get(index)
-        .cloned()
+        .map(String::as_str)
         .ok_or("Scenario route surface binding missing")
 }
 #[cfg(test)]

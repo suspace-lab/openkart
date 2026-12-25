@@ -487,9 +487,7 @@ pub(crate) fn scenario_pose(
     actor: u32,
 ) -> Option<([f64; 3], [[f64; 3]; 3])> {
     match world.get_resource::<ModeOwners>()?.states.get(&id)? {
-        Mode::Scenario(fleet) => fleet
-            .pose(world, actor)
-            .map(|(p, basis, _)| (p.values(), basis)),
+        Mode::Scenario(fleet) => fleet.pose(world, actor),
         _ => None,
     }
 }
