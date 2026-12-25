@@ -407,19 +407,31 @@ mod tests {
     ) -> Result<Value, String> {
         let mut cars = [racer(0, 0.), racer(1, 20.), racer(2, 40.)];
         cars[1].parameters = npc_parameters(npc);
+        if item == Item::Ufo {
+            cars[2] = racer(2, -20.);
+        }
         let mut game = ItemState::new(3, bank.rules.cubes.len(), 42);
         cars[0].pressed = true;
         game.cars[0].slot = Some(item);
         game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
         cars[0].pressed = false;
-        if item != Item::Snowman {
+        if matches!(
+            item,
+            Item::Oil | Item::Banana | Item::Siren | Item::SirenShield
+        ) {
             cars[1] = Racer {
                 parameters: cars[1].parameters,
                 ..racer(1, -2.)
             };
         }
         let at = match item {
-            Item::Snowman => game.casts[0].impact.div_ceil(16) * 16,
+            Item::Snowman
+            | Item::Ufo
+            | Item::TigerRocket
+            | Item::DinoClawRocket
+            | Item::DeliveryRocket
+            | Item::PantherRocket
+            | Item::HoneyBee => game.casts[0].impact.div_ceil(16) * 16,
             Item::Siren | Item::SirenShield => 16,
             Item::Oil | Item::Banana => {
                 game.tick(&bank.rules, &cars, 496, 31, 0, fixed_destination)?;
@@ -449,6 +461,46 @@ mod tests {
             std::slice::from_ref(npc),
         )?;
         first_npc(s, json!({"op":"story-tick","time":now+16}))
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn npc_route_ufo_and_rockets_limit_speed_without_stopping() -> Result<(), String> {
+        let items = [
+            Item::Ufo,
+            Item::TigerRocket,
+            Item::DinoClawRocket,
+            Item::DeliveryRocket,
+            Item::PantherRocket,
+            Item::HoneyBee,
+        ];
+        let mut bank = scripted_items(3, false, &items)?;
+        for item in items {
+            let mut s = running_mission("Castle_Episode1:5:0")?;
+            let mut now = s.last.elapsed_ms as u32;
+            // Reach the authored cruise speed before applying the hit.
+            let mut npc = first_npc(&mut s, json!({"op":"observe"}))?;
+            let mut cruising = false;
+            for _ in 0..320 {
+                now += 16;
+                let next = first_npc(&mut s, json!({"op":"story-tick","time":now}))?;
+                cruising = next["speed"] == npc["speed"] && next["speed"].as_f64().unwrap() > 0.;
+                npc = next;
+                if cruising {
+                    break;
+                }
+            }
+            assert!(cruising, "NPC did not reach cruise speed");
+            let after = scripted_hit(&mut bank, &mut s, item, now, &npc)?;
+            assert_eq!(after["itemActive"], true);
+            assert_ne!(after["position"], npc["position"]);
+            assert_eq!(
+                after["speed"].as_f64().unwrap(),
+                npc["speed"].as_f64().unwrap() * 0.5,
+                "{item:?}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

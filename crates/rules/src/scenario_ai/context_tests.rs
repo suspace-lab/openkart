@@ -499,6 +499,138 @@ fn magnet_pulls_for_one_tick_and_never_starts_a_booster() {
 }
 
 #[test]
+fn route_slowdowns_limit_cruise_without_scaling_low_speed_or_recovery() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        let mut now = 100;
+        fleet
+            .command(&json!({"op":"story-tick","time":now}))
+            .unwrap();
+        for item in [3, 99, 108, 112, 131, 132, 136] {
+            let hit =
+                json!({"op":"item","index":0,"item":item,"eventId":7,"at":now,"until":now+48});
+            fleet.command(&hit).unwrap();
+            fleet.command(&hit).unwrap();
+            for (speed, expected) in [(2., 2.032), (9., 5.), (5., 5.032)] {
+                fleet.actors.phase().unwrap()[0].shared.state.speed = speed;
+                now += 16;
+                fleet
+                    .command(&json!({"op":"story-tick","time":now}))
+                    .unwrap();
+                let actors = fleet.actors.phase().unwrap();
+                let a = &actors[0];
+                assert!(
+                    (a.shared.state.speed - expected).abs() < 0.001,
+                    "{item} at {now}"
+                );
+                assert_eq!(a.item_factor, 1., "{item}");
+            }
+        }
+    });
+}
+
+#[test]
+fn route_ufo_clamps_once_when_boost_crosses_the_limit_then_emp_releases_it() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        fleet
+            .command(&json!({"op":"story-tick","time":100}))
+            .unwrap();
+        fleet
+            .command(&json!({"op":"boost","index":0,"time":100,"life":500}))
+            .unwrap();
+        fleet.actors.phase().unwrap()[0].shared.state.speed = 5.;
+        for until in [132, 500] {
+            fleet
+                .command(&json!({"op":"item","index":0,"item":3,"at":100,"until":until}))
+                .unwrap();
+        }
+        for (time, expected) in [(116, 5.032), (132, 5.), (148, 5.032)] {
+            fleet
+                .command(&json!({"op":"story-tick","time":time}))
+                .unwrap();
+            let actors = fleet.actors.phase().unwrap();
+            assert!((actors[0].shared.state.speed - expected).abs() < 0.001);
+            assert!(actors[0].boosted(time));
+        }
+        fleet
+            .command(&json!({"op":"clear-item","index":0,"item":3}))
+            .unwrap();
+        fleet
+            .command(&json!({"op":"story-tick","time":164}))
+            .unwrap();
+        let actors = fleet.actors.phase().unwrap();
+        assert_eq!(actors[0].slow_until, 0);
+        assert_eq!(actors[0].route_limit, None);
+        assert!((actors[0].shared.state.speed - 5.064).abs() < 0.001);
+    });
+}
+
+#[test]
+fn route_each_expiry_resets_the_current_limit_and_emp_only_removes_ufo() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        let hit = |item, at, until| json!({"op":"item","index":0,"item":item,"eventId":1,"at":at,"until":until});
+        let emp = json!({"op":"clear-item","index":0,"item":3});
+        let limit = |fleet: &ScenarioFleet| fleet.actors.phase().unwrap()[0].route_limit;
+        fleet
+            .command(&json!({"op":"story-tick","time":100}))
+            .unwrap();
+        fleet.command(&hit(112, 100, 132)).unwrap();
+        fleet.command(&hit(3, 100, 164)).unwrap();
+        assert_eq!(limit(&fleet), Some(2.5));
+        fleet
+            .command(&json!({"op":"story-tick","time":132}))
+            .unwrap();
+        assert_eq!(limit(&fleet), None);
+        // The UFO is still active, so its expiry restores even a newer limit.
+        fleet.command(&hit(99, 132, 196)).unwrap();
+        assert_eq!(limit(&fleet), Some(5.));
+        fleet
+            .command(&json!({"op":"story-tick","time":164}))
+            .unwrap();
+        assert_eq!(limit(&fleet), None);
+        fleet.command(&hit(131, 164, 220)).unwrap();
+        fleet.command(&emp).unwrap();
+        assert_eq!(limit(&fleet), Some(5.));
+        fleet.command(&hit(26, 164, 300)).unwrap();
+        fleet.command(&hit(3, 164, 250)).unwrap();
+        assert_eq!(limit(&fleet), Some(2.5));
+        fleet.command(&emp).unwrap();
+        assert_eq!(limit(&fleet), None);
+        let actors = fleet.actors.phase().unwrap();
+        assert_eq!(actors[0].slow_until, 300);
+        assert_eq!(actors[0].item_factor, 0.5);
+    });
+}
+
+#[test]
+fn ex_ufo_and_rockets_keep_independent_drag_and_eased_recovery() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        fleet.actors.phase().unwrap()[0].source.ex = true;
+        for (item, until) in [(3, 100), (131, 200), (132, 300)] {
+            fleet
+                .command(
+                    &json!({"op":"item","index":0,"item":item,"eventId":1,"at":0,"until":until}),
+                )
+                .unwrap();
+        }
+        let mut actors = fleet.actors.phase().unwrap();
+        let a = &mut actors[0];
+        assert_eq!(a.route_limit, None);
+        assert_eq!(a.item_factor, 0.125);
+        assert_eq!(a.item_speed_factor(80., 1., 100), 0.25);
+        assert_eq!(a.item_speed_factor(80., 1., 200), 0.5);
+        assert_eq!(a.item_speed_factor(80., 0.125, 300), 0.625);
+    });
+}
+
+#[test]
 fn route_snowmen_limit_boost_then_restore_the_base_cap_on_first_expiry() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);

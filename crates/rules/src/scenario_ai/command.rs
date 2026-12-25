@@ -80,7 +80,7 @@ impl ScenarioFleet {
                 let mut actors = access.phase(&self.actors)?;
                 let time = time?;
                 for (index, a) in actors.iter_mut().enumerate() {
-                    if time < a.stun_until || time < a.slow_until && a.item_factors.is_empty() {
+                    if time < a.stun_until || time < a.slow_until && a.speed_effects.is_empty() {
                         a.stuck = Some(time);
                         a.stuck_position = a.shared.state.position;
                         a.last = Some(time);
@@ -180,7 +180,7 @@ impl ScenarioFleet {
                 let until = until?;
                 let now = a.last.unwrap_or_default();
                 if a.source.ex && now < until {
-                    a.set_factor("contact".to_owned(), until);
+                    a.apply_speed_effect(SpeedSource::Contact, now, until);
                     let accel = a.source.accel;
                     a.item_speed_factor(accel, 0., now);
                 }
@@ -213,20 +213,8 @@ impl ScenarioFleet {
                     a.boost = None;
                     a.pull = None;
                 }
-                if item == 112 {
-                    a.snowman(event, now, until);
-                }
-                if matches!(item, 99 | 104 | 108 | 117 | 131 | 132 | 136) {
-                    a.set_factor(format!("drag{item}:{event}"), until);
-                }
-                if [3, 26].contains(&item) && !matches!(state, ScenarioItemState::HeadBand) {
-                    a.slow_until = a.slow_until.max(until);
-                    let key = if matches!(state, ScenarioItemState::Area) {
-                        "areaUfo".to_owned()
-                    } else {
-                        format!("ufo{item}:{event}")
-                    };
-                    a.set_factor(key, until);
+                if let Some(source) = SpeedSource::from_item(item, event, state, a.source.ex) {
+                    a.apply_speed_effect(source, now, until);
                 }
                 a.item_speed_factor(accel, 0., now);
                 Ok(ScenarioReply::Empty)
@@ -235,22 +223,8 @@ impl ScenarioFleet {
                 let mut actors = access.phase(&self.actors)?;
                 let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
                 let item = item?;
-                if item == 104 {
-                    a.item_factors
-                        .retain(|(key, _)| !key.starts_with("drag104:"));
-                }
-                if [3, 26].contains(&item) {
-                    let prefix = format!("ufo{item}:");
-                    a.item_factors.retain(|(key, _)| {
-                        !(key.starts_with(&prefix) || item == 26 && key == "areaUfo")
-                    });
-                    a.slow_until = a
-                        .item_factors
-                        .iter()
-                        .filter(|(key, _)| key.starts_with("ufo") || key == "areaUfo")
-                        .map(|(_, end)| *end)
-                        .max()
-                        .unwrap_or(0);
+                if matches!(item, 3 | 26 | 104) {
+                    a.clear_speed_item(item);
                 }
                 Ok(ScenarioReply::Empty)
             }

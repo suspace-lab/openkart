@@ -40,39 +40,72 @@ impl Actor {
         // along its travel direction using the same cached force as the kart.
         f(force.dot(forward) / self.source.mass * seconds)
     }
-    pub(super) fn set_factor(&mut self, key: String, until: u32) {
-        if let Some(row) = self.item_factors.iter_mut().find(|(k, _)| *k == key) {
-            row.1 = until;
-        } else {
-            self.item_factors.push((key, until));
+    fn remove_speed_effects(&mut self, remove: impl Fn(SpeedSource, u32) -> bool) {
+        let mut reset = false;
+        self.speed_effects.retain(|&(source, until)| {
+            if remove(source, until) {
+                reset |= matches!(source, SpeedSource::RouteLimit { .. });
+                false
+            } else {
+                true
+            }
+        });
+        // Each ending cast restores the original limit. Keep other deadlines:
+        // their later resets still apply to hits received in the meantime.
+        if reset {
+            self.route_limit = None;
+            self.route_limit_changed = true;
         }
     }
-    fn expire_route_snowmen(&mut self, now: u32) {
-        if self.route_snowmen.iter().any(|&(_, end)| now >= end) {
-            self.route_snowmen.clear();
-            self.route_limit_changed = false;
+
+    pub(super) fn clear_speed_item(&mut self, item: u32) {
+        self.remove_speed_effects(|source, _| source.item() == Some(item));
+        if matches!(item, 3 | 26) {
+            self.slow_until = self
+                .speed_effects
+                .iter()
+                .filter(|(source, _)| matches!(source.item(), Some(3 | 26)))
+                .map(|(_, end)| *end)
+                .max()
+                .unwrap_or(0);
         }
     }
-    pub(super) fn snowman(&mut self, event: i64, now: u32, until: u32) {
+
+    pub(super) fn apply_speed_effect(&mut self, source: SpeedSource, now: u32, until: u32) {
         if until <= now {
             return;
         }
-        self.shrink_until = self.shrink_until.max(until);
-        if self.source.ex {
-            self.set_factor(format!("snowman:{event}"), until);
-        } else {
-            self.expire_route_snowmen(now);
-            if !self.route_snowmen.iter().any(|&(id, _)| id == event) {
-                self.route_snowmen.push((event, until));
-                self.route_limit_changed = true;
-            }
+        self.remove_speed_effects(|_, end| now >= end);
+        match source.item() {
+            Some(112) => self.shrink_until = self.shrink_until.max(until),
+            Some(3 | 26) => self.slow_until = self.slow_until.max(until),
+            _ => {}
         }
+        let caps_route = matches!(source, SpeedSource::RouteLimit { .. });
+        if let Some((_, end)) = self
+            .speed_effects
+            .iter_mut()
+            .find(|(key, _)| *key == source)
+        {
+            *end = if caps_route { (*end).max(until) } else { until };
+            return;
+        }
+        if caps_route {
+            self.route_limit = Some(f(self.route_limit.unwrap_or(self.source.speed) * 0.5));
+            self.route_limit_changed = true;
+        }
+        self.speed_effects.push((source, until));
     }
-    /// StoryAiDriver.itemSpeedFactor: target 0.5^n; clamp down at once,
-    /// recovery approaches the target by accel/80 per second.
+
+    /// Only independent drag effects scale distance and ease back at accel/80.
     pub(super) fn item_speed_factor(&mut self, accel: f64, dt: f64, now: u32) -> f64 {
-        self.item_factors.retain(|(_, until)| now < *until);
-        let target = f(0.5f64.powi(self.item_factors.len() as i32));
+        self.remove_speed_effects(|_, end| now >= end);
+        let count = self
+            .speed_effects
+            .iter()
+            .filter(|(source, _)| !matches!(source, SpeedSource::RouteLimit { .. }))
+            .count();
+        let target = f(0.5f64.powi(count as i32));
         self.item_factor = if self.item_factor > target {
             target
         } else {
@@ -201,12 +234,8 @@ impl Actor {
             self.contact = None
         }
         let boosted = self.boosted(now);
-        self.expire_route_snowmen(now);
-        let limit = if self.route_snowmen.is_empty() {
-            self.source.speed
-        } else {
-            f(self.source.speed * 0.5f64.powi(self.route_snowmen.len() as i32))
-        };
+        let item_factor = self.item_speed_factor(self.source.accel, dt, now);
+        let limit = self.route_limit.unwrap_or(self.source.speed);
         let maximum = f(limit
             * if boosted {
                 if self.source.ex {
@@ -227,7 +256,6 @@ impl Actor {
                         * dt,
                 )
             });
-        let item_factor = self.item_speed_factor(self.source.accel, dt, now);
         let accel = f(self.source.accel * dt);
         let speed_delta = self.force_zone_speed_delta(dt, now) + pull;
         if self.source.ex {
@@ -284,12 +312,12 @@ impl Actor {
                 self.shared.state.position = self.shared.state.position.add(self.offset(dt, now));
             }
         } else {
-            // GoScenarioAiKart clamps to the new, unboosted cap once before
-            // resuming normal acceleration, even if a booster is still active.
-            let changed = std::mem::take(&mut self.route_limit_changed);
+            // GoScenarioAiKart consumes the pending clamp only on overspeed.
+            // A booster stays active and can accelerate again on the next tick.
             self.shared.state.speed = if self.shared.state.force_stop {
                 f(self.shared.state.speed - f(accel * 4.)).max(0.)
-            } else if changed && self.shared.state.speed > limit {
+            } else if self.route_limit_changed && self.shared.state.speed > limit {
+                self.route_limit_changed = false;
                 limit
             } else {
                 f(self.shared.state.speed + accel).min(maximum)

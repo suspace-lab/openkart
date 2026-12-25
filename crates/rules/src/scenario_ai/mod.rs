@@ -82,6 +82,40 @@ pub struct Start {
     pub forward: V,
     pub up: V,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpeedSource {
+    RouteLimit { item: u32, event: i64 },
+    Drag { item: u32, event: i64 },
+    AreaUfo,
+    Contact,
+}
+
+impl SpeedSource {
+    fn from_item(item: u32, event: i64, state: ScenarioItemState, ex: bool) -> Option<Self> {
+        // P3563 ordinary drivers halve their cruise limit. Ex drivers scale
+        // distance instead. Keep unverified variants on their existing path.
+        match item {
+            3 | 26 if matches!(state, ScenarioItemState::HeadBand) => None,
+            26 if matches!(state, ScenarioItemState::Area) => Some(Self::AreaUfo),
+            3 | 99 | 108 | 112 | 131 | 132 | 136 => Some(if ex {
+                Self::Drag { item, event }
+            } else {
+                Self::RouteLimit { item, event }
+            }),
+            26 | 104 | 117 => Some(Self::Drag { item, event }),
+            _ => None,
+        }
+    }
+
+    fn item(self) -> Option<u32> {
+        match self {
+            Self::RouteLimit { item, .. } | Self::Drag { item, .. } => Some(item),
+            Self::AreaUfo => Some(26),
+            Self::Contact => None,
+        }
+    }
+}
+
 pub struct Actor {
     source: ActorSource,
     shared: PathDriver,
@@ -101,11 +135,9 @@ pub struct Actor {
     slow_until: u32,
     shrink_until: u32,
     stun_until: u32,
-    // Ordinary route drivers reset their entire snowman speed cap on the first expiry.
-    route_snowmen: Vec<(i64, u32)>,
+    speed_effects: Vec<(SpeedSource, u32)>,
+    route_limit: Option<f64>,
     route_limit_changed: bool,
-    /// Independent target-speed multipliers, keyed by effect or cast.
-    item_factors: Vec<(String, u32)>,
     item_factor: f64,
     force_zone: Option<(f64, f64, V)>,
     effect: Option<Effect>,
@@ -850,9 +882,9 @@ impl ScenarioFleet {
                 slow_until: 0,
                 shrink_until: 0,
                 stun_until: 0,
-                route_snowmen: Vec::new(),
+                speed_effects: Vec::new(),
+                route_limit: None,
                 route_limit_changed: false,
-                item_factors: Vec::new(),
                 item_factor: 1.,
                 force_zone: None,
                 effect: None,
