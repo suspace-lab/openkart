@@ -77,7 +77,31 @@ fn first_route_tag(fleet: &ScenarioFleet) -> Result<&str> {
     })
 }
 
-fn run_hook(fleet: &mut ScenarioFleet, stage: u32, now: u32, base: u32, phase: u32) -> Result<()> {
+// Isolate driving when the test needs a course clock or an explicit zero delta.
+fn drive_only(fleet: &ScenarioFleet, now: u32, base: u32) {
+    core::with_ecs_world(|world| {
+        with_scenario_kernel(world, |params, kernel| {
+            let mut actors = params.actors.phase(&fleet.actors)?;
+            fleet.drive_all(
+                &mut actors,
+                &mut world_with(&fleet.config, kernel),
+                now,
+                base,
+                false,
+            )
+        })
+    })
+    .unwrap();
+}
+
+fn course_hook(
+    fleet: &mut ScenarioFleet,
+    stage: u32,
+    now: u32,
+    base: u32,
+    phase: u32,
+    passed: Option<bool>,
+) {
     let config = fleet.config.clone();
     core::with_ecs_world(|world| {
         with_scenario_kernel(world, |params, kernel| {
@@ -88,11 +112,35 @@ fn run_hook(fleet: &mut ScenarioFleet, stage: u32, now: u32, base: u32, phase: u
                 now,
                 base,
                 phase,
-                None,
+                passed,
                 false,
             )
         })
     })
+    .unwrap();
+}
+
+#[test]
+fn course_stop_requires_an_explicit_failure_in_the_result_phase() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        for (phase, passed, stop) in [
+            (2, Some(false), false),
+            (3, None, false),
+            (3, Some(true), false),
+            (3, Some(false), true),
+        ] {
+            fleet.reset().unwrap();
+            fleet.initialize().unwrap();
+            fleet.tick(100, true, false);
+            fleet.actors.phase().unwrap()[0].shared.state.speed = 5.;
+            course_hook(&mut fleet, 0, 125, 100, phase, passed);
+            let row = &fleet.observe().unwrap()[0];
+            assert_eq!(row.force_stop, stop, "{phase} {passed:?}");
+            assert_eq!(row.speed, f(if stop { 4.8 } else { 5.05 }));
+        }
+    });
 }
 
 fn set_lap(actor: u32, lap: f64) {
@@ -102,7 +150,14 @@ fn set_lap(actor: u32, lap: f64) {
 }
 
 fn course_result(fleet: &mut ScenarioFleet, now: u32) -> ScenarioInfo {
-    run_hook(fleet, 2, now, 0, 2).unwrap();
+    let config = fleet.config.clone();
+    core::with_ecs_world(|world| {
+        with_scenario_kernel(world, |params, kernel| {
+            let actors = params.actors.phase(&fleet.actors)?;
+            fleet.record_course_finishes(&actors, &mut world_with(&config, kernel), now)
+        })
+    })
+    .unwrap();
     fleet.info().unwrap()
 }
 
@@ -156,13 +211,27 @@ fn license_34_requires_protection_and_ufo_clear_in_the_same_attempt() {
 }
 
 #[test]
+fn course_finishes_are_registered_only_while_racing() {
+    let mut app = World::new();
+    let mut fleet = license_trap_fixture(&mut app, "trap1");
+    core::in_world(&mut app, || {
+        set_lap(2, 3.);
+        course_hook(&mut fleet, 2, 50, 0, 1, None);
+        assert!(fleet.info().unwrap().finishes.is_empty());
+        course_hook(&mut fleet, 2, 100, 0, 2, None);
+        assert_eq!(fleet.info().unwrap().finishes, [("ai-1".into(), 100)]);
+        set_lap(0, 3.);
+        course_hook(&mut fleet, 2, 150, 0, 3, None);
+        assert_eq!(fleet.info().unwrap().finishes, [("ai-1".into(), 100)]);
+    });
+}
+
+#[test]
 fn license_42_latches_the_winning_team_and_orders_simultaneous_finishes() {
     let mut app = World::new();
     let mut fleet = license_trap_fixture(&mut app, "trap1");
     core::in_world(&mut app, || {
         set_lap(2, 3.);
-        run_hook(&mut fleet, 2, 50, 0, 1).unwrap();
-        assert!(fleet.info().unwrap().finishes.is_empty());
         let lost = course_result(&mut fleet, 100);
         assert_eq!(lost.winner.as_deref(), Some("ai-1"));
         assert!(lost.failed && !lost.goals_met);
@@ -232,7 +301,7 @@ fn school_route_boost_applies_only_to_the_teammate_during_countdown() {
         fleet.initialize().unwrap();
         let move_across = |fleet: &mut ScenarioFleet, actor| {
             set_position(fleet, actor, V::new(0., 0., 150.));
-            run_hook(fleet, 1, 608, 7000, 1).unwrap();
+            course_hook(fleet, 1, 608, 7000, 1, None);
         };
         move_across(&mut fleet, 1);
         move_across(&mut fleet, 0);
@@ -278,9 +347,9 @@ fn school_rival_uses_authored_grid_and_first_finish() {
 
         let before = fleet.info().unwrap();
         assert!(!before.goals_met && !before.failed);
-        run_hook(&mut fleet, 0, 999, 8000, 1).unwrap();
+        course_hook(&mut fleet, 0, 999, 8000, 1, None);
         assert_eq!(fleet.observe().unwrap()[0].speed, 0.);
-        run_hook(&mut fleet, 0, 1016, 8000, 1).unwrap();
+        course_hook(&mut fleet, 0, 1016, 8000, 1, None);
         assert!(fleet.observe().unwrap()[0].speed > 0.);
 
         set_lap(0, 3.);
@@ -541,30 +610,13 @@ fn player_impulses_repeat_but_do_not_refresh_the_route_push() {
     core::in_world(&mut app, || {
         // A player one metre to the left, driving into an equal-mass stationary NPC.
         incoming_player();
-        let config = fleet.config.clone();
-        for (tick, expected_speed) in [(100, 3.), (125, 0.9)] {
-            core::with_ecs_world(|world| {
-                with_scenario_kernel(world, |params, kernel| {
-                    fleet.hook_with(
-                        &mut params.actors,
-                        &mut world_with(&config, kernel),
-                        2,
-                        tick,
-                        100,
-                        2,
-                        None,
-                        true,
-                    )
-                })
-            })
-            .unwrap();
+        fleet.actors.phase().unwrap()[0].source.accel = 0.;
+        for (tick, expected_speed, started) in [(100, 3., 0), (125, 0.9, 125), (150, 0.27, 125)] {
+            let rows = fleet.tick(tick, true, true);
+            assert_eq!(rows[0].contact_at, Some(started));
             let speed = core::buffer(1, 0, 0, 3, 1, None).unwrap()[0];
             assert!((speed - expected_speed).abs() < 1e-5, "{speed}");
-            let mut actors = fleet.actors.phase().unwrap();
-            let a = &mut actors[0];
-            a.tick_contact(tick);
-            let c = a.contact.unwrap();
-            assert_eq!(c.started, 100);
+            let c = fleet.actors.phase().unwrap()[0].contact.unwrap();
             assert_eq!(c.strength, 21.5);
         }
     });
@@ -575,7 +627,7 @@ fn route_contact_halves_motion_but_not_cruising_speed_or_stop_distance() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
-        run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
+        fleet.tick(100, true, false);
         {
             let mut actors = fleet.actors.phase().unwrap();
             let a = &mut actors[0];
@@ -584,7 +636,7 @@ fn route_contact_halves_motion_but_not_cruising_speed_or_stop_distance() {
             a.begin_contact(0, V::new(-1., 0., 0.), V::new(20., 0., 0.));
             assert_eq!(a.contact.unwrap().started, 0);
         }
-        run_hook(&mut fleet, 0, 125, 100, 2).unwrap();
+        fleet.tick(125, true, false);
         {
             let mut actors = fleet.actors.phase().unwrap();
             let a = &mut actors[0];
@@ -596,8 +648,7 @@ fn route_contact_halves_motion_but_not_cruising_speed_or_stop_distance() {
             assert_eq!(c.route_push(375).x, f(0.2));
             a.shared.state.force_stop = true;
         }
-        run_hook(&mut fleet, 1, 125, 100, 2).unwrap();
-        run_hook(&mut fleet, 0, 150, 100, 2).unwrap();
+        fleet.tick(150, true, false);
         {
             let mut actors = fleet.actors.phase().unwrap();
             let a = &mut actors[0];
@@ -639,7 +690,22 @@ fn fleet_only_pairs_moving_ex_cars_and_does_not_restart_same_contact() {
                         V::new(0., if i == 0 { 10. } else { other_speed }, 0.);
                 }
             }
-            run_hook(&mut fleet, 2, tick, 100, 2).unwrap();
+            // Driving would overwrite the velocity pair under test.
+            let config = fleet.config.clone();
+            core::with_ecs_world(|world| {
+                with_scenario_kernel(world, |params, kernel| {
+                    let mut actors = params.actors.phase(&fleet.actors)?;
+                    fleet.finish_step(
+                        &mut actors,
+                        &mut world_with(&config, kernel),
+                        tick,
+                        100,
+                        true,
+                        false,
+                    )
+                })
+            })
+            .unwrap();
             let mut actors = fleet.actors.phase().unwrap();
             assert!(actors[2].contact.is_none());
             for a in actors.iter_mut().take(2) {
@@ -711,23 +777,31 @@ fn ex_start_uses_the_first_eligible_tick_and_ends_before_the_two_second_step() {
     let mut seed = setup(&mut app);
     core::in_world(&mut app, || {
         let mut fleet = ex_path_fleet(&mut seed, V::new(0., -1., 0.));
-        fleet.actors.phase().unwrap()[0].source.start_tick = 100;
-        for (now, status, speed) in [
-            (899, 0, 0.),
-            (900, 1, 0.),
-            (1900, 1, 4.),
-            (2899, 1, 7.996),
-            (2900, 0, 7.998),
-            (2901, 0, 8.),
-        ] {
-            run_hook(&mut fleet, 0, now, 1000, 2).unwrap();
-            let actors = fleet.actors.phase().unwrap();
-            let s = &actors[0].shared.state;
-            assert_eq!(s.status, status, "{now}");
-            assert!((s.speed - speed).abs() < 1e-5, "{now}: {}", s.speed);
-            if now == 900 {
-                assert_eq!(s.path_index, 15);
-                assert!(s.velocity.zero());
+        for (base, start_tick) in [(1000, 100), (0, -900)] {
+            fleet.reset().unwrap();
+            fleet.initialize().unwrap();
+            fleet.actors.phase().unwrap()[0].source.start_tick = start_tick;
+            for (now, status, speed) in [
+                (899, 0, 0.),
+                (900, 1, 0.),
+                (1900, 1, 4.),
+                (2899, 1, 7.996),
+                (2900, 0, 7.998),
+                (2901, 0, 8.),
+            ] {
+                if base == 0 {
+                    fleet.tick(now, true, false);
+                } else {
+                    drive_only(&fleet, now, base);
+                }
+                let actors = fleet.actors.phase().unwrap();
+                let s = &actors[0].shared.state;
+                assert_eq!(s.status, status, "{now}");
+                assert!((s.speed - speed).abs() < 1e-5, "{now}: {}", s.speed);
+                if now == 900 {
+                    assert_eq!(s.path_index, 15);
+                    assert!(s.velocity.zero());
+                }
             }
         }
     });
@@ -739,7 +813,7 @@ fn ex_boost_uses_the_incoming_turn_status_and_expires_after_motion() {
     let mut seed = setup(&mut app);
     core::in_world(&mut app, || {
         let mut fleet = ex_path_fleet(&mut seed, V::new(0., -1., 0.));
-        run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
+        fleet.tick(100, true, false);
         {
             let mut actors = fleet.actors.phase().unwrap();
             let s = &mut actors[0].shared.state;
@@ -747,23 +821,23 @@ fn ex_boost_uses_the_incoming_turn_status_and_expires_after_motion() {
             s.turning = true;
             s.turn_started_at = 0;
         }
-        run_hook(&mut fleet, 0, 1100, 100, 2).unwrap();
+        fleet.tick(1100, true, false);
         assert_eq!(fleet.actors.phase().unwrap()[0].shared.state.speed, 18.);
-        run_hook(&mut fleet, 0, 3000, 100, 2).unwrap();
+        fleet.tick(3000, true, false);
         {
-            let mut actors = fleet.actors.phase().unwrap();
-            let a = &mut actors[0];
+            let actors = fleet.actors.phase().unwrap();
+            let a = &actors[0];
             assert_eq!(a.shared.state.status, 2);
             assert_eq!(a.shared.state.speed, 10.);
-            a.start_boost(3000, 2000);
         }
+        fleet.send(ScenarioRequest::boost(0, 3000, 2000));
         for (now, speed, active) in [
             (4000, 12., true),
             (5000, 14.6, true),
             (5200, 15., false),
             (5300, 10., false),
         ] {
-            run_hook(&mut fleet, 0, now, 100, 2).unwrap();
+            fleet.tick(now, true, false);
             let actors = fleet.actors.phase().unwrap();
             let a = &actors[0];
             assert!(
@@ -783,15 +857,11 @@ fn ex_boost_preserves_overspeed_until_normal_driving_resumes() {
     let mut seed = setup(&mut app);
     core::in_world(&mut app, || {
         let mut fleet = ex_path_fleet(&mut seed, V::new(0., -1., 0.));
-        run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
-        {
-            let mut actors = fleet.actors.phase().unwrap();
-            let a = &mut actors[0];
-            a.shared.state.speed = 16.;
-            a.start_boost(100, 1000);
-        }
+        fleet.tick(100, true, false);
+        fleet.actors.phase().unwrap()[0].shared.state.speed = 16.;
+        fleet.send(ScenarioRequest::boost(0, 100, 1000));
         for (now, speed) in [(200, 16.4), (1200, 16.4), (1300, 10.)] {
-            run_hook(&mut fleet, 0, now, 100, 2).unwrap();
+            fleet.tick(now, true, false);
             assert_eq!(
                 fleet.actors.phase().unwrap()[0].shared.state.speed,
                 f(speed)
@@ -807,20 +877,20 @@ fn ex_surface_cancels_boost_only_on_activation_before_accelerating() {
     core::in_world(&mut app, || {
         for (tag, status, factor) in [("JM100", 14, 1.5), ("BS1.5", 13, 1.5), ("DJ", 15, 2.)] {
             let mut fleet = ex_path_fleet(&mut seed, V::new(0., -1., 0.));
-            run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
+            fleet.tick(100, true, false);
             std::sync::Arc::make_mut(&mut fleet.config).road_surfaces[0] = tag.into();
-            fleet.actors.phase().unwrap()[0].start_boost(100, 3000);
-            run_hook(&mut fleet, 0, 200, 100, 2).unwrap();
+            fleet.send(ScenarioRequest::boost(0, 100, 3000));
+            fleet.tick(200, true, false);
             {
-                let mut actors = fleet.actors.phase().unwrap();
-                let a = &mut actors[0];
+                let actors = fleet.actors.phase().unwrap();
+                let a = &actors[0];
                 assert_eq!(a.boost, None);
                 assert_eq!(a.shared.state.status, status);
                 assert_eq!(a.shared.state.surface_factor, factor);
                 assert_eq!(a.shared.state.speed, f(0.2));
-                a.start_boost(200, 3000);
             }
-            run_hook(&mut fleet, 0, 300, 100, 2).unwrap();
+            fleet.send(ScenarioRequest::boost(0, 200, 3000));
+            fleet.tick(300, true, false);
             let actors = fleet.actors.phase().unwrap();
             assert_eq!(actors[0].boost.map(|b| b.started), Some(200));
             assert_eq!(actors[0].shared.state.surface_factor, 1.);
@@ -837,7 +907,7 @@ fn ex_coasting_at_zero_speed_still_advances_downhill_and_zero_dt_clears_velocity
     core::in_world(&mut app, || {
         let downhill = V::new(0., -0.8, -0.6);
         let mut fleet = ex_path_fleet(&mut seed, downhill);
-        run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
+        fleet.tick(100, true, false);
         {
             let mut actors = fleet.actors.phase().unwrap();
             let a = &mut actors[0];
@@ -851,7 +921,7 @@ fn ex_coasting_at_zero_speed_still_advances_downhill_and_zero_dt_clears_velocity
                 500,
             );
         }
-        run_hook(&mut fleet, 0, 200, 100, 2).unwrap();
+        let frame = fleet.tick(200, true, false);
         let position = {
             let actors = fleet.actors.phase().unwrap();
             let s = &actors[0].shared.state;
@@ -860,7 +930,8 @@ fn ex_coasting_at_zero_speed_still_advances_downhill_and_zero_dt_clears_velocity
             assert!((s.velocity.length() - 3.6).abs() < 1e-5);
             s.position
         };
-        run_hook(&mut fleet, 0, 200, 100, 2).unwrap();
+        assert!(fleet.tick(200, true, false) == frame);
+        drive_only(&fleet, 200, 0);
         let actors = fleet.actors.phase().unwrap();
         assert_eq!(actors[0].shared.state.position, position);
         assert!(actors[0].shared.state.velocity.zero());
@@ -874,14 +945,14 @@ fn ex_uses_the_previous_route_slope_until_forced_to_stop() {
     core::in_world(&mut app, || {
         let uphill = V::new(0., -0.8, 0.6);
         let mut fleet = ex_path_fleet(&mut seed, uphill);
-        run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
+        fleet.tick(100, true, false);
         {
             let mut actors = fleet.actors.phase().unwrap();
             let s = &mut actors[0].shared.state;
             s.status = 0; // Isolate the slope at cruising speed.
             s.speed = 10.;
         }
-        run_hook(&mut fleet, 0, 200, 100, 2).unwrap();
+        fleet.tick(200, true, false);
         {
             let mut actors = fleet.actors.phase().unwrap();
             let s = &mut actors[0].shared.state;
@@ -889,7 +960,7 @@ fn ex_uses_the_previous_route_slope_until_forced_to_stop() {
             assert!((s.position.length() - 1.).abs() < 1e-5);
             s.corner_factor = 1.;
         }
-        run_hook(&mut fleet, 0, 300, 100, 2).unwrap();
+        fleet.tick(300, true, false);
         let factor = {
             let mut actors = fleet.actors.phase().unwrap();
             let s = &mut actors[0].shared.state;
@@ -906,7 +977,7 @@ fn ex_uses_the_previous_route_slope_until_forced_to_stop() {
             a.update_speed_effects(0., 300);
             assert_eq!(a.shared.state.acceleration_eased_factor, 0.5);
         }
-        run_hook(&mut fleet, 0, 400, 100, 2).unwrap();
+        fleet.tick(400, true, false);
         let actors = fleet.actors.phase().unwrap();
         let s = &actors[0].shared.state;
         assert_eq!(s.slope_accumulator, factor);
@@ -921,16 +992,15 @@ fn ex_path_observation_precedes_scenario_contact_offset() {
     let mut seed = setup(&mut app);
     core::in_world(&mut app, || {
         let mut fleet = ex_path_fleet(&mut seed, V::new(0., -1., 0.));
-        run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
+        fleet.tick(100, true, false);
+        fleet.send(ScenarioRequest::boost(0, 100, 3000));
         {
             let mut actors = fleet.actors.phase().unwrap();
             let actor = &mut actors[0];
-            actor.start_boost(100, 3000);
             actor.begin_contact(0, V::new(-1., 0., 0.), V::new(260., 0., 0.));
             actor.tick_contact(100);
         }
-        run_hook(&mut fleet, 0, 350, 100, 2).unwrap();
-        let row = &json!(fleet.observe().unwrap())[0];
+        let row = &json!(fleet.tick(350, true, false))[0];
         assert_eq!(row["speed"], 1.);
         assert_eq!(row["boostAt"], 100);
         assert_eq!(row["contactAt"], 100);
@@ -959,7 +1029,7 @@ fn ex_path_observation_precedes_scenario_contact_offset() {
             a.shared.state.turn_started_at = 100;
             a.shared.state.left = true;
         }
-        run_hook(&mut fleet, 0, 1100, 100, 2).unwrap();
+        fleet.tick(1100, true, false);
         let actors = fleet.actors.phase().unwrap();
         let turned = &actors[0].shared.state;
         assert_eq!(turned.turn_offset, f(0.6));
@@ -1001,13 +1071,13 @@ fn items_and_drivers_prefer_the_lower_moving_road() {
         assert!((point[2] + 1.).abs() < 1e-5, "{point:?}");
         fleet.reset().unwrap();
         fleet.initialize().unwrap();
-        run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
+        fleet.tick(100, true, false);
         {
             let mut actors = fleet.actors.phase().unwrap();
             assert!((actors[0].shared.state.position.z + 1.).abs() < 1e-5);
             actors[0].shared.state.position.z = 0.;
         }
-        run_hook(&mut fleet, 0, 125, 100, 2).unwrap();
+        fleet.tick(125, true, false);
         let actors = fleet.actors.phase().unwrap();
         // The fall limiter takes one step toward the lower moving surface.
         assert!((actors[0].shared.state.position.z + 0.025).abs() < 1e-5);
@@ -1060,10 +1130,17 @@ fn scenario_mines_project_three_lateral_points_onto_the_road() {
 #[test]
 fn npc_route_crossing_does_not_dispatch_or_reject_local_rider_item_callbacks() {
     let mut app = World::new();
-    let mut fleet = setup_route(&mut app, true);
+    let fleet = setup_route(&mut app, true);
     core::in_world(&mut app, || {
+        // Driving would replace the previous position needed for this crossing.
         set_position(&fleet, 0, V::new(0., 0., 150.));
-        run_hook(&mut fleet, 1, 100, 0, 2).unwrap();
+        core::with_ecs_world(|world| {
+            with_scenario_kernel(world, |params, kernel| {
+                let mut actors = params.actors.phase(&fleet.actors)?;
+                fleet.update_courses(&mut actors, &mut world_with(&fleet.config, kernel), 100)
+            })
+        })
+        .unwrap();
         assert_eq!(first_route_tag(&fleet).unwrap(), "event:swaterbomb");
         assert!(!ScenarioFleet::accepts_surface("event:swaterbomb"));
         assert_eq!(
@@ -1599,12 +1676,7 @@ fn resident_affect_uses_ai_presentation_once_and_preserves_motion_history() {
         .actor_input(&fleet, 999, 200, Some(scaled))
         .is_none());
 }
-type Results = Vec<(
-    Result<()>,
-    Vec<ScenarioObservation>,
-    ScenarioInfo,
-    [u64; 64],
-)>;
+type Results = Vec<(Vec<ScenarioObservation>, ScenarioInfo, [u64; 64])>;
 fn run_fixture(native: bool) -> Results {
     // Compare persistent scheduled queries with freshly acquired World access.
     let mut app = World::new();
@@ -1626,48 +1698,37 @@ fn run_fixture(native: bool) -> Results {
         assert!(matches!(result.unwrap(), ScenarioResponse::Empty));
     }
     for now in [100, 200, 200, 199, 400] {
-        for stage in 0..=2 {
-            let config = fleet.config.clone();
-            let row = if native {
-                let (mut params, mut kernel) = access.get_mut(&mut app);
-                let result = fleet.hook_with(
-                    &mut params.actors,
-                    &mut world_with(&config, &mut kernel),
-                    stage,
-                    now,
-                    100,
-                    2,
-                    None,
-                    false,
-                );
-                (
-                    result,
-                    params.observe(&fleet, &mut kernel).unwrap(),
-                    params.info(&fleet, &mut kernel).unwrap(),
-                    params
-                        .actor_input(&fleet, 1, now, None)
-                        .unwrap()
-                        .map(f64::to_bits),
-                )
-            } else {
-                core::in_world(&mut app, || {
-                    let result = run_hook(&mut fleet, stage, now, 100, 2);
-                    (
-                        result,
-                        fleet.observe().unwrap(),
-                        fleet.info().unwrap(),
-                        core::with_ecs_world(|world| {
-                            SystemState::<ScenarioParams>::new(world)
-                                .get_mut(world)
-                                .actor_input(&fleet, 1, now, None)
-                                .unwrap()
-                                .map(f64::to_bits)
-                        }),
-                    )
-                })
-            };
-            observations.push(row);
-        }
+        let request = ScenarioRequest::story_tick(now, true, false);
+        let row = if native {
+            let (mut params, mut kernel) = access.get_mut(&mut app);
+            (
+                params
+                    .apply(&mut fleet, &mut kernel, request)
+                    .unwrap()
+                    .into_observations()
+                    .unwrap(),
+                params.info(&fleet, &mut kernel).unwrap(),
+                params
+                    .actor_input(&fleet, 1, now, None)
+                    .unwrap()
+                    .map(f64::to_bits),
+            )
+        } else {
+            (
+                fleet
+                    .apply_in_world(&mut app, request)
+                    .unwrap()
+                    .into_observations()
+                    .unwrap(),
+                fleet.info_in_world(&mut app).unwrap(),
+                SystemState::<ScenarioParams>::new(&mut app)
+                    .get_mut(&mut app)
+                    .actor_input(&fleet, 1, now, None)
+                    .unwrap()
+                    .map(f64::to_bits),
+            )
+        };
+        observations.push(row);
     }
     observations
 }
@@ -1678,10 +1739,9 @@ fn scheduled_scenario_queries_match_cold_actor_route_and_input_bits() {
     let (actual, expected) = (actual.join().unwrap(), expected.join().unwrap());
     assert_eq!(actual.len(), expected.len());
     for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
-        assert_eq!(a.0, b.0, "hook {i}");
-        assert!(a.1 == b.1, "vehicle observations at hook {i}");
-        assert!(a.2 == b.2, "course info at hook {i}");
-        assert_eq!(a.3, b.3, "actor input at hook {i}");
+        assert!(a.0 == b.0, "vehicle observations at frame {i}");
+        assert!(a.1 == b.1, "course info at frame {i}");
+        assert_eq!(a.2, b.2, "actor input at frame {i}");
     }
 }
 

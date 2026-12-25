@@ -287,7 +287,7 @@
 
 ## B5.8.1　旧课程调度退役前清单
 
-核对基线为 `3741e72`。以下记录仓库内的调用和测试，迁移安排尚未实施。**保留正式剧情的车队 ID，先收敛按比赛会话查找车队的旧路径。** 两条路径共用行驶、路线和接触算法，差异集中在调用时机、发车时钟和课程结果。
+核对基线为 `3741e72`。B5.8.2 已迁移测试，生产调用关系未变。**保留正式剧情的车队 ID，先收敛按比赛会话查找车队的旧路径。** 两条路径共用行驶、路线和接触算法，差异集中在调用时机、发车时钟和课程结果。
 
 ### 两种车队引用
 
@@ -304,31 +304,36 @@
 
 | 回调及位置 | 保留的规则和边界 |
 | --- | --- |
-| 0，玩家路线提交前 | 比赛阶段 1 至 3 可行驶。阶段 3 且 `passed == Some(false)` 时请求强制停车。[Actor::update](../crates/rules/src/scenario_ai/actor.rs) 与[接触资格](../crates/rules/src/scenario_ai/contact.rs)共用 `now >= base - start_tick`，旧路径的 `base` 来自 `life.word(2)`。Ex 从第一次符合条件的更新起计时。迁移前补测失败停车与成功、未判定的区别 |
+| 0，玩家路线提交前 | 比赛阶段 1 至 3 可行驶。阶段 3 且 `passed == Some(false)` 时请求强制停车。[Actor::update](../crates/rules/src/scenario_ai/actor.rs) 与[接触资格](../crates/rules/src/scenario_ai/contact.rs)共用 `now >= base - start_tick`，旧路径的 `base` 来自 `life.word(2)`。Ex 从第一次符合条件的更新起计时。失败停车、成功与未判定已分别覆盖 |
 | 1，玩家路线事件后、障碍物配对前 | 更新 NPC 路线。驾校 15、26 的第一辆 NPC 在倒计时也能因跨越 `boostAI` 前缀标签获得 3000 ms 加速，可带 `event:`。普通路线车另按当前标签精确匹配 `boostAI{index}` |
 | 2，玩家障碍物配对及地图处理后 | 仅比赛阶段 2 开启接触和[课程完赛登记](../crates/rules/src/scenario_ai/course.rs)。玩家受保护时仍需处理 Ex 之间的接触。障碍登记和上一位置更新不依赖玩家能否碰撞。保留 B5.7.6.2 的首位锁定、同刻排序及重开清理 |
 
 **路面标签有三个不同用途。** `configure_rule` 在未延迟校验时会拒绝没有车队绑定的 `boostAI` 前缀。玩家经过路面时，[scenario_surface_kernel](../crates/race-engine/src/race/modes/context.rs) 检查句柄并调用 `ScenarioFleet::surface`，调用方只传播错误，未使用返回的布尔值。真正给 NPC 加速的是 `Actor` 自己的行驶和过段逻辑。移除前两处绑定依赖时保留第三处。
 
-### B5.8.2　测试迁移清单
+### B5.8.2　驾驶测试已脱离旧课程调度
 
-[车队测试](../crates/rules/src/scenario_ai/context_tests.rs)共 52 项，其中 19 项直接调用 `hook_with` 或经 `run_hook`、`course_result`、`run_fixture` 间接调用。以下按测试函数计数。只执行某个阶段的断言可直接测试共享算法，完整比赛时序由 `story_tick` 覆盖。
+[车队测试](../crates/rules/src/scenario_ai/context_tests.rs)从 52 项增至 54 项。按测试函数追踪直接和间接调用，依赖 `hook_with` 的用例从 19 项降到 4 项。原有 19 项中，11 项通过 `story_tick` 推进，2 项单独验证接触和路线，4 项直接验证课程结果，2 项仍需倒计时时序。新增 2 项专测课程阶段。
 
-| 数量 | 测试函数 | 迁移后要验证的行为 |
+| 数量 | 原有测试函数 | 当前入口和断言 |
 | --- | --- | --- |
-| 2 | `player_impulses_repeat_but_do_not_refresh_the_route_push`、`route_contact_halves_motion_but_not_cruising_speed_or_stop_distance` | 用正式帧验证重复冲量和推移期限。单独保留位移减半、巡航速度及停车距离断言 |
-| 1 | `fleet_only_pairs_moving_ex_cars_and_does_not_restart_same_contact` | 保留手设速度的接触资格边界。用已有 `story_tick_pairs_only_moving_ex_cars_while_player_is_protected` 验证整帧配对 |
-| 1 | `ex_start_uses_the_first_eligible_tick_and_ends_before_the_two_second_step` | 保留 `base=1000`、`start_tick=100` 时 899/900 ms 发车边界和 2899/2900 ms 的起步切换。另测正式比赛的零基准 |
-| 3 | `ex_boost_uses_the_incoming_turn_status_and_expires_after_motion`、`ex_boost_preserves_overspeed_until_normal_driving_resumes`、`ex_surface_cancels_boost_only_on_activation_before_accelerating` | 用正式帧检查入弯状态、先行驶后到期、超速保持和路面取消时机 |
+| 2 | `player_impulses_repeat_but_do_not_refresh_the_route_push`、`route_contact_halves_motion_but_not_cruising_speed_or_stop_distance` | 正式帧下，静止 NPC 连续三次受撞，玩家速度依次为 3、0.9、0.27。推移在第二帧开始，第三帧不刷新。另测位移减半、巡航速度及停车距离 |
+| 1 | `fleet_only_pairs_moving_ex_cars_and_does_not_restart_same_contact` | 直接调用 `finish_step`，避免行驶覆盖预设的速度边界。用已有 `story_tick_pairs_only_moving_ex_cars_while_player_is_protected` 验证整帧配对 |
+| 1 | `ex_start_uses_the_first_eligible_tick_and_ends_before_the_two_second_step` | 用 `drive_all` 的课程时钟（基准 1000，偏移 100）与正式帧（基准 0，偏移 −900）分别验证 899/900 ms 发车和 2899/2900 ms 起步切换 |
+| 3 | `ex_boost_uses_the_incoming_turn_status_and_expires_after_motion`、`ex_boost_preserves_overspeed_until_normal_driving_resumes`、`ex_surface_cancels_boost_only_on_activation_before_accelerating` | 用 `ScenarioRequest::boost` 和正式帧检查入弯状态、先行驶后到期、超速保持和路面取消时机 |
 | 2 | `ex_coasting_at_zero_speed_still_advances_downhill_and_zero_dt_clears_velocity`、`ex_uses_the_previous_route_slope_until_forced_to_stop` | 保留下坡、上一帧坡度和停车断言。零时间差行驶会清空速度向量，同一毫秒的已处理比赛帧则只读观测，两者分开测 |
 | 1 | `ex_path_observation_precedes_scenario_contact_offset` | 同时检查路径采样、接触后位置和观测字段，避免用最终位置覆盖路径状态 |
-| 2 | `items_and_drivers_prefer_the_lower_moving_road`、`npc_route_crossing_does_not_dispatch_or_reject_local_rider_item_callbacks` | 保留移动道路选择、落地限幅和 NPC 过段不会触发玩家道具事件的断言 |
-| 3 | `license_33_requires_an_eligible_hit_on_the_first_rival`、`license_34_requires_protection_and_ufo_clear_in_the_same_attempt`、`license_42_latches_the_winning_team_and_orders_simultaneous_finishes` | 直接覆盖课程目标与完赛登记，保留比赛阶段门槛、重开及同刻过线测试 |
-| 3 | `team_school_only_accepts_the_teammate_first`、`school_route_boost_applies_only_to_the_teammate_during_countdown`、`school_rival_uses_authored_grid_and_first_finish` | 保留指定车手判胜、倒计时加速、发车格和提前发车用例。普通剧情不新增这些规则 |
-| 1 | `scheduled_scenario_queries_match_cold_actor_route_and_input_bits` | 比较常驻与临时世界访问下的观测、课程结果和表现输入逐位值。保留相同时间与时间回退样本 |
+| 2 | `items_and_drivers_prefer_the_lower_moving_road`、`npc_route_crossing_does_not_dispatch_or_reject_local_rider_item_callbacks` | 正式帧验证移动道路选择和落地限幅。预设跨段位置后直接调用 `update_courses`，保留移动前的位置，验证 NPC 不触发玩家道具事件 |
+| 3 | `license_33_requires_an_eligible_hit_on_the_first_rival`、`license_34_requires_protection_and_ufo_clear_in_the_same_attempt`、`license_42_latches_the_winning_team_and_orders_simultaneous_finishes` | `course_result` 直接调用 `record_course_finishes`。验证目标、重开、首位锁定及同刻过线顺序，阶段门槛单独测 |
+| 3 | `team_school_only_accepts_the_teammate_first`、`school_route_boost_applies_only_to_the_teammate_during_countdown`、`school_rival_uses_authored_grid_and_first_finish` | 判胜直接检查课程结果。后两项仍用 `course_hook` 验证倒计时加速与提前发车，保留发车格断言 |
+| 1 | `scheduled_scenario_queries_match_cold_actor_route_and_input_bits` | 两种访问方式都提交完整帧，比较观测、课程结果和 64 个表现输入的位值。时间序列为 100、200、200、199、400 ms |
+
+**剩余 4 项只通过测试辅助函数 `course_hook` 进入旧调度。** 除上表的两项驾校倒计时测试外，新增以下两项。移除旧调度前要保留这些阶段判断的覆盖，普通剧情的 `story_tick` 不负责课程判胜。
+
+- `course_stop_requires_an_explicit_failure_in_the_result_phase` 验证只有结算阶段明确失败才请求停车，同时检查速度。比赛中收到失败标记、结算成功或未判定都不会触发。
+- `course_finishes_are_registered_only_while_racing` 验证倒计时不登记、比赛中登记、结算后不追加完赛车手。
 
 ### B5.8.3 至 B6　按消费者拆除
 
 1. **B5.8.3 先核对表现与回放。** [场景](../crates/race-host/src/host/world.rs)用最高位标记 NPC，并通过 [map_story_fleet_result](../crates/race-engine/src/session_api/map_and_actors.rs) 写入 `participants.story`。[参与者](../crates/race-engine/src/world/scene/participants.rs)在有车队 ID 时直接读姿态和表现输入，[小窗](../crates/race-host/src/host/world/insets.rs)也直接取车队姿态。保留这些入口及最高位标记。单独核对缺少 ID 时的回退和[镜头](../crates/race-engine/src/camera_owner.rs)、[旗帜](../crates/race-engine/src/world/scene/flag.rs)、[HUD 标记](../crates/race-engine/src/hud/scene/mod.rs)、[回放发送](../crates/race-engine/src/replay/sender.rs)经[会话查询](../crates/race-engine/src/race/lifecycle/mod.rs)或[世界查询](../crates/race-engine/src/race/lifecycle/orchestrator/mod.rs)找车队的分支。若仍有输入来源，先改用明确的车队 ID。检查无车队、首帧和重开后的表现。
-2. **B5.8.4 再移除旧调度。** 迁完上表断言并确认旧句柄没有读取者后，清理绑定解析、阶段回调和仅供它们使用的观测缓存。保留共享行驶、路线、碰撞、课程算法及[多人](../crates/race-engine/src/race/multiplayer/mod.rs)仍在使用的车辆协调器。用[剧情实包测试](../crates/race-host/src/story/outcomes.rs)复核判胜和玩家碰撞。
+2. **B5.8.4 再移除旧调度。** 迁完剩余 4 项课程时序断言并确认旧句柄没有读取者后，清理绑定解析、阶段回调和仅供它们使用的观测缓存。保留共享行驶、路线、碰撞、课程算法及[多人](../crates/race-engine/src/race/multiplayer/mod.rs)仍在使用的车辆协调器。用[剧情实包测试](../crates/race-host/src/story/outcomes.rs)复核判胜和玩家碰撞。
 3. **B6 单独审计课程生命周期。** 保留[驾照目标与教学](../crates/rules/src/lesson.rs)、[课程阶段](../crates/race-engine/src/race/lifecycle_rules/story/phases.rs)及 [Story 测试](../crates/race-engine/src/race/lifecycle_rules/story.rs)中的碰撞失败优先、连续导弹、漂移加速、换位与限时完赛。[检查点和淘汰赛](../crates/rules/src/lifecycle_rules/mod.rs)已由正式剧情直接复用。[结果发布测试](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/sideband_tests.rs)还覆盖重开、单次事件及多人比赛，不能随旧 AI 绑定整组删除。
