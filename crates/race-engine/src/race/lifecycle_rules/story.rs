@@ -14,8 +14,6 @@ pub(super) struct StoryFlags {
     checkpoint_complete: bool,
     knockout_failed: bool,
     knockout_complete: bool,
-    pursuit_failed: bool,
-    pursuit_complete: bool,
     ai_failed: bool,
     goals_met: bool,
     pub(super) magnet_used: bool,
@@ -61,8 +59,6 @@ impl StoryFlags {
             checkpoint_complete: boolean_or_false(&flags["checkpointComplete"]),
             knockout_failed: boolean_or_false(&flags["knockoutFailed"]),
             knockout_complete: boolean_or_false(&flags["knockoutComplete"]),
-            pursuit_failed: boolean_or_false(&flags["pursuitFailed"]),
-            pursuit_complete: boolean_or_false(&flags["pursuitComplete"]),
             ai_failed: boolean_or_false(&flags["aiFailed"]),
             goals_met: boolean_or_false(&flags["goalsMet"]),
             magnet_used: Self::magnet_used(&flags["itemUses"]),
@@ -95,15 +91,7 @@ impl StoryFlags {
 struct LinkedModes {
     checkpoint: Option<CheckpointSnapshot>,
     knockout: Option<KnockoutSnapshot>,
-    pursuit: Option<ChallengerSnapshot>,
     coins: Option<crate::license_coins::CoinObservation>,
-}
-
-#[derive(Default)]
-pub(super) struct LinkedFrame {
-    pub(super) raw_now: f64,
-    pub(super) knockout: Option<KnockoutUpdate>,
-    pub(super) pursuit: Option<Result<ChallengerSample, &'static str>>,
 }
 
 pub(crate) struct DriverStoryFrame {
@@ -112,7 +100,6 @@ pub(crate) struct DriverStoryFrame {
     pub observation: LessonObservation,
     pub speed_booster_used: bool,
     pub knockout: Option<Vec<KnockoutRow>>,
-    pub pursuit: Option<PursuitFrame>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -183,25 +170,8 @@ fn story_wire(
         "lessonState": lesson,
         "checkpointState": modes.checkpoint,
         "knockoutState": modes.knockout,
-        "pursuitState": modes.pursuit,
         "coinState": modes.coins,
     })
-}
-
-impl LinkedFrame {
-    pub(super) fn from_wire(frame: &Value, config: &StoryConfig) -> Self {
-        Self {
-            raw_now: number_or_zero(&frame["rawNowMs"]),
-            knockout: (config.knockout != 0 && !frame["knockoutRows"].is_null()).then(|| {
-                KnockoutUpdate::read(
-                    number_or_zero(&frame["routeProgress"]),
-                    &frame["knockoutRows"],
-                )
-            }),
-            pursuit: (config.pursuit != 0 && !frame["pursuit"].is_null())
-                .then(|| ChallengerSample::read_linked_pursuit(&frame["pursuit"])),
-        }
-    }
 }
 
 pub(crate) struct Story {
@@ -285,7 +255,7 @@ impl Story {
     pub(super) fn limit(&self) -> f64 {
         self.config.limit()
     }
-    pub(super) fn replay(&self) -> Option<u32> {
+    pub(crate) fn replay(&self) -> Option<u32> {
         let start = tick(self.life.state[2]);
         if self.offset() != 0. && start != 0 {
             Some(start.wrapping_sub(self.offset() as i32 as u32))
@@ -294,17 +264,13 @@ impl Story {
         }
     }
     fn elapsed_at(&self) -> u32 {
-        if self.config.pursuit_escape {
-            tick(self.life.state[2])
-        } else {
-            self.replay().unwrap_or(tick(self.life.state[2]))
-        }
+        self.replay().unwrap_or(tick(self.life.state[2]))
     }
     pub(super) fn info(&self) -> StoryInfo {
         StoryInfo {
             offset: self.offset(),
             replay_at_ms: self.replay(),
-            elapsed_at_ms: self.elapsed_epoch(),
+            elapsed_at_ms: self.replay(),
             current_time_limit: self.limit(),
         }
     }
@@ -326,13 +292,6 @@ impl Story {
             modes: self.linked_modes.clone(),
         }
     }
-    pub(crate) fn elapsed_epoch(&self) -> Option<u32> {
-        if self.config.pursuit_escape {
-            None
-        } else {
-            self.replay()
-        }
-    }
     pub(crate) fn driver_bindings(&self) -> DriverRuleBindings {
         self.config.driver_bindings()
     }
@@ -340,7 +299,7 @@ impl Story {
         &mut self,
         world: &mut C,
     ) -> Result<(), RuntimeError> {
-        self.refresh_links(world, LinkedFrame::default())
+        self.refresh_links(world, None)
     }
     pub(crate) fn step_resident<C: crate::race_modes::ModeContext>(
         &mut self,
@@ -348,27 +307,15 @@ impl Story {
         frame: DriverStoryFrame,
         prelude: bool,
     ) -> Result<Vec<StoryAction>, RuntimeError> {
-        let links = if prelude {
-            LinkedFrame::default()
+        let knockout = if prelude || self.config.knockout == 0 {
+            None
         } else {
-            LinkedFrame {
-                raw_now: frame.timing.raw_now,
-                knockout: if self.config.knockout == 0 {
-                    None
-                } else {
-                    frame.knockout.map(|rows| KnockoutUpdate {
-                        lap: frame.timing.progress,
-                        rows: (2..=8).contains(&rows.len()).then_some(rows),
-                    })
-                },
-                pursuit: if self.config.pursuit == 0 {
-                    None
-                } else {
-                    frame.pursuit.map(ChallengerSample::from_driver)
-                },
-            }
+            frame.knockout.map(|rows| KnockoutUpdate {
+                lap: frame.timing.progress,
+                rows: (2..=8).contains(&rows.len()).then_some(rows),
+            })
         };
-        self.refresh_links(world, links)?;
+        self.refresh_links(world, knockout)?;
         let flags = self.linked_flags(StoryFlags {
             speed_booster_used: frame.speed_booster_used,
             ..Default::default()
@@ -453,7 +400,7 @@ impl Story {
     pub(super) fn refresh_links<C: crate::race_modes::ModeContext>(
         &mut self,
         world: &mut C,
-        frame: LinkedFrame,
+        update: Option<KnockoutUpdate>,
     ) -> Result<(), RuntimeError> {
         let checkpoint = self.config.checkpoint;
         if checkpoint != 0 {
@@ -468,7 +415,7 @@ impl Story {
             let Owner::Knockout(owner) = world.linked_rule(knockout)? else {
                 return Err(err("Foreign native knockout binding"));
             };
-            if let Some(update) = frame.knockout {
+            if let Some(update) = update {
                 owner.apply_update(update, false)?;
             }
             self.linked_modes.knockout = Some(owner.diagnostics());
@@ -476,19 +423,6 @@ impl Story {
         let coins = self.config.coins;
         if coins != 0 {
             self.linked_modes.coins = Some(world.coin_observation(coins)?);
-        }
-        let pursuit = self.config.pursuit;
-        if pursuit != 0 {
-            let sample = frame.pursuit.transpose().map_err(err)?;
-            let Owner::Challenger(owner) = world.linked_rule(pursuit)? else {
-                return Err(err("Foreign native pursuit binding"));
-            };
-            if let Some(sample) = sample {
-                let start = self.replay().unwrap_or(tick(self.life.state[2]));
-                let time = self.base(4, &[frame.raw_now])?.0;
-                owner.advance_linked(tick(time), start, &sample)?;
-            }
-            self.linked_modes.pursuit = Some(owner.diagnostics());
         }
         Ok(())
     }
@@ -503,10 +437,6 @@ impl Story {
         }
         if let Some(state) = &self.linked_modes.coins {
             flags.coins_used = state.used_count();
-        }
-        if let Some(state) = &self.linked_modes.pursuit {
-            flags.pursuit_failed = state.current_state == 4;
-            flags.pursuit_complete = state.current_state == 3;
         }
         flags
     }
@@ -526,7 +456,7 @@ impl Story {
         world: &mut C,
         request: StoryRequest<'_>,
     ) -> Result<StoryReply<'_>, RuntimeError> {
-        self.refresh_links(world, request.links)?;
+        self.refresh_links(world, request.knockout)?;
         let flags = self.linked_flags(request.flags);
         match request.command {
             StoryCommand::LapReset => {
@@ -684,14 +614,12 @@ mod observation_tests {
             }),
         )
         .unwrap();
-        let frame = LinkedFrame::from_wire(
-            &json!({
-                "routeProgress": 2, "knockoutRows": [{"id": 0, "lap": 2}, {"id": 1, "lap": 1}],
-            }),
-            &story.config,
-        );
+        let wire = json!({"op":"tick", "frame":{
+            "routeProgress": 2, "knockoutRows": [{"id": 0, "lap": 2}, {"id": 1, "lap": 1}],
+        }});
+        let request = StoryRequest::read(&wire, &story.config);
         story
-            .refresh_links(&mut LegacyModeContext(&mut world), frame)
+            .refresh_links(&mut LegacyModeContext(&mut world), request.knockout)
             .unwrap();
         let checkpoint_state = invoke(&mut world, checkpoint, &json!({"op":"snapshot"}))
             .unwrap()
@@ -777,7 +705,6 @@ mod observation_tests {
                             ),
                             speed_booster_used: false,
                             knockout: None,
-                            pursuit: None,
                         },
                         prelude,
                     )
@@ -902,7 +829,6 @@ mod license_contact_tests {
                         observation: LessonObservation::from_driver(false, true, false, 8., 0.),
                         speed_booster_used: used,
                         knockout: None,
-                        pursuit: None,
                     },
                     false,
                 )

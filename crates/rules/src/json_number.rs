@@ -9,16 +9,6 @@ pub fn u32(value: &Value) -> Option<u32> {
         .then_some(value as u32)
 }
 
-pub(crate) fn deserialize_u32<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u32, D::Error> {
-    use serde::Deserialize;
-    let number = Value::deserialize(input)?;
-    if let Some(value) = u32(&number) {
-        return Ok(value);
-    }
-    // Keep serde's error for wrong types and out-of-range integers.
-    u32::deserialize(number).map_err(serde::de::Error::custom)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

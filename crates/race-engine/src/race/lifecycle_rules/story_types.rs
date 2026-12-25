@@ -47,12 +47,9 @@ pub(super) struct StoryConfig {
     checkpoint_bonus: f64,
     time_attack_checkpoint: bool,
     pub collision_limit: f64,
-    pub pursuit_escape: bool,
-    pub has_pursuit: bool,
     pub checkpoint: u32,
     pub knockout: u32,
     pub coins: u32,
-    pub pursuit: u32,
     pub lesson: f64,
     pub hints: BTreeMap<String, String>,
     driver: DriverRuleBindings,
@@ -62,22 +59,18 @@ pub(super) struct StoryConfig {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct DriverRuleBindings {
-    pub offset: f64,
     pub checkpoint: u64,
     pub knockout: u64,
     pub coins: u64,
-    pub pursuit: u64,
 }
 
 impl DriverRuleBindings {
     pub(crate) fn from_wire(value: &Value) -> Self {
         let handle = |key| value[key].as_u64().unwrap_or(0);
         Self {
-            offset: number_or_zero(&value["offset"]),
             checkpoint: handle("checkpointHandle"),
             knockout: handle("knockoutHandle"),
             coins: handle("coinsHandle"),
-            pursuit: handle("pursuitHandle"),
         }
     }
 }
@@ -86,7 +79,6 @@ enum StoryBinding {
     Checkpoint,
     Knockout,
     Coins,
-    Pursuit,
 }
 
 impl StoryBinding {
@@ -95,7 +87,6 @@ impl StoryBinding {
             "checkpointHandle" => Self::Checkpoint,
             "knockoutHandle" => Self::Knockout,
             "coinsHandle" => Self::Coins,
-            "pursuitHandle" => Self::Pursuit,
             _ => return None,
         })
     }
@@ -105,7 +96,6 @@ impl StoryBinding {
             Self::Checkpoint => (&mut config.checkpoint, &mut config.driver.checkpoint),
             Self::Knockout => (&mut config.knockout, &mut config.driver.knockout),
             Self::Coins => (&mut config.coins, &mut config.driver.coins),
-            Self::Pursuit => (&mut config.pursuit, &mut config.driver.pursuit),
         };
         *resident_slot = resident;
         *driver_slot = driver;
@@ -118,8 +108,6 @@ enum StoryConfigChange {
     CheckpointBonus(f64),
     TimeAttackCheckpoint(bool),
     CollisionLimit(f64),
-    PursuitEscape(bool),
-    HasPursuit(bool),
     Binding {
         kind: StoryBinding,
         resident: u32,
@@ -133,15 +121,12 @@ enum StoryConfigChange {
 impl StoryConfigChange {
     fn read(key: &str, value: &Value) -> Self {
         let numeric = || value.as_f64().unwrap_or(0.);
-        let flag = || value.as_bool().unwrap_or(false);
         match key {
             "offset" => Self::Offset(numeric()),
             "timeLimit" => Self::TimeLimit(numeric()),
             "checkpointBonus" => Self::CheckpointBonus(numeric()),
             "checkpointKind" => Self::TimeAttackCheckpoint(value.as_str() == Some("TimeAttack")),
             "collisionLimit" => Self::CollisionLimit(numeric()),
-            "pursuitEscape" => Self::PursuitEscape(flag()),
-            "hasPursuit" => Self::HasPursuit(flag()),
             "lessonHandle" => Self::Lesson(numeric()),
             "hints" => Self::Hints(
                 value
@@ -205,16 +190,11 @@ impl StoryConfig {
         for entry in patch.entries {
             use StoryConfigChange::*;
             match entry.change {
-                Offset(offset) => {
-                    self.offset = offset;
-                    self.driver.offset = offset;
-                }
+                Offset(offset) => self.offset = offset,
                 TimeLimit(limit) => self.time_limit = limit,
                 CheckpointBonus(bonus) => self.checkpoint_bonus = bonus,
                 TimeAttackCheckpoint(enabled) => self.time_attack_checkpoint = enabled,
                 CollisionLimit(limit) => self.collision_limit = limit,
-                PursuitEscape(enabled) => self.pursuit_escape = enabled,
-                HasPursuit(enabled) => self.has_pursuit = enabled,
                 Binding {
                     kind,
                     resident,
@@ -277,7 +257,7 @@ mod config_tests {
     fn config_keeps_both_handle_conversions_and_raw_diagnostics() {
         let wire = json!({
             "offset":-0.0, "checkpointHandle":4294967296_u64, "knockoutHandle":7.75,
-            "coinsHandle":-1, "pursuitHandle":5,
+            "coinsHandle":-1,
             "diagnostic":{"velocity":-0.0,"empty":null}, "hints":{"corner":"begin","bad":13},
             "timeLimit":500, "checkpointKind":"TimeAttack", "checkpointBonus":10
         });
@@ -290,7 +270,6 @@ mod config_tests {
         assert_eq!(config.coins, 0);
         assert_eq!(driver.coins, 0);
         assert_eq!(config.offset.to_bits(), (-0.0_f64).to_bits());
-        assert_eq!(driver.offset.to_bits(), (-0.0_f64).to_bits());
         assert_eq!(
             config.hints,
             BTreeMap::from([("corner".into(), "begin".into())])

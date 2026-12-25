@@ -1,6 +1,6 @@
 use super::story_types::Bindings;
 use super::{
-    boolean_or_false, number_or_zero, text_or_empty, tick, LessonObservation, LinkedFrame,
+    boolean_or_false, number_or_zero, text_or_empty, tick, KnockoutUpdate, LessonObservation,
     StoryAction, StoryConfig, StoryFlags, StoryFrame,
 };
 use serde::Serialize;
@@ -142,7 +142,7 @@ pub(super) enum StoryCommand<'a> {
 }
 
 pub(super) struct StoryRequest<'a> {
-    pub links: LinkedFrame,
+    pub knockout: Option<KnockoutUpdate>,
     pub flags: StoryFlags,
     pub command: StoryCommand<'a>,
 }
@@ -152,11 +152,15 @@ impl<'a> StoryRequest<'a> {
         let op = text_or_empty(&wire["op"]);
         let time = number_or_zero(&wire["time"]);
         let frame = &wire["frame"];
-        let links = if matches!(op, "tick" | "racing") {
-            LinkedFrame::from_wire(frame, config)
-        } else {
-            LinkedFrame::default()
-        };
+        let knockout = (matches!(op, "tick" | "racing")
+            && config.knockout != 0
+            && !frame["knockoutRows"].is_null())
+        .then(|| {
+            KnockoutUpdate::read(
+                number_or_zero(&frame["routeProgress"]),
+                &frame["knockoutRows"],
+            )
+        });
         let command = match op {
             "lap-reset" => StoryCommand::LapReset,
             "lap-capture" => StoryCommand::LapCapture,
@@ -213,7 +217,7 @@ impl<'a> StoryRequest<'a> {
             _ => StoryCommand::Unknown,
         };
         Self {
-            links,
+            knockout,
             flags: StoryFlags::from_wire(&wire["flags"]),
             command,
         }

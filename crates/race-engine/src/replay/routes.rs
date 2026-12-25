@@ -1,6 +1,9 @@
 use super::{error, input, Answer};
 use bevy::prelude::*;
-use openkart_simulation::{app_runtime::{with_kernel, Kernel}, race_driver::RoutePresentation};
+use openkart_simulation::{
+    app_runtime::{with_kernel, Kernel},
+    race_driver::RoutePresentation,
+};
 use serde::Serialize;
 use serde_json::json;
 #[derive(Clone, Copy, Serialize)]
@@ -69,9 +72,6 @@ pub(super) struct Routes {
 impl Routes {
     pub(super) fn binding(&self) -> (u32, u32) {
         (self.session, self.actor)
-    }
-    pub(super) fn position(&self) -> Option<[f64; 3]> {
-        self.previous
     }
     pub(super) fn new(
         world: &mut World,

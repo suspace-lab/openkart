@@ -7,7 +7,7 @@
 | 路径 | 入口和状态归属 | 复用边界 |
 | --- | --- | --- |
 | 单人计时和正式剧情 | [SimulationParams::advance](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs) 在未绑定旧规则时使用 `TimeTrial`。原生客户端经 [RaceField::drive](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs) 进入 [resident::advance](../crates/race-engine/src/race/lifecycle/orchestrator/resident.rs) | 正式剧情先推进玩家，再由 [Mission::update](../crates/race-host/src/story.rs) 驱动 NPC、处理道具和判胜 |
-| 显式绑定的旧课程 | 仅在 `life.rule` 存在时使用 [rule_driver::native::Rules](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs) | 处理有效时钟、关卡动作和判胜。B5.8.4 已移除车队绑定和分阶段 NPC 调度 |
+| 显式绑定的旧课程 | 仅在 `life.rule` 存在时使用 [rule_driver::native::Rules](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs) | 处理有效时钟、关卡动作和判胜。已移除车队绑定、分阶段 NPC 调度和旧追逐绑定 |
 | 同场多车与房间 | [grid](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs) 收齐同一时刻的车手输入，共享本步时间采样，逐车调用 resident::advance | 每辆车各自持有驾驶和物理状态。同场车辆的配对、道具互动和比赛结果另行处理 |
 | 多人生命周期 | [advance_multiplayer](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs) 经 dispatch_multiplayer_edge 和 [DrivingKernel](../crates/race-engine/src/race/multiplayer/mod.rs) 推进 | 保留排期、提前起跑、终点、特殊能力和同伴快照的处理顺序。与单人共用按键解码及车辆协调器 |
 | 独立数值模拟 | [SimSession::advance_frame](../crates/simulation/src/session.rs) 从 ControlInput 构造车辆输入，自己持有路线和碰撞环境 | 直接调用同一套 outer_frame::advance_in。这里不负责剧情判定或多人状态 |
@@ -358,7 +358,7 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 
 ## B6.3.3.3　正式剧情追逐与逃脱
 
-**[Pursuit](../crates/rules/src/lifecycle_rules/pursuit.rs) 是正式剧情 Tracing 和 Escape 的唯一判胜入口。** [Mission::update](../crates/race-host/src/story.rs) 每个模拟修订只处理一次，由 [StoryPursuit](../crates/race-host/src/story/pursuit.rs) 采样并记录核心返回的原因、胜负和本车用时。这两类关卡跳过通用超时与过线判定。旧课程的 [Challenger](../crates/rules/src/lifecycle_rules/challenger.rs) 只供旧绑定使用。Shadow 和 KnockOut 沿用各自规则。
+**[Pursuit](../crates/rules/src/lifecycle_rules/pursuit.rs) 是正式剧情 Tracing 和 Escape 的唯一判胜入口。** [Mission::update](../crates/race-host/src/story.rs) 每个模拟修订只处理一次，由 [StoryPursuit](../crates/race-host/src/story/pursuit.rs) 采样并记录核心返回的原因、胜负和本车用时。这两类关卡跳过通用超时与过线判定。Shadow 和 KnockOut 沿用各自规则。
 
 ### 本车名次从哪里来
 
@@ -381,3 +381,15 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 [自动化测试](../crates/rules/src/lifecycle_rules/pursuit/tests.rs)覆盖 14 组边界，包括距离和对象存在性 4 组、追逐 3 组、逃脱 3 组、过线冲突 1 组、时限与发布 3 组。另测发车切换、重开和排名比较。
 
 [P3563 实包回归](../crates/race-host/src/story/outcomes.rs)用真实关卡和录像加载比赛，脚本控制本车观测。`story_p3563_outcomes` 包含 4 个追逐和 4 个逃脱关卡，桌面特性开启时重开比对完整报告。`story_p3563_pursuit_launch_and_delayed_failure` 专测倒计时、零毫秒发车、同一步去重、发车即领先、追逐失联、提前逃脱和公共起跑后的延迟失败。原版依据为 P3563 静态核对。实包回归验证 OpenKart 接入，不代表原客户端实测。
+
+## B6.3.4.2　旧课程 Challenger 已退役
+
+以 `ddd34a5` 为删除前基线。仓库内没有正式比赛创建或绑定旧 `challenger-lifecycle`。已删除该模式、回调状态机、追逐句柄、追逐专属回放采样和课程判胜中的追逐标志。正式剧情保持以下分工。
+
+| 行为 | 现有入口与边界 |
+| --- | --- |
+| Tracing、Escape | 上节的 [Pursuit](../crates/rules/src/lifecycle_rules/pursuit.rs) 负责判胜。对手先过线本身不直接判负。将来若支持独立挑战者模式，需单独处理本车未过线时对手先过线的情况 |
+| Shadow | [关卡装载和判胜](../crates/race-host/src/story.rs)继续将配置偏移用于录像采样和时限换算，再按通用过线、超时规则判胜。偏移修正留到 B6.3.4.3 |
+| 录像与淘汰赛 | [回放路线](../crates/race-engine/src/replay/routes.rs)仍推进录像。[旧课程驱动](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs)仍通过 `route_state` 读取淘汰赛数据并按 `rank_rows` 排名。正式剧情淘汰赛见 B6.3.1 |
+
+[赛道准入](../crates/resources/src/track_admission/mod.rs)中的 `challenger` 是资源分类，继续保留。旧协议测试去向和剩余课程覆盖见[课程规则清单](course-rules.zh-CN.md)。

@@ -1,5 +1,4 @@
 //! CPU race objectives and shared access to the simulation during a mode step.
-pub mod challenger;
 pub mod checkpoint;
 pub mod knockout;
 pub mod pursuit;

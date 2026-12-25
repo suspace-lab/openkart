@@ -316,16 +316,14 @@ fn linked_completion_still_requires_the_objective_and_no_failure() {
             knockout_complete: true,
             ..crossing()
         },
-        CourseFrame {
-            pursuit_complete: true,
-            has_pursuit: true,
-            limit_ms: 1.,
-            ..crossing()
-        },
     ] {
         frame.progress = 0.;
+        frame.limit_ms = 1000.;
         assert_eq!(frame.decide(Some(&objective), met), Ok(PASS));
         assert_eq!(frame.decide(Some(&objective), Input::default()), Ok(FAIL));
+        frame.limit_ms = 999.;
+        assert_eq!(frame.decide(Some(&objective), met), Ok(FAIL));
+        frame.limit_ms = 0.;
         frame.ai_failed = true;
         assert_eq!(frame.decide(Some(&objective), met), Ok(FAIL));
     }
@@ -336,10 +334,6 @@ fn linked_completion_still_requires_the_objective_and_no_failure() {
         },
         CourseFrame {
             knockout_failed: true,
-            ..crossing()
-        },
-        CourseFrame {
-            pursuit_failed: true,
             ..crossing()
         },
     ] {

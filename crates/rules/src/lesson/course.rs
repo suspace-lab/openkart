@@ -12,13 +12,10 @@ pub struct CourseFrame {
     pub limit_ms: f64,
     pub collision_limit: f64,
     pub crash_count: Option<f64>,
-    pub has_pursuit: bool,
     pub checkpoint_failed: bool,
     pub checkpoint_complete: bool,
     pub knockout_failed: bool,
     pub knockout_complete: bool,
-    pub pursuit_failed: bool,
-    pub pursuit_complete: bool,
     pub ai_failed: bool,
     pub progress: f64,
     pub threshold: f64,
@@ -78,13 +75,11 @@ impl CourseFrame {
         let failed = crashed
             || self.checkpoint_failed
             || self.knockout_failed
-            || self.pursuit_failed
             || self.ai_failed
-            || !self.has_pursuit && self.limit_ms > 0. && elapsed_ms as f64 > self.limit_ms;
+            || self.limit_ms > 0. && elapsed_ms as f64 > self.limit_ms;
         if failed
             || self.checkpoint_complete
             || self.knockout_complete
-            || self.pursuit_complete
             || self.progress > self.threshold
         {
             Ok(Finish {

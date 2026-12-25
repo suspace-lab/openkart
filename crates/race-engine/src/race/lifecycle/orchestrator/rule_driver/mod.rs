@@ -21,7 +21,6 @@ struct BindingConfig {
     surfaces: Vec<String>,
     #[serde(default)]
     ghosts: Vec<Ghost>,
-    pursuit_ghost: Option<u32>,
     #[serde(default)]
     defer_admission: bool,
 }

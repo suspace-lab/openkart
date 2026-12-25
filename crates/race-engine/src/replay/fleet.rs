@@ -33,13 +33,6 @@ impl FleetParams<'_, '_> {
             None => Err("Released native ghost route"),
         }
     }
-    pub fn route_pose(&self, id: u32) -> Option<[f64; 3]> {
-        let handle = self.route_handle(id).ok()?;
-        let state = self.routes.get(handle.entity).ok()?;
-        (state.id == id && state.world == self.world)
-            .then(|| state.route.position())
-            .flatten()
-    }
     pub fn route_state<K: openkart_simulation::app_runtime::Kernel>(
         &mut self,
         id: u32,
@@ -54,20 +47,6 @@ impl FleetParams<'_, '_> {
             return None;
         }
         kernel.route(|phase| phase.replay_state(handle.actor)).ok()
-    }
-    pub fn advance_route<K: openkart_simulation::app_runtime::Kernel>(
-        &mut self,
-        id: u32,
-        time: f64,
-        kernel: &mut K,
-    ) -> Result<[f64; 9], RuntimeError> {
-        self.with_route(id, kernel, |route, playback, active, kernel| {
-            let state = route.advance_playback(kernel, playback, active, Some(time))?;
-            if !state.route.into_iter().all(f64::is_finite) {
-                return Err(error("Invalid remote motion snapshot"));
-            }
-            Ok(state.route)
-        })
     }
     pub(crate) fn route_command<K: openkart_simulation::app_runtime::Kernel>(
         &mut self,

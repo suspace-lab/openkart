@@ -1,12 +1,9 @@
-//! Shared story/license/challenger lifecycle rules; host/app callbacks execute
+//! Shared story/license lifecycle rules; host/app callbacks execute
 //! returned effects, and return observations at the original synchronous seams.
 mod story;
 use crate::race_modes::{Lesson, LessonAction, LessonObservation};
 use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
-pub(crate) use openkart_rules::lifecycle_rules::challenger::{
-    Challenger, ChallengerSample, ChallengerSnapshot, PursuitFrame,
-};
 pub(crate) use openkart_rules::lifecycle_rules::checkpoint::{
     Checkpoint, CheckpointSnapshot, CheckpointSurface,
 };
@@ -14,7 +11,6 @@ pub(crate) use openkart_rules::lifecycle_rules::knockout::{
     Knockout, KnockoutRow, KnockoutSnapshot, KnockoutUpdate,
 };
 use openkart_rules::lifecycle_rules::{
-    challenger::{ChallengerConfig, ChallengerRequest},
     checkpoint::{CheckpointConfig, CheckpointRequest},
     knockout::{KnockoutConfig, KnockoutRequest},
 };
@@ -33,7 +29,6 @@ fn err(value: impl ToString) -> RuntimeError {
     RuntimeError::message(&value.to_string())
 }
 pub(crate) enum Owner {
-    Challenger(Challenger),
     Story(Story),
     Checkpoint(Checkpoint),
     Knockout(Knockout),
@@ -49,10 +44,6 @@ impl Owner {
                 .map(Knockout::new)
                 .map(Self::Knockout)
                 .map_err(err),
-            "challenger-lifecycle" => ChallengerConfig::from_wire(v)
-                .map(Challenger::new)
-                .map(Self::Challenger)
-                .map_err(err),
             "story-lifecycle" | "license-lifecycle" | "time-attack-lifecycle" => {
                 Ok(Self::Story(Story::new(StoryInit::read(kind, v)?)))
             }
@@ -67,7 +58,6 @@ impl Owner {
     }
     pub fn snapshot(&self) -> Value {
         match self {
-            Self::Challenger(c) => json!(c.diagnostics()),
             Self::Story(s) => s.snapshot(),
             Self::Checkpoint(c) => json!(c.diagnostics()),
             Self::Knockout(k) => json!(k.diagnostics()),
@@ -85,10 +75,6 @@ impl Owner {
             return Ok(self.snapshot());
         }
         match self {
-            Self::Challenger(c) => c
-                .apply(ChallengerRequest::from_wire(cmd))
-                .map(|reply| json!(reply))
-                .map_err(err),
             Self::Story(s) => s.command(world, cmd),
             Self::Checkpoint(c) => c
                 .apply(CheckpointRequest::from_wire(cmd))

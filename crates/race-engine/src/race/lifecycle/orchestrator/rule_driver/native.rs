@@ -3,8 +3,7 @@
 use super::super::resident::{self, PreparedFrame, RaceRules, State, WorldStep};
 use super::*;
 use crate::lifecycle_rules::{
-    CheckpointSurface, DriverStoryFrame, KnockoutRow, LessonDisplay, PursuitFrame, Story,
-    StoryFrame,
+    CheckpointSurface, DriverStoryFrame, KnockoutRow, LessonDisplay, Story, StoryFrame,
 };
 use crate::race_modes::{LessonAction, LessonObservation, ModeKernel};
 use openkart_simulation::race_driver::DriverKernel;
@@ -59,11 +58,10 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
         input: &[f64],
         sensors: bool,
     ) -> Result<DriverStoryFrame, RuntimeError> {
-        let (route, total, body, crashes, speed, left_course) = numerical(|| {
+        let (route, total, crashes, speed, left_course) = numerical(|| {
             Ok((
                 driver.route()?,
                 driver.kernel().buffer(3, 5, 0, 122, 1, None)?[0],
-                driver.kernel().buffer(1, 0, 0, 0, 3, None)?,
                 driver.kernel().buffer(1, 0, 0, 49, 1, None)?[0],
                 driver.kernel().buffer(1, 0, 0, 84, 1, None)?[0],
                 driver.kernel().physics(|phase| Ok(phase.left_course()))?,
@@ -90,7 +88,6 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
             ),
             speed_booster_used: numerical(|| driver.has_used_speed_booster())?,
             knockout: None,
-            pursuit: None,
         };
         let rule = life.rule.as_ref().unwrap();
         if sensors && rule.bindings.knockout != 0 {
@@ -128,39 +125,6 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
                     })
                     .collect(),
             );
-        }
-        if sensors && rule.bindings.pursuit != 0 {
-            let handle = rule
-                .config
-                .pursuit_ghost
-                .ok_or_else(|| error("Native pursuit replay binding missing"))?;
-            let effective = life.effective(core::number_word(raw));
-            let base = life
-                .word(2)
-                .wrapping_sub(rule.bindings.offset as i32 as u32);
-            self.replay.advance_route(
-                handle,
-                effective.wrapping_sub(base).wrapping_add(7000) as f64,
-                driver.kernel(),
-            )?;
-            let state = self
-                .replay
-                .route_state(handle, driver.kernel())
-                .ok_or_else(|| error("Native pursuit route missing"))?;
-            let opponent = self
-                .replay
-                .route_pose(handle)
-                .ok_or_else(|| error("Native pursuit pose missing"))?;
-            let ranks = crate::replay_runtime::rank_rows(&[(1, 0., state[4]), (0, 0., route[4])]);
-            result.pursuit = Some(PursuitFrame {
-                local_rank: ranks.iter().find(|row| row.0 == 0).unwrap().2 - 1,
-                local_finished: route[1] > total,
-                opponent_finished: state[1] > total,
-                opponent_valid: true,
-                collision_count: 0,
-                local_position: [body[0], -body[2], body[1]],
-                opponent_position: [opponent[0], -opponent[2], opponent[1]],
-            });
         }
         Ok(result)
     }
@@ -229,7 +193,7 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
                 resident::view(life.clock, driver, time, &[])
             }
         })?;
-        let observed_epoch = self.refresh_story(life, driver, |story| Ok(story.elapsed_epoch()))?;
+        let observed_epoch = self.refresh_story(life, driver, |story| Ok(story.replay()))?;
         out.life = life.state;
         let epoch = observed_epoch.map(f64::from).unwrap_or(life.state[2]);
         out.elapsed = if life.state[3] != 0. {
@@ -298,7 +262,7 @@ type Surface = (f64, openkart_simulation::race_driver::RouteEvent, f64, f64);
 impl<K: core::Kernel> RaceRules<K> for Rules<'_, '_, '_, '_, '_, '_> {
     type Error = RuntimeError;
     type Events = Vec<Surface>;
-    // A time limit, lesson or pursuit can finish without a physical gate.
+    // A time limit or lesson can finish without a physical gate.
     const GATE_FINISH: bool = false;
     const OBSERVE_BEFORE_RECORDING: bool = false;
     fn sample(

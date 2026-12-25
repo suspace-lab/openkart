@@ -243,8 +243,7 @@ pub fn create_packed(
         "lte" => Mode::Lte(crate::race_mode_physics::Lte::default()),
         "maze-spectator" => Mode::Maze(Maze::default()),
         "slipstream" => Mode::Slipstream(crate::race_slipstream::Slipstream::new(&v)?),
-        "challenger-lifecycle"
-        | "time-attack-lifecycle"
+        "time-attack-lifecycle"
         | "story-lifecycle"
         | "license-lifecycle"
         | "story-checkpoint"
