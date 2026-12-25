@@ -382,6 +382,29 @@ fn append_overlay_hud_nodes(
                 ));
             }
         }
+        // P3563 F8A956/F8AA02 uses the full slot, independent of the item
+        // inset, reordering motion and custom frame texture.
+        let lock_uv = crate::SlotDefinitions::modern();
+        let uv = if index == 0 {
+            lock_uv.current
+        } else {
+            lock_uv.reserve
+        }
+        .uv_pixels;
+        for art in crate::slots::LockArt::ALL {
+            slot_children.push(hud_xml_node(
+                "Panel",
+                &[
+                    ("name", &format!("openkartSlot{index}_{}", art.asset())),
+                    ("windowRect", &hud_rect_string(layout.frame)),
+                    ("uvRect", &hud_rect_string(uv)),
+                    ("texture", &format!("openkart_{}", art.asset())),
+                    ("visible", "false"),
+                    ("alphaBlend", "true"),
+                ],
+                Vec::new(),
+            ));
+        }
         slot_nodes.extend(slot_children);
     }
     children.push(hud_xml_node(
@@ -1426,6 +1449,8 @@ pub fn build_solo_hud_document_with_ghost_count(
         .collect();
     let slot_icons: Vec<SlotIconNodes> = (0..3)
         .map(|i| SlotIconNodes {
+            locks: crate::slots::LockArt::ALL
+                .map(|art| builder.first_named(&format!("openkartSlot{i}_{}", art.asset()))),
             item6: builder.first_named(&format!("openkartSlot{i}Item6")),
             item14: builder.first_named(&format!("openkartSlot{i}Item14")),
             item_disabled6: builder.first_named(&format!("openkartSlot{i}Itemd6")),

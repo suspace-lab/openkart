@@ -31,6 +31,79 @@ impl PhaseEvent {
         now.saturating_sub(self.time) <= if retained { 6000 } else { 500 }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LockArt {
+    Freeze,
+    Pumpkin,
+    Talisman,
+}
+
+/// A sampled overlay, including its invisible blink frames. Never gates input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotLockView {
+    pub art: LockArt,
+    pub covered: [bool; 3],
+    pub opacity: u8,
+}
+
+impl Inventory {
+    fn lock_view(&self, seat: usize, casts: &[Cast], now: u32) -> Option<SlotLockView> {
+        let (art, entered) = self.lock_face?;
+        let locked = self.slot_locks.active();
+        let talisman = self.talisman_until.is_some();
+        // F8B928 starts the blink only on the final display release. Read the
+        // actual post phases so steering escapes and skipped frames agree.
+        let mut release = None;
+        for cast in casts
+            .iter()
+            .filter(|c| c.target == seat && c.hit && c.end > now)
+        {
+            let Some(item) = Item::parse(&cast.name) else {
+                continue;
+            };
+            let tail = if locked && item.locks_slots() {
+                2000
+            } else if talisman && item == Item::Talisman {
+                500
+            } else {
+                continue;
+            };
+            let at = if cast.phase == "post" {
+                cast.end.saturating_sub(tail).max(cast.impact)
+            } else if matches!(cast.phase, "hit" | "escape") {
+                cast.end
+            } else {
+                continue;
+            };
+            release = Some(release.unwrap_or(0).max(at));
+        }
+        let opacity = if let Some(elapsed) = now.checked_sub(release?) {
+            let duration = if art == LockArt::Talisman { 500 } else { 2000 };
+            if elapsed >= duration || elapsed % 500 < 250 {
+                0
+            } else {
+                255
+            }
+        } else {
+            (now.saturating_sub(entered).min(500) * 255 / 500) as u8
+        };
+        // The local talisman panel also exempts Angel (72BE6A). This affects
+        // the overlay only, never the separate talisman action restriction.
+        let covered = [self.slot, self.reserve[0], self.reserve[1]].map(|item| {
+            if art == LockArt::Talisman {
+                item != Some(Item::Angel)
+            } else {
+                item.is_none_or(|item| self.slot_locks.blocks(item))
+            }
+        });
+        Some(SlotLockView {
+            art,
+            covered,
+            opacity,
+        })
+    }
+}
+
 /// Self-contained live stages and a short phase history survive skipped network
 /// frames. The pack, geometry and physics controllers stay local.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -51,9 +124,14 @@ pub struct ItemView {
     pub scanned: Vec<Vec<f64>>,
     /// Ordinary HUD icons and lock flags. Scans use the actual inventory.
     pub slots: Vec<([f64; 3], [bool; 3])>,
+    #[serde(default, skip_serializing_if = "no_locks")]
+    pub slot_locks: [Option<SlotLockView>; 8],
     /// One visible acquisition icon per driver, sampled at the snapshot time.
     #[serde(default, skip_serializing_if = "no_pickups")]
     pub pickups: [Option<u8>; 8],
+}
+fn no_locks(locks: &[Option<SlotLockView>; 8]) -> bool {
+    locks.iter().all(Option::is_none)
 }
 fn no_pickups(pickups: &[Option<u8>; 8]) -> bool {
     pickups.iter().all(Option::is_none)
@@ -114,6 +192,7 @@ impl ItemView {
             && self.now == step.saturating_sub(1).saturating_mul(TICK_MS)
             && self.slots.len() == count
             && count <= 8
+            && self.slot_locks[count..].iter().all(Option::is_none)
             && self.pickups[count..].iter().all(Option::is_none)
             && self.slots.iter().all(|s| {
                 s.0.iter()
@@ -184,6 +263,9 @@ impl ItemState {
             .collect();
         ItemView {
             now: self.now,
+            slot_locks: std::array::from_fn(|i| {
+                self.cars.get(i)?.lock_view(i, &self.casts, self.now)
+            }),
             balloons,
             capacity: self.capacity,
             allies: self.allies,

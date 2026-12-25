@@ -60,6 +60,7 @@ pub struct HudInput {
     pub gauge_ratio: f64,
     pub slots: [f64; 3],
     pub slot_disabled: [bool; 3],
+    pub slot_lock: Option<crate::slots::SlotLockOverlay>,
     pub gauge_full: bool,
     pub slot_reordered: bool,
     pub slot_window_start_ms: f64,
@@ -86,6 +87,7 @@ impl Default for HudInput {
             gauge_ratio: 0.0,
             slots: [-1.0; 3],
             slot_disabled: [false; 3],
+            slot_lock: None,
             gauge_full: false,
             slot_reordered: false,
             slot_window_start_ms: -1.,
@@ -193,6 +195,7 @@ fn live_timing_binding_supports_combined_classic_laps_and_the_accepted_clock() {
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct SlotIconNodes {
+    pub locks: [Option<u32>; 3],
     pub item6: Option<u32>,
     pub item14: Option<u32>,
     pub item_disabled6: Option<u32>,
@@ -837,6 +840,35 @@ impl RaceHud {
                 AttributeKind::Visible,
                 (index < slot_count).to_string(),
             );
+            if let Some(row) = self.overlay.slot_icons.get(index) {
+                let active = input
+                    .slot_lock
+                    .filter(|lock| index < slot_count && lock.covered[index] && lock.opacity != 0);
+                for (face, node) in row.locks.into_iter().enumerate() {
+                    let Some(node) = node else { continue };
+                    let lock = active.filter(|lock| lock.art as usize == face);
+                    self.push(
+                        &mut patches,
+                        Some(node),
+                        AttributeKind::Visible,
+                        lock.is_some().to_string(),
+                    );
+                    if let Some(lock) = lock {
+                        self.push(
+                            &mut patches,
+                            Some(node),
+                            AttributeKind::WindowRect,
+                            Self::rect_edges(layouts[index].frame),
+                        );
+                        self.push(
+                            &mut patches,
+                            Some(node),
+                            AttributeKind::Opacity,
+                            (f64::from(lock.opacity) / 255.).to_string(),
+                        );
+                    }
+                }
+            }
             if index >= slot_count {
                 self.update_icons(&mut patches, index, None);
             }
@@ -857,7 +889,9 @@ impl RaceHud {
                 );
             }
             let item = input.slots.get(index).copied().unwrap_or(-1.0);
-            let disabled = input.slot_disabled.get(index).copied().unwrap_or(false);
+            // Keep the inventory face underneath the overlay, even on blink-off frames.
+            let disabled = input.slot_lock.is_none()
+                && input.slot_disabled.get(index).copied().unwrap_or(false);
             let icon = if self.style == HudStyle::Modern && disabled && matches!(item, 6. | 14.) {
                 SlotIcon::Item(if blink { 14 } else { 6 })
             } else {
@@ -1098,6 +1132,59 @@ mod tests {
                 Some("true")
             );
         }
+    }
+
+    #[test]
+    fn lock_overlays_follow_frames_and_preserve_underlying_faces_during_blinks() {
+        use crate::slots::{LockArt, SlotLockOverlay};
+        let (pack, mut overlay) = nodes();
+        overlay.slot_icons[0].locks = [Some(301), Some(302), Some(303)];
+        overlay.slot_icons[1].locks = [Some(311), Some(312), Some(313)];
+        overlay.slot_icons[0].extra_items.insert(11, 304);
+        let layout = DisplayLayout::from_metrics([800, 600], 1., [800., 600.], true);
+        let mut hud = RaceHud::new(HudStyle::Modern, pack, overlay, Vec::new());
+        let mut input = HudInput {
+            slots: [11., 6., -1.],
+            slot_disabled: [true, true, false],
+            slot_count: 2,
+            slot_reordered: true,
+            slot_lock: Some(SlotLockOverlay {
+                art: LockArt::Freeze,
+                covered: [false, true, true],
+                opacity: 255,
+            }),
+            ..Default::default()
+        };
+        let plan = hud.plan(&input, &layout).unwrap();
+        assert_eq!(find(&plan, 304, AttributeKind::Visible), Some("true"));
+        assert_eq!(find(&plan, 301, AttributeKind::Visible), Some("false"));
+        assert_eq!(find(&plan, 120, AttributeKind::Visible), Some("true"));
+        assert_eq!(find(&plan, 311, AttributeKind::Visible), Some("true"));
+        assert_eq!(
+            find(&plan, 311, AttributeKind::WindowRect),
+            Some("24 24 96 96")
+        );
+        input.slot_lock.as_mut().unwrap().opacity = 0;
+        let plan = hud.plan(&input, &layout).unwrap();
+        assert_eq!(find(&plan, 311, AttributeKind::Visible), Some("false"));
+        assert_eq!(find(&plan, 120, AttributeKind::Visible), None);
+        input.slot_lock = Some(SlotLockOverlay {
+            art: LockArt::Pumpkin,
+            covered: [true; 3],
+            opacity: 127,
+        });
+        let plan = hud.plan(&input, &layout).unwrap();
+        assert_eq!(find(&plan, 302, AttributeKind::Visible), Some("true"));
+        assert_eq!(find(&plan, 312, AttributeKind::Visible), Some("true"));
+        assert!(find(&plan, 302, AttributeKind::Opacity)
+            .unwrap()
+            .starts_with("0.49"));
+        input.slot_count = 1;
+        let plan = hud.plan(&input, &layout).unwrap();
+        assert_eq!(find(&plan, 312, AttributeKind::Visible), Some("false"));
+        input.slot_lock = None;
+        let plan = hud.plan(&input, &layout).unwrap();
+        assert_eq!(find(&plan, 302, AttributeKind::Visible), Some("false"));
     }
 
     #[test]

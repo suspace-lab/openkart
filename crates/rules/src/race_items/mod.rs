@@ -34,7 +34,7 @@ pub mod validation;
 mod view;
 pub use draw::Draws;
 pub use icons::slot_icon;
-pub use view::{ItemView, Visible};
+pub use view::{ItemView, LockArt, SlotLockView, Visible};
 pub type Point = [f64; 3];
 use crate::TICK_MS;
 
@@ -592,6 +592,9 @@ pub struct Inventory {
     pub hit_until: u64,
     #[serde(skip_serializing_if = "SlotLocks::empty")]
     slot_locks: SlotLocks,
+    // Presentation only. Keep the latest face even if a shorter cast ends first.
+    #[serde(skip)]
+    lock_face: Option<(LockArt, u32)>,
     // Ex contact immunity expires on the item clock, before the next hit roll.
     #[serde(skip_serializing_if = "Option::is_none")]
     contact_until: Option<u32>,
@@ -656,8 +659,8 @@ impl Inventory {
         self.action_locked(step) || self.slot_locks.blocks(item)
     }
     fn hud(&self, step: u64, now: u32) -> ([f64; 3], [bool; 3], Option<u8>) {
-        let mut slots = [self.slot, self.reserve[0], self.reserve[1]]
-            .map(|s| s.map_or(-1., |i| slot_icon(i.name())));
+        let items = [self.slot, self.reserve[0], self.reserve[1]];
+        let mut slots = items.map(|s| s.map_or(-1., |i| slot_icon(i.name())));
         let mut notice = None;
         for (icon, deadline) in slots.iter_mut().zip(self.usable_at) {
             // At equality a press is accepted, but the normal icon still waits.
@@ -668,8 +671,10 @@ impl Inventory {
                 *icon = -1.;
             }
         }
-        let disabled = self.action_locked(step) || self.slot_locks.active();
-        (slots, slots.map(|s| s >= 0. && disabled), notice)
+        let disabled = std::array::from_fn(|i| {
+            slots[i] >= 0. && items[i].is_some_and(|item| self.blocks_use(step, item))
+        });
+        (slots, disabled, notice)
     }
 }
 
@@ -1118,6 +1123,9 @@ impl ItemState {
             });
             if c.talisman_until.is_some_and(|until| until <= step) {
                 c.talisman_until = None;
+            }
+            if !c.slot_locks.active() && c.talisman_until.is_none() {
+                c.lock_face = None;
             }
             if c.contact_until.is_some_and(|end| now >= end) {
                 c.contact_until = None;
@@ -2161,9 +2169,16 @@ impl ItemState {
         };
         self.phase(c, phase, life);
         if item == Item::Talisman {
+            self.cars[j].lock_face = Some((LockArt::Talisman, self.now));
             self.cars[j].talisman = Some(Talisman::new(c.id, self.rng));
             self.cars[j].talisman_until = Some(self.step + steps(life) + steps(d.life("post")));
         } else if item.locks_slots() {
+            let art = if item == Item::PumpkinBomb {
+                LockArt::Pumpkin
+            } else {
+                LockArt::Freeze
+            };
+            self.cars[j].lock_face = Some((art, self.now));
             self.cars[j]
                 .slot_locks
                 .enter(item, self.now, life + d.life("post"));

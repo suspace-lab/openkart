@@ -3,6 +3,32 @@
 
 use crate::display::Rect;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockArt {
+    Freeze,
+    Pumpkin,
+    Talisman,
+}
+
+impl LockArt {
+    pub(crate) const ALL: [Self; 3] = [Self::Freeze, Self::Pumpkin, Self::Talisman];
+
+    pub(crate) fn asset(self) -> &'static str {
+        match self {
+            Self::Freeze => "freeze_slot",
+            Self::Pumpkin => "pumpkin_slot",
+            Self::Talisman => "talisman_slot",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlotLockOverlay {
+    pub art: LockArt,
+    pub covered: [bool; 3],
+    pub opacity: u8,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SlotSpec {

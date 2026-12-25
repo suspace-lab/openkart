@@ -11,6 +11,7 @@ use openkart_rules::race_items::{Item, Talisman};
 pub(crate) struct ItemScreens {
     opening: opening::Opening,
     pickup: Option<u8>,
+    pub(crate) slot_lock: Option<openkart_race_hud::slots::SlotLockOverlay>,
     panels: [Option<u32>; 3],
     arrows: [[Option<u32>; 4]; 4],
     active: Option<(usize, u32)>,
@@ -72,12 +73,31 @@ impl ItemScreens {
         self.now = view.now;
         self.opening.elapsed = items.opening_elapsed(obs);
         self.pickup = view.pickups.get(items.focus).copied().flatten();
+        self.slot_lock = view
+            .slot_locks
+            .get(items.focus)
+            .copied()
+            .flatten()
+            .map(|lock| {
+                use openkart_race_hud::slots::{LockArt, SlotLockOverlay};
+                use openkart_rules::race_items::LockArt as Source;
+                SlotLockOverlay {
+                    art: match lock.art {
+                        Source::Freeze => LockArt::Freeze,
+                        Source::Pumpkin => LockArt::Pumpkin,
+                        Source::Talisman => LockArt::Talisman,
+                    },
+                    covered: lock.covered,
+                    opacity: lock.opacity,
+                }
+            });
         self.active = view.cloud_screen(items.focus);
         self.talisman = view.talismans.get(items.focus).copied().flatten();
     }
     pub(crate) fn reset(&mut self) {
         self.opening.elapsed = None;
         self.pickup = None;
+        self.slot_lock = None;
         self.active = None;
         self.playing = None;
         self.talisman = None;
@@ -189,4 +209,27 @@ fn cloud(r: &mut BevyRenderer, c: &mut Client<'_>, session: u32, i: usize) -> Re
         return Err(msg(e));
     }
     Ok(view)
+}
+
+#[test]
+fn slot_lock_samples_only_the_focused_driver_and_clears_on_reset() {
+    use openkart_rules::race_items::{LockArt, SlotLockView};
+    let mut media = ItemMedia::default();
+    let mut screens = ItemScreens::default();
+    let obs = FrameObservation::default();
+    media.view.slot_locks[1] = Some(SlotLockView {
+        art: LockArt::Pumpkin,
+        covered: [true; 3],
+        opacity: 127,
+    });
+    screens.observe(&media, &obs);
+    assert!(screens.slot_lock.is_none());
+    media.focus = 1;
+    screens.observe(&media, &obs);
+    let lock = screens.slot_lock.unwrap();
+    assert_eq!(lock.art, openkart_race_hud::slots::LockArt::Pumpkin);
+    assert_eq!(lock.opacity, 127);
+    media.spectator = true;
+    screens.observe(&media, &obs);
+    assert!(screens.slot_lock.is_none());
 }

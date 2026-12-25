@@ -1087,6 +1087,7 @@ impl UiHud {
         let input = HudInput {
             gauge_full,
             rank: progress[0].1,
+            slot_lock: participant_progress.slot_lock,
             ..obs.hud_input(presentation, total_laps)
         };
         let dashboard = sample_dashboard.then(|| {
@@ -2202,6 +2203,35 @@ fn selected_cn_pause_and_slot_art() -> Result<(), String> {
     eprintln!("slot={file}");
     assert!(file.ends_with("/slot_v1.png"));
     decode_image(&file, &bytes).map_err(|err| err.to_string())?;
+    for (face, name) in ["freeze_slot", "pumpkin_slot", "talisman_slot"]
+        .iter()
+        .enumerate()
+    {
+        let token = format!("openkart_{name}");
+        let art = doc
+            .images
+            .iter()
+            .find(|image| image.token == token)
+            .unwrap();
+        let (file, bytes) = client.find_ui(&art.candidates)?.unwrap();
+        assert_eq!(decode_image(&file, &bytes).unwrap().0, [256, 128]);
+        assert_eq!(doc.overlay_nodes.slot_icons.len(), 3);
+        for (i, nodes) in doc.overlay_nodes.slot_icons.iter().enumerate() {
+            assert!(nodes.locks[face].is_some());
+            let node = format!("openkartSlot{i}_{name}");
+            let row = doc.source["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row_attr(row, "name") == Some(node.as_str()))
+                .unwrap();
+            assert_eq!(row_attr(row, "texture"), Some(token.as_str()));
+            assert_eq!(
+                row_attr(row, "uvRect"),
+                Some(if i == 0 { "72 0 164 92" } else { "0 0 72 72" })
+            );
+        }
+    }
     Ok(())
 }
 

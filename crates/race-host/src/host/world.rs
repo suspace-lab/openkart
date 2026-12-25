@@ -2378,6 +2378,7 @@ impl WorldScene {
             self.ghost.len() + self.live_count,
         );
         progress.scanned.clone_from(&self.scanned);
+        progress.slot_lock = self.item_screens.slot_lock;
         let local;
         let drivers: &[crate::RolloutFrame] = if self.live_count == 0 {
             &[]

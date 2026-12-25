@@ -199,6 +199,7 @@ pub(crate) struct ParticipantProgress {
     pub(crate) receipt: Option<[Option<u8>; 8]>,
     primary_slot: usize,
     pub(crate) scanned: Vec<Vec<f64>>,
+    pub(crate) slot_lock: Option<openkart_race_hud::slots::SlotLockOverlay>,
     rows: Vec<ProgressRow>,
     markers: Vec<Option<MarkerPose>>,
 }
@@ -234,6 +235,7 @@ impl ParticipantProgress {
             receipt: None,
             primary_slot,
             scanned: vec![],
+            slot_lock: None,
             rows: Vec::with_capacity(count),
             markers: Vec::new(),
         }

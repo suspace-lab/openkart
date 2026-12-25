@@ -146,6 +146,13 @@ pub fn overlay_images_with_items(
         ],
         requirement: Requirement::Required,
     }];
+    for art in crate::slots::LockArt::ALL {
+        assets.push(ImageAsset {
+            token: format!("openkart_{}", art.asset()),
+            candidates: slot_candidates(art.asset()),
+            requirement: Requirement::Optional,
+        });
+    }
     let mut ids = std::collections::BTreeSet::from([6, 14]);
     ids.extend(item_ids.iter().copied());
     for id in ids {

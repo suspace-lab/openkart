@@ -66,6 +66,91 @@ fn attacked(rules: &ItemRules, grid: bool, attack: Item) -> ItemState {
 }
 
 #[test]
+fn lock_overlay_samples_the_hit_and_final_post_without_changing_use() {
+    let rules = rules();
+    for grid in [true, false] {
+        for attack in [
+            SlotLock,
+            InfectedWaterFly,
+            InfectedBomb,
+            PumpkinBomb,
+            TimeInfectedBomb,
+        ] {
+            let mut game = attacked(&rules, grid, attack);
+            game.cars[0].slot = Some(Shield);
+            game.cars[0].reserve[0] = Some(Angel);
+            let release = if matches!(attack, SlotLock | InfectedWaterFly) {
+                1000
+            } else {
+                5000
+            };
+            let art = if attack == PumpkinBomb {
+                LockArt::Pumpkin
+            } else {
+                LockArt::Freeze
+            };
+            assert_eq!(game.presentation().slot_locks[0].unwrap().opacity, 0);
+            for (age, opacity) in [
+                (250, 127),
+                (500, 255),
+                (release - 1, 255),
+                (release, 0),
+                (release + 249, 0),
+                (release + 250, 255),
+                (release + 500, 0),
+                (release + 1999, 255),
+            ] {
+                tick(&mut game, &rules, grid, HIT + age, None);
+                let view = game.presentation();
+                assert_eq!(
+                    view.slot_locks[0],
+                    Some(SlotLockView {
+                        art,
+                        covered: [true, attack != SlotLock, true],
+                        opacity,
+                    }),
+                    "{attack:?} at {age}"
+                );
+                assert!(view.slots[0].1[0]);
+                assert_eq!(view.slots[0].1[1], attack != SlotLock);
+                if age == release {
+                    let json = serde_json::to_string(&view).unwrap();
+                    let decoded: ItemView = serde_json::from_str(&json).unwrap();
+                    assert_eq!(decoded.slot_locks, view.slot_locks);
+                }
+            }
+            tick(&mut game, &rules, grid, HIT + release + 2000, None);
+            assert_eq!(game.presentation().slot_locks[0], None);
+        }
+    }
+}
+
+#[test]
+fn overlay_keeps_the_last_face_but_waits_for_all_display_releases() {
+    let rules = rules();
+    let mut game = attacked(&rules, true, PumpkinBomb);
+    game.cars[1].slot = Some(SlotLock);
+    tick(&mut game, &rules, true, HIT + 512, Some(1));
+    let second = HIT * 2 + 512;
+    tick(&mut game, &rules, true, second, None);
+    game.cars[0].slot = Some(Angel);
+    game.cars[0].reserve[0] = Some(Shield);
+    for age in [1000, 2000, 2983] {
+        tick(&mut game, &rules, true, second + age, None);
+        let lock = game.presentation().slot_locks[0].unwrap();
+        assert_eq!((lock.art, lock.opacity), (LockArt::Freeze, 255));
+        assert_eq!(lock.covered, [false, true, true]);
+    }
+    tick(&mut game, &rules, true, HIT + 5000, None);
+    assert_eq!(game.presentation().slot_locks[0].unwrap().opacity, 0);
+    tick(&mut game, &rules, true, HIT + 5250, Some(0));
+    let lock = game.presentation().slot_locks[0].unwrap();
+    assert_eq!((lock.art, lock.opacity), (LockArt::Freeze, 255));
+    assert_eq!(game.cars[0].slot, Some(Shield));
+    assert_eq!(lock.covered, [true; 3]);
+}
+
+#[test]
 fn normal_hits_unlock_before_input_at_the_full_deadline() {
     let rules = rules();
     for grid in [true, false] {
@@ -137,6 +222,8 @@ fn escape_moves_only_the_start_of_the_post_phase() {
         tick(&mut game, &rules, false, at, Some(0));
         assert_eq!(game.cars[0].hit_until, 0);
         assert_eq!(game.cars[0].slot, Some(Angel));
+        tick(&mut game, &rules, false, at + post - 2000, None);
+        assert_eq!(game.presentation().slot_locks[0].unwrap().opacity, 0);
         let mut replay = game.clone();
         for state in [&mut game, &mut replay] {
             tick(state, &rules, false, at + post - 1, Some(0));
