@@ -190,7 +190,7 @@ openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER \
 {"outcome":"tick_limit","track":"YOUR_TRACK","kart":"YOUR_KART","character":"YOUR_CHARACTER","laps":3,"completed_laps":0,"section":0,"ticks":300,"elapsed_ms":1808,"position":[0.0,0.0,0.0],"velocity":[0.0,0.0,0.0],"distance":0.0}
 ```
 
-所有输出字段和退出码见 [CLI 参考](../docs/cli-reference.md)。如果只想截取一帧桌面画面，可以使用 `--screenshot <PATH>`：它会把第一帧原生 GPU 画面保存为 PNG，在 stderr 输出渲染诊断信息，然后退出。
+所有输出字段和退出码见 [CLI 参考](../docs/cli/reference.md)。如果只想截取一帧桌面画面，可以使用 `--screenshot <PATH>`：它会把第一帧原生 GPU 画面保存为 PNG，在 stderr 输出渲染诊断信息，然后退出。
 
 ## 6. 资源缺失故障排查
 
@@ -213,5 +213,5 @@ OpenKart 会在 stderr 输出可操作的错误信息，并以非零状态码退
 ## 下一步
 
 - [配置与按键](configuration.zh-CN.md)：完整 YAML 参考、按键名称、速度等级、模式、幽灵以及可直接复制的模板。
-- 查参数见[命令参考](../docs/cli-commands.md)，读结果见[比赛摘要](../docs/cli-reference.md#headless-json-output-schema)。
+- 查参数见[命令参考](../docs/cli/commands.md)，读结果见[比赛摘要](../docs/cli/reference.md#headless-json-output-schema)。
 - [架构说明](../docs/architecture.md)：各个 crate 与原生渲染器如何协作。

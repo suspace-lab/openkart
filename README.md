@@ -13,7 +13,7 @@ Direct3D 12 (DX12) or Vulkan on Windows, and Vulkan on Linux.
 The repository does not include a race resource pack. To run a race, point
 `--client` at a local `Data` directory you have the right to use.
 
-Upgrading from v4.0? See [v5.0 Alpha changes and platform checks](docs/v5-alpha.md).
+Upgrading from v4.0? See [v5.0 Alpha changes and platform checks](docs/archive/v5-alpha.md).
 
 ## Quickstart
 
@@ -78,7 +78,7 @@ the default.
 Choose a speed and the default `auto` selects the driving rules. Standard,
 infinite and extended speeds use the current pack's stock settings. S1–S3
 keep each kart family's peak handling, and classic speeds use original
-controls. See [speed defaults, records and advanced comparisons](docs/driving-eras.md).
+controls. See [speed defaults, records and advanced comparisons](docs/gameplay/driving-eras.md).
 
 ## Runtime features
 
@@ -99,33 +99,11 @@ controls. See [speed defaults, records and advanced comparisons](docs/driving-er
 | Drive your first race | [Getting started](tutorial/getting-started.md) |
 | Set up graphics, controls or defaults | [Configuration and controls](tutorial/configuration.md) |
 | Keep a driver and tuning setup | [Player profiles](tutorial/player-profiles.md) |
-| Look up a flag | [Generated command reference](docs/cli-commands.md) or `openkart run --help` |
-| Understand results and persistence | [CLI workflows and behavior](docs/cli-reference.md) |
-| Connect an agent | [Install the skill](docs/cli-reference.md#agent-skill) and find a workflow with `openkart skills get --topic index` |
+| Look up a flag | [Generated command reference](docs/cli/commands.md) or `openkart run --help` |
+| Understand results and persistence | [CLI workflows and behavior](docs/cli/reference.md) |
+| Connect an agent | [Install the skill](docs/cli/reference.md#agent-skill) and find a workflow with `openkart skills get --topic index` |
 
-Developer and technical reference:
-
-- [Project scope and priorities](docs/roadmap.md)
-- [Public interfaces and compatibility](docs/public-api.md)
-- [Architecture](docs/architecture.md): crate layering and the native wgpu
-  rendering pipeline.
-- [Local race events, control and input](docs/session.md) and [GPU preview](docs/preview.md) for launchers and dashboards.
-- [RL environment](docs/rl-env.md): the `openkart-rl` API, observation layout,
-  batch semantics, and local performance procedure.
-- [Story missions](docs/story.md) covers chapter selection, driving objectives and item controls.
-- [Race equipment](docs/race-equipment.md): loadouts, cosmetics, physical
-  tuning, and pack-backed equipment scans.
-- [P872 stock input](docs/p872-stock.md): the optional local stock JSON format.
-- [Track scan](docs/track-sweep.md): pack-backed course coverage and reruns.
-- [Vehicle sweep findings](docs/vehicle-sweep-gaps.md): P3563/P872 diagnostic
-  counts and the scan findings behind the current baseline.
-- [Parameter wiring guards](docs/PARAMETER_WIRING_GUARDS.md): the three checks
-  that keep vehicle parameters connected to the solo runtime.
-- [Race entry](docs/normal-race-entry.md), [HUD and finish](docs/normal-race-hud.md),
-  and [classic rider portrait](docs/classic-rider-hud.md): desktop race display
-  contracts and presentation details.
-- [Development](docs/development.md): building, testing, the cleanliness gate,
-  and the three-platform CI and release workflow.
+[Browse all documentation](docs/README.md) · [Public interfaces](docs/integration/public-api.md) · [Architecture](docs/architecture.md) · [Development](docs/development.md) · [Roadmap](docs/roadmap.md)
 
 ## Install
 
@@ -147,12 +125,12 @@ by number. For scripts, specify a target such as `--harness claude`.
 With redirected streams or `CI` set, the default is only `~/.agents/skills`
 (Codex, Pi and DeepSeek Harness with default settings). For WorkBuddy, check the installed
 skills list and enable or upload the skill if needed. See [targets and
-project installs](docs/cli-reference.md#agent-skill).
+project installs](docs/cli/reference.md#agent-skill).
 
 The installer writes `SKILL.md` and topic pages under `references/`. Keep
 them together. Use `openkart skills get --topic race` for one page or
 `openkart skills get` for the full guide without installing the skill.
-For existing copies, see [skill upgrades](docs/cli-reference.md#skill-upgrades).
+For existing copies, see [skill upgrades](docs/cli/reference.md#skill-upgrades).
 The 5.2.0 release requires
 an explicit directory, e.g. `openkart skills install .agents/skills` from
 the project root.

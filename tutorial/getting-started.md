@@ -241,7 +241,7 @@ desktop runner.
 {"outcome":"tick_limit","track":"YOUR_TRACK","kart":"YOUR_KART","character":"YOUR_CHARACTER","laps":3,"completed_laps":0,"section":0,"ticks":300,"elapsed_ms":1808,"position":[0.0,0.0,0.0],"velocity":[0.0,0.0,0.0],"distance":0.0}
 ```
 
-See the [CLI reference](../docs/cli-reference.md) for every output field and exit
+See the [CLI reference](../docs/cli/reference.md) for every output field and exit
 code. To capture a single desktop frame instead, use `--screenshot <PATH>`; it
 saves the first native GPU frame as PNG, prints render diagnostics to stderr,
 and exits.
@@ -272,6 +272,6 @@ asset contains the expected files (`track.1s` or localized track resources under
 
 - [Configuration and controls](configuration.md): full YAML reference, key names,
   speed grades, modes, ghosts, and copy-paste templates.
-- [Command reference](../docs/cli-commands.md) for flags and [race results](../docs/cli-reference.md#headless-json-output-schema) for JSON fields.
+- [Command reference](../docs/cli/commands.md) for flags and [race results](../docs/cli/reference.md#headless-json-output-schema) for JSON fields.
 - [Architecture](../docs/architecture.md): how the crates and native renderer
   fit together.

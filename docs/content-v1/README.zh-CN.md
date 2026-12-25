@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文** · [路线图](../roadmap.zh-CN.md#开放内容格式-v1)
 
-**Unix 预览版。** 散装目录和 OKRM/OKPK 发布包已支持资源列表、玩法检查、单人或双人桌面计时赛和单人无头计时赛。打包与校验使用独立工具 `openkart-content-tools`。用 `openkart content validate DIR` 校验散装目录，支持最多 16 个精确锁定的叶子依赖。[直连房间](../../crates/direct/README.zh-CN.md#自有内容包直连)支持 2–8 名车手和一名观战者。可用参数见 [CLI 手册](../cli-reference.md#static-content-v1)。
+**Unix 预览版。** 散装目录和 OKRM/OKPK 发布包已支持资源列表、玩法检查、单人或双人桌面计时赛和单人无头计时赛。打包与校验使用独立工具 `openkart-content-tools`。用 `openkart content validate DIR` 校验散装目录，支持最多 16 个精确锁定的叶子依赖。[直连房间](../../crates/direct/README.zh-CN.md#自有内容包直连)支持 2–8 名车手和一名观战者。可用参数见 [CLI 手册](../cli/reference.md#static-content-v1)。
 
 可使用 [Suncoast 示例](../../tools/content-demo/README.md)生成双人赛道。运行 `openkart run --content DIR --local-player` 开始本地双人比赛。赛道的 0、1 号发车位必须能放下所选车辆并留有间距。两名玩家使用相同车型和角色，车辆之间有碰撞。左侧跟随一号车，右侧跟随使用[数字小键盘](../../README.zh-CN.md)的二号车，各自显示圈数、计时、速度、氮气和逆行提示。小地图上金色标记代表自己，白色代表对方。先冲线者的成绩只显示在自己一侧，另一人可继续驾驶。无论谁先冲线，另一人仍在比赛时按 Esc 都会暂停双方。再按 Esc 继续，或在菜单中选择重试或退出。两车完赛后显示各自用时和排名，按 Enter 重试或 Esc 退出。双人赛不更新单人纪录。单人赛可用 `--records-dir` 和 `--ghost best`，个人纪录按赛道、车辆与规则摘要隔离。
 

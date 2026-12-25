@@ -161,7 +161,7 @@ Set `profile: player.json` at the top level, relative to this YAML file. With a 
 | `defaults.ghost` | enum or path | `off` | `off`, `best` (local best ghost store), or a path ending in `.ksv` for explicit ghost playback. See [ghosts](#ghosts). |
 
 `loadout.default` and `loadout.byKart` use the same fields as
-[`--race-equipment`](../docs/race-equipment.md). Per-race precedence is CLI
+[`--race-equipment`](../docs/gameplay/race-equipment.md). Per-race precedence is CLI
 cosmetic flags, `--race-equipment` JSON, the selected profile, a matching `byKart` entry, then
 `loadout.default`. Kart keys match the selected model ID case-insensitively. A
 loadout `kartItemId` can choose the model when `--kart` is omitted; when
@@ -171,7 +171,7 @@ loadout `kartItemId` can choose the model when `--kart` is omitted; when
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `loadout.default` | equipment object | empty | Baseline selection for any chosen kart. Fields and types are listed in the [equipment reference](../docs/race-equipment.md). |
+| `loadout.default` | equipment object | empty | Baseline selection for any chosen kart. Fields and types are listed in the [equipment reference](../docs/gameplay/race-equipment.md). |
 | `loadout.byKart` | model ID to equipment object map | empty | Per-model overrides. Supplied fields replace the same field from `loadout.default`; omitted fields keep the baseline. Model keys match case-insensitively, and duplicate keys that differ only by case are rejected. |
 
 ### `video`
@@ -562,4 +562,4 @@ openkart run --controls left_handed
 - If a selector matches no local asset, see
   [Troubleshooting missing assets](getting-started.md#6-troubleshooting-missing-assets).
 
-For every flag and exit code, see the [CLI reference](../docs/cli-reference.md).
+For every flag and exit code, see the [CLI reference](../docs/cli/reference.md).

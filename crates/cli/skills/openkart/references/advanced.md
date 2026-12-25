@@ -25,5 +25,5 @@
 
 ### 托管和安装
 
-- 托管查 `openkart schema --command session`。事件与 GPU 预览需要独立通道。对接细节见同版本的 `docs/session.md` 和 `docs/preview.md`。
+- 托管查 `openkart schema --command session`。事件与 GPU 预览需要独立通道。对接细节见同版本的 `docs/integration/session.md` 和 `docs/integration/preview.md`。
 - 用 `openkart skills get --topic index` 查本机能力。明确要求安装时才执行安装命令。例如 DeepSeek 项目在 Git 根目录运行 `openkart skills install --project --harness deepseek`，已有修改会保留。

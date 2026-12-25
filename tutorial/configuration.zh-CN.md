@@ -144,13 +144,13 @@ controls:
 | `defaults.ghost` | 枚举或路径 | `off` | 支持 `off`、`best`（本地最佳幽灵存档）或以 `.ksv` 结尾的显式幽灵回放路径。见[幽灵](#幽灵)。 |
 
 `loadout.default` 和 `loadout.byKart` 使用与
-[`--race-equipment`](../docs/race-equipment.md) 相同的字段。本次比赛的优先级是：CLI 外观参数、`--race-equipment` JSON、所选 profile、匹配的 `byKart` 项、`loadout.default`。`byKart` 的键按车型 ID 不区分大小写匹配。若省略 `--kart`，loadout 中的 `kartItemId` 可以选择车型；传入 `--kart` 时，该装备 ID 必须对应所选车型。
+[`--race-equipment`](../docs/gameplay/race-equipment.md) 相同的字段。本次比赛的优先级是：CLI 外观参数、`--race-equipment` JSON、所选 profile、匹配的 `byKart` 项、`loadout.default`。`byKart` 的键按车型 ID 不区分大小写匹配。若省略 `--kart`，loadout 中的 `kartItemId` 可以选择车型；传入 `--kart` 时，该装备 ID 必须对应所选车型。
 
 ### `loadout`
 
 | 键 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `loadout.default` | 装备对象 | 空 | 应用于所选车型的基础配置。字段和类型见[装备参考](../docs/race-equipment.md)。 |
+| `loadout.default` | 装备对象 | 空 | 应用于所选车型的基础配置。字段和类型见[装备参考](../docs/gameplay/race-equipment.md)。 |
 | `loadout.byKart` | 车型 ID 到装备对象的映射 | 空 | 按车型覆盖。写出的字段会替换 `loadout.default` 中同名字段；省略的字段保留基础值。车型键不区分大小写；仅大小写不同的重复键会报错。 |
 
 ### `video`
@@ -482,4 +482,4 @@ openkart run --controls left_handed
 - 格式错误的 YAML（缩进错误、列表未闭合、使用 Tab 等）会被拒绝，并附带文件路径和解析器位置。
 - 如果选择器匹配不到任何本地资源，请参阅[资源缺失故障排查](getting-started.zh-CN.md#6-资源缺失故障排查)。
 
-所有命令行参数和退出码见 [CLI 参考](../docs/cli-reference.md)。
+所有命令行参数和退出码见 [CLI 参考](../docs/cli/reference.md)。

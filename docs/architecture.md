@@ -11,7 +11,7 @@ pure compute layers stay testable without a window, GPU, or external game assets
 ## Workspace layering
 
 Direct internal dependencies from Cargo manifests, excluding dev dependencies.
-Names omit the common `openkart-` prefix. See the [compatibility checks](p00-checks.md)
+Names omit the common `openkart-` prefix. See the [compatibility checks](testing/compatibility.md)
 for build isolation and the [roadmap](roadmap.md) for proposed changes.
 
 ```text
@@ -365,4 +365,4 @@ builds remain free of a tracing subscriber.
   boundary.
 
 See [docs/development.md](development.md) for build, test, and CI commands, and
-[docs/cli-reference.md](cli-reference.md) for the user-facing interface.
+[docs/cli/reference.md](cli/reference.md) for the user-facing interface.

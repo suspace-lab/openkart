@@ -1,4 +1,4 @@
-//! Bundled scenario exceptions documented in docs/story-architecture.zh-CN.md.
+//! Bundled scenario exceptions documented in docs/engine/story-architecture.zh-CN.md.
 //! Keep these scoped to story loading and story-owned events.
 
 pub(crate) const DEVIL_TRACK: &str = "village_C114";

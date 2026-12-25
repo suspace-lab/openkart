@@ -14,7 +14,7 @@ camera and instruments until both drivers finish. While either driver is
 racing, Esc pauses both. Press Esc again to resume or choose Retry or
 Leave from the menu. Try the
 [Suncoast example](../../tools/content-demo/README.md) or see the
-[CLI reference](../cli-reference.md#static-content-v1) for the controls
+[CLI reference](../cli/reference.md#static-content-v1) for the controls
 and grid requirements. For a [direct room](interfaces.md#direct-rooms-and-recording), use 2–8
 driving seats and an optional spectator. Each participant supplies local content.
 

@@ -68,7 +68,7 @@ target/debug/direct-server --verify target/room/race.okr --content target/suncoa
 使用当前邀请收到 `Driver marked DNF` 时，该席不能再参加本场比赛，邀请文件保持不变。客户端同步写入并原子替换邀请后发送 Saved。仅在尚未收到 Saved、旧连接已关闭、轮换后 4 秒内且未 DNF 时，上一代可重领同一新凭证一次。该窗口仍需保密旧凭证，网络断开检测过慢或连续崩溃可能错过窗口。主机退出后所有邀请失效。
 
 同一客户端命令换用 watch.json 即可只读观战（一个独立凭证，席位号 0）。Start 和全量基准按序到达，末步 first + end − 1 与 go 决定阶段。随后输出各车快照、可靠事件和相同赛果。观战连接不进入输入或加载列表。观战者可见道具栏和效果，收不到驾驶输入历史、持键掩码、输入确认或预测指令。
-有效邀请可获取[具体规则差异](../../docs/multiplayer.zh-CN.md#比赛一致性校验)，校验不通过时凭证保持不变。
+有效邀请可获取[具体规则差异](../../docs/engine/multiplayer.zh-CN.md#比赛一致性校验)，校验不通过时凭证保持不变。
 
 每个邀请目录内 results.wal 独占追加完整赛果及 SHA-256，再追加提交标记，两次均同步落盘。重启后运行 `target/debug/direct-server --recover /tmp/kart-room/results.wal`，补齐内容完整的待提交记录并列出可重发的赛果。截断行或校验失败会报错，保留原文件供修复。恢复范围仅为结算，不恢复比赛进程或网络连接。
 
@@ -164,7 +164,7 @@ M6 夹具使用同一个四步发送队列，在六组 RTT 与随机丢包条件
 早期复测基于 `b8b77f7` 加 R0 改动，Linux x86_64，rustc 1.99.1，debug，P3563。
 六组夹具均记录一次短按、一次施放、两车完赛。双车独立进程 QUIC 静态赛和扩展赛均通过。扩展赛在
 第 2,944 步结算，无 DNF，观战、重连及 WAL 恢复检查通过。此次仅验证功能，
-后续本机实验见[本轮收敛实测](../../docs/multiplayer.zh-CN.md#本轮收敛实测)。跨机真人比赛仍未验证。
+后续本机实验见[本轮收敛实测](../../docs/engine/multiplayer.zh-CN.md#本轮收敛实测)。跨机真人比赛仍未验证。
 
 ## M7 Release 复测
 
@@ -217,7 +217,7 @@ Apple M5、24 GiB、macOS、rustc 1.98.1、Release，P3563 `desert_I01`，独立
 | 40 | 88032 | 4 | 2 | 0 | 0 | 0 | 40 |
 | 50 | 88032 | 4 | 2 | 0 | 0 | 0 | 50 |
 
-另两局 1 号车超出完赛窗口，整步 P99 为 1238 和 1263 µs，late 均为 0。长稳观察期内资源没有持续增长。该测试覆盖房间销毁与结算，不能据此估计多机公网时延或动态房间并发上限。详见[实测和边界](../../docs/multiplayer.zh-CN.md#m7-回环实测历史)。
+另两局 1 号车超出完赛窗口，整步 P99 为 1238 和 1263 µs，late 均为 0。长稳观察期内资源没有持续增长。该测试覆盖房间销毁与结算，不能据此估计多机公网时延或动态房间并发上限。详见[实测和边界](../../docs/engine/multiplayer.zh-CN.md#m7-回环实测历史)。
 
 ## 键盘驾驶和预测
 
@@ -309,4 +309,4 @@ target/release/direct-server --verify /tmp/kart-room/race.okr "$OPENKART_TEST_P3
 
 每条赛道取三轮连续通过档位的最小值 `minimum_rooms`。两条赛道都必须达到
 `OPENKART_MIN_ROOMS`，默认至少一房。目标设为零时只测量。改变分配器、绑核或
-构建设置的实验单独记录。见[实测和限制](../../docs/multiplayer.zh-CN.md#八车房间容量)。
+构建设置的实验单独记录。见[实测和限制](../../docs/engine/multiplayer.zh-CN.md#八车房间容量)。

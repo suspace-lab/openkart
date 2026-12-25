@@ -88,7 +88,7 @@ pub enum Command {
         /// Decimal inherited write descriptor (Unix) or pipe handle (Windows).
         #[arg(long, value_name = "PIPE", required_unless_present_any = ["preview_v1", "replay"])]
         events_v1: Option<usize>,
-        /// Dedicated native GPU preview endpoint. See docs/preview.md.
+        /// Dedicated native GPU preview endpoint. See docs/integration/preview.md.
         #[arg(long, value_name = "ENDPOINT", conflicts_with = "headless")]
         preview_v1: Option<String>,
         /// Lifecycle only, or lifecycle plus driving samples.

@@ -1,4 +1,4 @@
-// Standalone macOS launcher. Build instructions are in docs/preview.md.
+// Standalone macOS launcher. Build instructions are in docs/integration/preview.md.
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>

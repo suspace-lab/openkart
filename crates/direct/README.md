@@ -84,7 +84,7 @@ Invitations grant access to a seat. Never publish the directory or commit
 its contents. A predicting driver can receive other drivers' accepted inputs.
 Spectators see the race, inventories and effects. They receive no driver input
 history, held mask, input acknowledgments or prediction commands.
-A valid invitation allows [field-specific mismatch reports](../../docs/multiplayer.md#match-agreement).
+A valid invitation allows [field-specific mismatch reports](../../docs/engine/multiplayer.md#match-agreement).
 A failed rules check leaves the invitation unchanged.
 
 Each successful connection rotates the secret in the invitation. Keep the
@@ -286,4 +286,4 @@ For each course the lowest qualifying count across three runs is reported
 as `minimum_rooms`. Both must meet `OPENKART_MIN_ROOMS`, which defaults to
 one. A zero target runs diagnostics only. Treat changes to the allocator,
 CPU affinity or build settings as separate experiments.
-See [measurements and scope](../../docs/multiplayer.zh-CN.md#八车房间容量).
+See [measurements and scope](../../docs/engine/multiplayer.zh-CN.md#八车房间容量).

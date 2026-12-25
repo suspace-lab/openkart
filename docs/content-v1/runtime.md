@@ -164,7 +164,7 @@ digests are raw. Bind the qualified kart in
 These content hashes remain stable across direct transport changes.
 
 The [input header](../../crates/race-host/src/host/session/inputs/journal.rs)
-uses content `resources` and shares [match rules](../multiplayer.md#match-agreement)
+uses content `resources` and shares [match rules](../engine/multiplayer.md#match-agreement)
 with the [authority](../../crates/race-host/src/world_session/authority.rs).
 Set `rules.source.content_v1` to the driving profile number and `room_rules`
 digest, and keep the qualified kart and track keys. Compare collision,

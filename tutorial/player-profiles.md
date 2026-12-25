@@ -61,7 +61,7 @@ the original automatic selections still apply.
   Performance and pet builds can infer a unique row.
 - `riderColor` is an optional integer palette ID for the driver alone.
   `equipment.colorId` paints both kart and rider. `--rider-color` wins.
-- `equipment` accepts the complete [equipment object](../docs/race-equipment.md#loadout-fields),
+- `equipment` accepts the complete [equipment object](../docs/gameplay/race-equipment.md#loadout-fields),
   including older garage families, pets, clothing, decals, lights and effects.
   You can store `ridColorId`, `specialKitId` and `rpLucciBonusId`. Solo races
   reject them because they require a name display, item race or rewards ledger.
@@ -92,7 +92,7 @@ inheritance. Edits replace the file atomically after schema validation.
 the merged selection, official personal-best eligibility and planned execution options. Performance upgrades and flying pets allow personal bests and ghost saving.
 The race summary records the loadout and `performanceModified` in `race_metadata`.
 
-The [driving era](../docs/driving-eras.md) defaults to `auto` by speed.
+The [driving era](../docs/gameplay/driving-eras.md) defaults to `auto` by speed.
 For a cross-era comparison, try `openkart run --dry-run --profile player.json --speed s1 --era modern`.
 A shared `auto` follows speed overrides. Use `--era auto` to clear a fixed shared era.
 
@@ -203,7 +203,7 @@ openkart api profile patch --profile "$PROFILE" --input patch.json --if-revision
 Use the **profile preview's** revision for the second command. Review
 `changes` before committing. A stale revision fails even for an identical
 edit. Reread after conflicts. These operations check document structure
-offline. See the [machine protocol](../docs/cli-reference.md#offline-machine-protocol)
+offline. See the [machine protocol](../docs/cli/reference.md#offline-machine-protocol)
 for file limits, streams and exit codes. Existing commands keep their output formats.
 
 ## Direct profile edits
@@ -240,4 +240,4 @@ or reading records. `--dry-run` never writes. `--explain` includes the patch
 and context and still commits unless previewing. Use `--json` to read the
 file change, then replace `--dry-run` with `--if-revision "$REV"` using
 the preview revision. All changes go through one conditional update.
-See [catalog and compilation](../docs/cli-reference.md#local-catalog-and-garage).
+See [catalog and compilation](../docs/cli/reference.md#local-catalog-and-garage).

@@ -221,7 +221,7 @@ exit class, untouched existing resources and absence of panics.
 ## Merge checks
 
 For each implementation change run the affected checks above, confirm
-the filters actually select tests, and run [workspace compatibility](../p00-checks.md).
+the filters actually select tests, and run [workspace compatibility](../testing/compatibility.md).
 Use the existing [development checks](../development.md#before-pushing)
 and compare the legacy solo path whenever shared execution changes.
 At C0 add this directory to the documentation link check and the schema

@@ -15,11 +15,7 @@ GUIDES = (
     "tutorial/configuration",
     "tutorial/player-profiles",
     "crates/direct/README",
-    "docs/multiplayer",
-    "docs/roadmap",
-    "docs/public-api",
 )
-REFERENCES = ("docs/architecture.md", "docs/cli-reference.md", "docs/cli-commands.md", "docs/development.md")
 ROOM_FLAGS = ("--local-player", "--connect", "--invite", "--pin", "--rules")
 
 
@@ -30,18 +26,37 @@ def anchors(page):
             yield re.sub(r"[^\w -]", "", title).replace(" ", "-")
 
 
-def check_links(page):
+def local_links(page):
     body = page.read_text(encoding="utf-8")
     for _, raw in re.findall(r"\[([^\]]*)\]\(([^\s)]+)\)", body):
         link = urlsplit(raw)
         if link.scheme or link.netloc:
             continue
         target = page.parent / unquote(link.path) if link.path else page
-        fragment = unquote(link.fragment)
+        yield target.resolve(), unquote(link.fragment), raw
+
+
+def check_links(page):
+    for target, fragment, raw in local_links(page):
         if not target.exists() or (
             fragment and target.suffix == ".md" and fragment not in anchors(target)
         ):
             yield f"{page.relative_to(ROOT)} links to a missing target {raw}"
+
+
+def check_navigation(pages):
+    remaining = set(pages)
+    pending = [ROOT / "docs/README.md", ROOT / "docs/README.zh-CN.md"]
+    for index in pending:
+        if index not in remaining:
+            yield f"Missing documentation index: {index.relative_to(ROOT)}"
+    while pending:
+        page = pending.pop()
+        if page in remaining:
+            remaining.remove(page)
+            pending.extend(target for target, _, _ in local_links(page))
+    for page in sorted(remaining):
+        yield f"Unreachable from the documentation index: {page.relative_to(ROOT)}"
 
 
 def check_options(binary):
@@ -58,7 +73,7 @@ def check_options(binary):
             if (flag in options) != (flag in allowed):
                 yield f"Check {flag} visibility in {' '.join(command)} --help"
 
-    reference = (ROOT / "docs/cli-commands.md").read_text(encoding="utf-8")
+    reference = (ROOT / "docs/cli/commands.md").read_text(encoding="utf-8")
     sections = reference.split("\n## ")[1:]
     commands = json.loads(subprocess.check_output([binary, "schema"]))["commands"]
     expected = {"openkart " + cmd["path"].replace(".", " ") for cmd in commands}
@@ -106,9 +121,11 @@ def check_workspace():
 
 def main(binary):
     pages = [ROOT / f"{name}{suffix}" for name in GUIDES for suffix in (".md", ".zh-CN.md")]
-    pages.extend(ROOT / name for name in REFERENCES)
+    docs = sorted((ROOT / "docs").rglob("*.md"))
+    pages.extend(docs)
     pages.extend((ROOT / "crates/cli/skills/openkart").rglob("*.md"))
     errors = [error for page in pages for error in check_links(page)]
+    errors.extend(check_navigation(docs))
     errors.extend(check_options(binary))
     errors.extend(check_workspace())
     if errors:
