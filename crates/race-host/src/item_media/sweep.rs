@@ -1519,6 +1519,15 @@ mod magnet_rewards_can_strike_during_launch {
                         Purpose::Grid,
                     )?;
                     let rules = &bank.rules;
+                    // The packs differ in resistance data, but ordinary races
+                    // use the same contact roll even when the column is absent.
+                    assert_eq!(
+                        rules
+                            .bonuses
+                            .values()
+                            .any(|b| b.chance.contains_key("siren")),
+                        version == 3563
+                    );
                     let seed = (1..10000)
                         .find(|&seed| {
                             let mut rng = seed;
@@ -1574,7 +1583,7 @@ mod magnet_rewards_can_strike_during_launch {
                                     assert!(game.events.is_empty());
                                 }
                             }
-                            let expected = if guard || version == 2626 {
+                            let expected = if guard {
                                 earned.rng
                             } else {
                                 earned.rng.wrapping_mul(1664525).wrapping_add(1013904223)
@@ -2337,8 +2346,7 @@ fn magnet_recipient_gets_one_reward_per_attack() -> Result<(), String> {
                 assert!(hit
                     .casts
                     .iter()
-                    .any(|c| c.item == item
-                        && c.phase == if special { "special" } else { "hit" }));
+                    .any(|c| c.item == item && c.phase == if special { "special" } else { "hit" }));
                 assert_eq!(hit.awards, 1);
                 assert_eq!(hit.cars[0].names().collect::<Vec<_>>(), ["siren"]);
                 assert_eq!(hit.cars[2].slot, None);
