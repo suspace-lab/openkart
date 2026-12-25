@@ -22,10 +22,6 @@ pub(crate) fn rule_observation_owner(life: &mut Lifecycle) -> Option<serde_json:
 pub(crate) use rule_driver::{
     observe_resident_sideband, RuleObservationCache, RuleSidebandObservation,
 };
-pub(crate) fn owner_scenario(life: &Lifecycle) -> Option<u32> {
-    rule_driver::owner_scenario(life)
-}
-
 fn access<T>(
     world: &mut World,
     session: u32,
@@ -55,11 +51,6 @@ pub(crate) fn with_driver<T>(
     ) -> core::Result<T>,
 ) -> Result<T, RuntimeError> {
     native_phase::run(world, |params| params.with_driver(session, race, run))
-}
-
-pub fn ai_pose(world: &World, session: u32, actor: u32) -> Option<([f64; 3], [[f64; 3]; 3])> {
-    let id = rule_driver::scenario_handle(world, session)?;
-    crate::race_modes::scenario_pose(world, id, actor)
 }
 
 pub fn resident_stats(world: &World) -> Vec<f64> {

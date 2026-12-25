@@ -1,6 +1,20 @@
 //! Driving school and license objectives, trap assignments and NPC item placement.
 use super::*;
 
+/// Course objectives have a verdict phase separate from ordinary story driving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoursePhase {
+    Countdown,
+    Racing,
+    Result,
+}
+
+impl CoursePhase {
+    pub fn requests_stop(self, passed: Option<bool>) -> bool {
+        self == Self::Result && passed == Some(false)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum PlacementKind {
     Ground,
@@ -36,25 +50,29 @@ impl ScenarioFleet {
         self.cleared_ufo = true;
     }
 
-    // The stage already holds all actors. Record finishers in tie-break order
-    // without borrowing the fleet again or building an unused observation.
-    pub(super) fn record_course_finishes(
+    /// Only a racing course records crossings. Read the local driver first to
+    /// break ties, then the NPCs in grid order. This never advances a vehicle.
+    pub fn record_course_finishes(
         &mut self,
-        actors: &[shared::storage::ActorBorrow<'_, Actor>],
-        w: &mut Environment<'_, impl core::Kernel>,
+        params: &mut ScenarioParams<'_, '_>,
+        kernel: &mut impl core::Kernel,
         now: u32,
+        phase: CoursePhase,
     ) -> Result<()> {
-        if !self.config.school_team()
-            && !matches!(self.config.exam.as_str(), "33" | "34" | "42" | "school-22")
+        if phase != CoursePhase::Racing
+            || !(self.config.school_team()
+                || matches!(self.config.exam.as_str(), "33" | "34" | "42" | "school-22"))
         {
             return Ok(());
         }
+        let actors = params.actors.phase(&self.actors)?;
+        let mut w = world_with(&self.config, kernel);
         let laps = self.config.total_laps as f64;
         if w.route_state(0)?[1] > laps && !self.finishes.iter().any(|(id, _)| id == "local") {
             self.finishes.push(("local".into(), now));
         }
         for (index, actor) in actors.iter().enumerate() {
-            if actor.shared.route_with(w)?[1] > laps {
+            if actor.shared.route_with(&mut w)?[1] > laps {
                 let id = format!("ai-{index}");
                 if !self.finishes.iter().any(|(other, _)| *other == id) {
                     self.finishes.push((id, now));

@@ -396,18 +396,10 @@ fn neg(v: f64) -> f64 {
 }
 fn marker_body(
     world: &mut World,
-    session: u32,
     id: u32,
 ) -> Result<Option<([f64; 3], [[f64; 3]; 3])>, RuntimeError> {
-    if id == u32::MAX {
+    if id >= 0x80000000 {
         return Ok(None);
-    }
-    if id & 0x80000000 != 0 {
-        return Ok(crate::race_lifecycle::closed::ai_pose(
-            world,
-            session,
-            id & 0x7fffffff,
-        ));
     }
     if id != 0 {
         return Ok(crate::replay_runtime::pose(world, id));
@@ -523,7 +515,7 @@ fn minimap(world: &mut World, g: &mut Group, time: u32) -> Result<[f64; 53], Run
     }
     let (position, columns) = match g.marker_poses[0] {
         Some(pose) => pose,
-        None => marker_body(world, g.session, g.marker_handles[0])?
+        None => marker_body(world, g.marker_handles[0])?
             .ok_or_else(|| error("HUD local marker pose unavailable"))?,
     };
     let source = &g.config.projection;
@@ -554,7 +546,7 @@ fn minimap(world: &mut World, g: &mut Group, time: u32) -> Result<[f64; 53], Run
             } else if let Some(pose) = g.marker_poses[i] {
                 Some(pose)
             } else {
-                marker_body(world, g.session, g.marker_handles[i])?
+                marker_body(world, g.marker_handles[i])?
             };
             let matrix = if i == 0 {
                 Some(marker)

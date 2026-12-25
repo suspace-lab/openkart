@@ -59,49 +59,6 @@ impl ScenarioObservation {
     pub fn boosting(&self) -> bool {
         self.state.boosting
     }
-
-    /// Deterministic native observation used by cross-crate observation fixtures.
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn test_fixture() -> Self {
-        Self {
-            index: 0,
-            ex: false,
-            position: V::new(0., 0., 0.),
-            rotation: [V::default(); 3],
-            velocity: V::new(0., 0., 0.),
-            speed: 0.,
-            state: ScenarioState {
-                extended: None,
-                boosting: false,
-                contact: None,
-                affect_basis: None,
-            },
-            boost_at: None,
-            previous_position: V::new(0., 0., 0.),
-            contact_at: None,
-            force_stop: false,
-            item_right: [1., 0., 0.],
-            item_up: [0., 1., 0.],
-            item_active: false,
-            route_actor: 0,
-            body: ActorBody {
-                position: [0.; 3],
-                matrix: [0.; 9],
-                half: [0.; 3],
-            },
-            route: RouteObservation {
-                section: 0.,
-                lap: 0.,
-                local_distance: 0.,
-                completed_distance: 0.,
-                distance: 0.,
-                reset_aux68: 0.,
-                reset_aux74: 0.,
-                reset_aux80: 0.,
-                reset_aux8c: 0.,
-            },
-        }
-    }
 }
 
 #[derive(Clone, PartialEq)]

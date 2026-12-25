@@ -167,7 +167,7 @@ pub fn read(
             "Invalid native network source packet",
         ));
     }
-    let value = super::io::with_params(world, |_replay, drivers, _modes, kernel| {
+    let value = super::io::with_params(world, |_replay, drivers, kernel| {
         drivers.with_driver(session, race, kernel, |driver| {
             source_with_kernel(
                 driver,

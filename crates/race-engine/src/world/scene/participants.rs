@@ -99,6 +99,7 @@ impl Participants {
             && (1..count).all(|actor| self.contains(actor))
     }
     pub fn reset(&mut self) {
+        self.story = None;
         self.pending_results.clear();
         self.hidden.clear();
         for (_, timeline) in &mut self.effects {
@@ -484,10 +485,10 @@ impl ParticipantPreparation<'_, '_> {
         for binding in &participants.bindings {
             let available = match binding.pose {
                 Pose::Driver(i) => i < drivers.len(),
-                Pose::Fleet(pose) => match participants.story {
-                    Some((id, _)) => self.modes.scenario_pose(id, pose).is_some(),
-                    None => self.drivers.ai_pose(session, pose, &self.modes).is_some(),
-                },
+                Pose::Fleet(slot) => participants
+                    .story
+                    .and_then(|(fleet, _)| self.modes.scenario_pose(fleet, slot))
+                    .is_some(),
                 Pose::Replay(pose) => self
                     .replay
                     .actor_pose(pose, &self.modes, &self.drivers)
@@ -500,12 +501,9 @@ impl ParticipantPreparation<'_, '_> {
         for &Binding { actor, pose, flags } in &participants.bindings {
             let mut input = match pose {
                 Pose::Driver(i) => Some(drivers[i]),
-                Pose::Fleet(id) => match participants.story {
-                    Some((fleet, elapsed)) => self.modes.scenario_actor_input(fleet, id, elapsed),
-                    None => self
-                        .drivers
-                        .ai_actor_input(session, id, time, &mut self.modes),
-                },
+                Pose::Fleet(slot) => participants.story.and_then(|(fleet, elapsed)| {
+                    self.modes.scenario_actor_input(fleet, slot, elapsed)
+                }),
                 Pose::Replay(pose) => self.replay.actor_input_mode(
                     pose,
                     time,
@@ -581,6 +579,25 @@ mod binding_budget_tests {
         let replay = Binding::from_wire(&[2, 3, 2]);
         assert_eq!(fleet.pose, Pose::Fleet(3));
         assert_eq!(replay.pose, Pose::Replay(3));
+    }
+
+    #[test]
+    fn restart_keeps_fleet_slots_but_discards_the_previous_race() {
+        use super::{Binding, Participants, Pose};
+        let mut participants = Participants {
+            field: None,
+            story: Some((7, 1234)),
+            pending_results: vec![(1, openkart_race_hud::finish::FinishOutcome::BeatTarget)],
+            bindings: vec![Binding::from_wire(&[1, 0x80000001, 0])],
+            effects: vec![],
+            hidden: [1].into(),
+            shadows: vec![],
+        };
+        participants.reset();
+        assert_eq!(participants.story, None);
+        assert!(participants.pending_results.is_empty());
+        assert!(participants.hidden.is_empty());
+        assert_eq!(participants.bindings[0].pose, Pose::Fleet(1));
     }
 
     fn bindings(actors: u32) -> Vec<u32> {

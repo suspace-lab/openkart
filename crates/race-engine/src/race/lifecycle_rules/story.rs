@@ -96,7 +96,6 @@ struct LinkedModes {
     checkpoint: Option<CheckpointSnapshot>,
     knockout: Option<KnockoutSnapshot>,
     pursuit: Option<ChallengerSnapshot>,
-    ai: Option<crate::scenario_ai::ScenarioInfo>,
     coins: Option<crate::license_coins::CoinObservation>,
 }
 
@@ -185,7 +184,6 @@ fn story_wire(
         "checkpointState": modes.checkpoint,
         "knockoutState": modes.knockout,
         "pursuitState": modes.pursuit,
-        "aiState": modes.ai,
         "coinState": modes.coins,
     })
 }
@@ -479,10 +477,6 @@ impl Story {
         if coins != 0 {
             self.linked_modes.coins = Some(world.coin_observation(coins)?);
         }
-        let ai = self.config.ai;
-        if ai != 0 {
-            self.linked_modes.ai = Some(world.scenario_info(ai)?);
-        }
         let pursuit = self.config.pursuit;
         if pursuit != 0 {
             let sample = frame.pursuit.transpose().map_err(err)?;
@@ -509,10 +503,6 @@ impl Story {
         }
         if let Some(state) = &self.linked_modes.coins {
             flags.coins_used = state.used_count();
-        }
-        if let Some(state) = &self.linked_modes.ai {
-            flags.ai_failed = state.failed;
-            flags.goals_met = state.goals_met;
         }
         if let Some(state) = &self.linked_modes.pursuit {
             flags.pursuit_failed = state.current_state == 4;

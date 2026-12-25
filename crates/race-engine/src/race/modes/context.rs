@@ -4,7 +4,6 @@
 use super::*;
 use crate::license_coins::CoinObservation;
 use crate::lifecycle_rules::CheckpointSurface;
-use crate::scenario_ai::{ScenarioInfo, ScenarioObservation};
 use bevy::ecs::system::SystemParam;
 use core::Kernel as _;
 use openkart_rules::lifecycle_rules::ModeBuffer;
@@ -19,7 +18,6 @@ pub(crate) trait ModeContext: ModeBuffer {
     ) -> Result<(Lesson, Vec<LessonAction>), RuntimeError>;
     fn linked_rule(&mut self, id: u32) -> Result<&mut crate::lifecycle_rules::Owner, RuntimeError>;
     fn coin_observation(&self, id: u32) -> Result<CoinObservation, RuntimeError>;
-    fn scenario_info(&mut self, id: u32) -> Result<ScenarioInfo, RuntimeError>;
     fn scene_matrix(&mut self, scene: u32, node: u32) -> Option<[f64; 16]>;
     fn project_route(&mut self) -> core::Result<()>;
     fn guidance_route(&mut self) -> core::Result<core::route::GuidanceRoute>;
@@ -68,9 +66,6 @@ impl ModeContext for LegacyModeContext<'_> {
     }
     fn coin_observation(&self, id: u32) -> Result<CoinObservation, RuntimeError> {
         coin_observation(self.0.resource::<ModeOwners>().states.get(&id))
-    }
-    fn scenario_info(&mut self, id: u32) -> Result<ScenarioInfo, RuntimeError> {
-        super::scenario_info(self.0, id)
     }
     fn scene_matrix(&mut self, s: u32, n: u32) -> Option<[f64; 16]> {
         core::scenes::matrix(self.0, s, n)
@@ -129,7 +124,6 @@ pub(crate) struct ModeParams<'w, 's> {
 }
 pub(crate) struct ModeFrame<'a, 'w, 's> {
     states: ModeReferences<'a>,
-    scenario: &'a mut crate::scenario_ai::ScenarioParams<'w, 's>,
     identities: &'a Query<'w, 's, &'static crate::race_lifecycle::RaceIdentity>,
 }
 /// Authoritative values stay in ModeOwners. One sorted contiguous allocation
@@ -227,28 +221,11 @@ impl<'w, 's> ModeParams<'w, 's> {
                     .map(|(id, value)| (*id, Some(value)))
                     .collect(),
             ),
-            scenario: &mut self.scenario,
             identities: &self.identities,
         }
     }
 }
 impl ModeFrame<'_, '_, '_> {
-    pub(crate) fn with_scenario<R>(
-        &mut self,
-        id: u32,
-        run: impl FnOnce(&mut Self, &mut crate::scenario_ai::ScenarioFleet) -> Result<R, RuntimeError>,
-    ) -> Result<R, RuntimeError> {
-        let value = self
-            .states
-            .remove(&id)
-            .ok_or_else(|| err("Stale native scenario fleet"))?;
-        let result = match value {
-            Mode::Scenario(fleet) => run(self, fleet),
-            _ => Err(err("Foreign native scenario fleet")),
-        };
-        self.states.insert(id, value);
-        result
-    }
     pub(crate) fn with_coins<R>(
         &mut self,
         id: u32,
@@ -265,68 +242,8 @@ impl ModeFrame<'_, '_, '_> {
         self.states.insert(id, value);
         result
     }
-    pub(crate) fn validate_scenario(&mut self, id: u32) -> Result<(), RuntimeError> {
-        self.with_scenario(id, |_, _| Ok(()))
-    }
     pub(crate) fn validate_coins(&mut self, id: u32) -> Result<(), RuntimeError> {
         self.with_coins(id, |_, _| Ok(()))
-    }
-    pub(crate) fn scenario_info<K: core::Kernel>(
-        &mut self,
-        id: u32,
-        kernel: &mut K,
-    ) -> Result<crate::scenario_ai::ScenarioInfo, RuntimeError> {
-        self.with_scenario(id, |this, fleet| {
-            this.scenario.info(fleet, kernel).map_err(err)
-        })
-    }
-    pub(crate) fn scenario_observation<K: core::Kernel>(
-        &mut self,
-        id: u32,
-        kernel: &mut K,
-    ) -> Result<Vec<crate::scenario_ai::ScenarioObservation>, RuntimeError> {
-        self.with_scenario(id, |this, fleet| {
-            this.scenario.observe(fleet, kernel).map_err(err)
-        })
-    }
-    pub(crate) fn restart_scenario<K: core::Kernel>(
-        &mut self,
-        id: u32,
-        kernel: &mut K,
-    ) -> Result<Vec<ScenarioObservation>, RuntimeError> {
-        self.with_scenario(id, |this, fleet| {
-            this.scenario.restart(fleet, kernel).map_err(err)
-        })
-    }
-    pub(crate) fn scenario_surface_kernel(
-        &mut self,
-        id: u32,
-        tag: &str,
-        time: u32,
-    ) -> core::Result<bool> {
-        match self.states.get_mut(&id) {
-            Some(Mode::Scenario(fleet)) => fleet.surface(tag, time),
-            Some(_) => Err("Foreign native scenario fleet"),
-            None => Err("Stale native scenario fleet"),
-        }
-    }
-    pub(crate) fn scenario_hook_kernel<K: core::Kernel>(
-        &mut self,
-        id: u32,
-        stage: u32,
-        now: u32,
-        base: u32,
-        phase: u32,
-        passed: Option<bool>,
-        driver: &mut openkart_simulation::race_driver::DriverKernel<'_, K>,
-    ) -> core::Result<()> {
-        match self.states.get_mut(&id) {
-            Some(Mode::Scenario(fleet)) => self
-                .scenario
-                .hook(fleet, stage, now, base, phase, passed, driver),
-            Some(_) => Err("Foreign native scenario fleet"),
-            None => Err("Stale native scenario fleet"),
-        }
     }
     pub(crate) fn coins_hook_kernel<K: core::Kernel>(
         &mut self,
@@ -538,9 +455,6 @@ impl<K: core::Kernel> ModeContext for ModeKernel<'_, '_, '_, '_, K> {
     fn coin_observation(&self, id: u32) -> Result<CoinObservation, RuntimeError> {
         coin_observation(self.frame.states.get(&id).map(|mode| &**mode))
     }
-    fn scenario_info(&mut self, id: u32) -> Result<ScenarioInfo, RuntimeError> {
-        self.frame.scenario_info(id, self.kernel)
-    }
     fn scene_matrix(&mut self, s: u32, n: u32) -> Option<[f64; 16]> {
         self.kernel.scene_matrix(s, n)
     }
@@ -666,6 +580,12 @@ mod tests {
         let config = json!({"drivers":[{"speed":10.,"accel":2.,"startTick":0,"mass":100.,"halfWidth":0.7,"halfLength":1.4}],"totalLaps":1,"start":{"position":{"x":0.,"y":0.,"z":0.},"forward":{"x":0.,"y":0.,"z":1.},"up":{"x":0.,"y":1.,"z":0.}}});
         let scenario =
             super::super::create(&mut actual, "scenario-fleet", &config.to_string()).unwrap();
+        let coins = super::super::create(
+            &mut actual,
+            "license-coins",
+            r#"{"positions":[[0,0,0]],"radius":2,"eatenLifeMs":100}"#,
+        )
+        .unwrap();
         let mut access = SystemState::<(
             ModeParams,
             crate::replay_runtime::ReplayParams,
@@ -689,11 +609,15 @@ mod tests {
         {
             let (mut modes, _, mut kernel) = access.get_mut(&mut actual);
             let mut frame = modes.frame();
-            let outcome: Result<(), RuntimeError> = frame.with_scenario(scenario, |_, fleet| {
-                fleet.contacts = 17;
+            let outcome: Result<(), RuntimeError> = frame.with_coins(coins, |_, fleet| {
+                for stage in [4, 3] {
+                    fleet.command(
+                        &json!({"op":"diagnostic-hook", "stage":stage, "phase":2, "position":[0,0,0]}),
+                    )?;
+                }
                 Err(RuntimeError::message("Test callback failed"))
             });
-            assert!(outcome.is_err());
+            assert_eq!(outcome.unwrap_err().to_string(), "Test callback failed");
             assert_eq!(
                 frame
                     .invoke_with_kernel(&mut kernel, scenario, &json!({"op":"info"}))
@@ -701,13 +625,15 @@ mod tests {
                     .to_string(),
                 "Scenario fleets require typed requests"
             );
-            let info = frame.scenario_info(scenario, &mut kernel).unwrap();
-            assert!(info.goals_met && !info.failed);
         }
         let owners = actual.resource::<ModeOwners>();
+        assert!(matches!(
+            owners.states.get(&scenario),
+            Some(Mode::Scenario(_))
+        ));
         assert!(
-            matches!(owners.states.get(&scenario),Some(Mode::Scenario(fleet))if fleet.contacts==17)
+            matches!(owners.states.get(&coins), Some(Mode::Coins(fleet)) if fleet.observation().used_count() == 1)
         );
-        assert_eq!(owners.states.len(), 2);
+        assert_eq!(owners.states.len(), 3);
     }
 }

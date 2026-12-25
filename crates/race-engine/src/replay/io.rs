@@ -1,6 +1,6 @@
 //! Explicit network dependencies borrowing the same lifecycle and replay rows.
 use super::*;
-use crate::{race_lifecycle::DriverParams, race_modes::ModeParams};
+use crate::race_lifecycle::DriverParams;
 use openkart_simulation::app_runtime::{Kernel, KernelParams};
 
 pub(super) trait Access {
@@ -25,20 +25,18 @@ pub(super) trait Access {
         suspended: bool,
     ) -> Result<local::MotionSource, String>;
     fn fleet_item_poses(&self, id: u32) -> Vec<ItemPoseRow>;
-    fn ai_pose(&self, session: u32, actor: u32) -> Option<([f64; 3], [[f64; 3]; 3])>;
 }
-struct Dependencies<'a, 'w, 's, 'dw, 'ds, 'mw, 'ms, K: Kernel> {
+struct Dependencies<'a, 'w, 's, 'dw, 'ds, K: Kernel> {
     world: WorldId,
     entries: &'a mut BTreeMap<u32, Owner>,
     fleets: &'a Query<'w, 's, &'static mut FleetState>,
     drivers: &'a mut DriverParams<'dw, 'ds>,
-    modes: &'a ModeParams<'mw, 'ms>,
     kernel: &'a mut K,
 }
 fn diagnostic_text(value: RuntimeError) -> String {
     value.into_message()
 }
-impl<K: Kernel> Access for Dependencies<'_, '_, '_, '_, '_, '_, '_, K> {
+impl<K: Kernel> Access for Dependencies<'_, '_, '_, '_, '_, K> {
     fn validate_driver(&mut self, session: u32, race: u32) -> Result<(), String> {
         self.drivers
             .with_driver(session, race, self.kernel, |_| Ok(()))
@@ -132,9 +130,6 @@ impl<K: Kernel> Access for Dependencies<'_, '_, '_, '_, '_, '_, '_, K> {
             })
             .collect()
     }
-    fn ai_pose(&self, session: u32, actor: u32) -> Option<([f64; 3], [[f64; 3]; 3])> {
-        self.drivers.ai_pose(session, actor, self.modes)
-    }
 }
 impl fleet::FleetParams<'_, '_> {
     pub(crate) fn network_command<K: Kernel>(
@@ -144,7 +139,6 @@ impl fleet::FleetParams<'_, '_> {
         args: &[f64],
         text: &str,
         drivers: &mut DriverParams<'_, '_>,
-        modes: &ModeParams<'_, '_>,
         kernel: &mut K,
     ) -> Result<Value, RuntimeError> {
         let handle = match self.owners.entries.get(&id) {
@@ -159,7 +153,6 @@ impl fleet::FleetParams<'_, '_> {
             entries: &mut self.owners.entries,
             fleets: &self.fleets,
             drivers,
-            modes,
             kernel,
         };
         let answer = if policy {
@@ -189,7 +182,6 @@ struct State(
     SystemState<(
         ReplayParams<'static, 'static>,
         DriverParams<'static, 'static>,
-        ModeParams<'static, 'static>,
         KernelParams<'static, 'static>,
     )>,
 );
@@ -198,24 +190,20 @@ pub(crate) fn with_params<T>(
     run: impl FnOnce(
         &mut ReplayParams<'_, '_>,
         &mut DriverParams<'_, '_>,
-        &ModeParams<'_, '_>,
         &mut KernelParams<'_, '_>,
     ) -> Result<T, RuntimeError>,
 ) -> Result<T, RuntimeError> {
     fleet::initialize(world);
-    // A standalone policy can run before any race or EngineSchedule installs
-    // ModeOwners. Initialize the real context resources at this external entry;
-    // init_resource retains every already registered owner and session value.
+    // Standalone policies can run before a race installs these resources.
     world.init_resource::<crate::simulation::Owner>();
     world.init_resource::<crate::race_lifecycle::Sessions>();
-    world.init_resource::<crate::race_modes::ModeOwners>();
     if !world.contains_resource::<State>() {
         let params = SystemState::new(world);
         world.insert_resource(State(params));
     }
     world.resource_scope(|world, mut state: Mut<State>| {
-        let (mut replay, mut drivers, modes, mut kernel) = state.0.get_mut(world);
-        run(&mut replay, &mut drivers, &modes, &mut kernel)
+        let (mut replay, mut drivers, mut kernel) = state.0.get_mut(world);
+        run(&mut replay, &mut drivers, &mut kernel)
     })
 }
 
@@ -268,7 +256,7 @@ mod tests {
         assert_eq!(snapshot["effectSequence"], 1.);
         assert_eq!(world.resource::<crate::simulation::Owner>().generation, 42);
         assert!(!world.resource::<crate::simulation::Owner>().active);
-        assert!(world.contains_resource::<crate::race_modes::ModeOwners>());
+        assert!(!world.contains_resource::<crate::race_modes::ModeOwners>());
         assert_eq!(world.entities().len(), entities);
         assert!(remove(world, policy));
         assert!(remove(world, clock));
@@ -319,7 +307,6 @@ mod tests {
     fn fixture() -> (World, u32, u32, u32, u32) {
         let mut world = World::new();
         world.init_resource::<crate::race_lifecycle::Sessions>();
-        world.init_resource::<crate::race_modes::ModeOwners>();
         world.insert_resource(crate::simulation::Owner {
             generation: 7,
             active: true,
@@ -349,22 +336,22 @@ mod tests {
     #[test]
     fn item_flush_reads_current_driver_inside_bucket_without_consuming_observation() {
         let (mut world, _race, clock, policy, sender) = fixture();
-        with_params(&mut world, |replay, drivers, modes, kernel| {
-            let empty = replay.network_command(sender, 6, &[], "", drivers, modes, kernel)?;
+        with_params(&mut world, |replay, drivers, kernel| {
+            let empty = replay.network_command(sender, 6, &[], "", drivers, kernel)?;
             assert_eq!(empty, Value::Null);
             let context = json!({"presentation":{"animation":{}},"progress":{"distance":5,"lap":0}}).to_string();
-            assert_eq!(replay.network_command(sender, 0, &[1024.,0.], &context, drivers, modes, kernel)?, json!(true));
+            assert_eq!(replay.network_command(sender, 0, &[1024.,0.], &context, drivers, kernel)?, json!(true));
             let options = json!({"observation":true,"recipients":true,"presentation":{"animation":{}},"progress":{"distance":5,"lap":0}}).to_string();
-            replay.network_command(sender, 1, &[0.], &options, drivers, modes, kernel)?;
+            replay.network_command(sender, 1, &[0.], &options, drivers, kernel)?;
             kernel.buffer(1, 0, 0, 0, 3, Some(&[9.6,3.,-11.])).unwrap();
             let context = json!({"presentation":{"animation":{"physicsState":3}},"progress":{"distance":7.6,"lap":0},"resetStartedAt":1000}).to_string();
-            assert_eq!(replay.network_command(sender, 0, &[1072.,1.], &context, drivers, modes, kernel)?, json!(false));
+            assert_eq!(replay.network_command(sender, 0, &[1072.,1.], &context, drivers, kernel)?, json!(false));
             // Install a pending observation after ingress to prove flush does not
             // replace or consume it; ordinary ingress clears the prior bucket.
             let options = json!({"observation":true,"recipients":false}).to_string();
-            replay.network_command(sender, 1, &[0.], &options, drivers, modes, kernel)?;
-            let before = replay.network_command(sender, 4, &[], "", drivers, modes, kernel)?;
-            let flush = replay.network_command(sender, 6, &[], "", drivers, modes, kernel)?;
+            replay.network_command(sender, 1, &[0.], &options, drivers, kernel)?;
+            let before = replay.network_command(sender, 4, &[], "", drivers, kernel)?;
+            let flush = replay.network_command(sender, 6, &[], "", drivers, kernel)?;
             assert_eq!(flush["mask"], Value::Null);
             assert_eq!(flush["payload"]["tick"],1172.);
             assert_eq!(flush["payload"]["position"],json!([9.6f32 as f64,11.,3.]));
@@ -372,7 +359,7 @@ mod tests {
             assert_eq!(flush["payload"]["resetStartedAt"],1100.);
             assert_eq!(flush["payload"]["raceProgress"]["distance"],7.6);
             assert_eq!(flush["payload"]["presentation"]["animation"]["physicsState"],3);
-            assert_eq!(replay.network_command(sender, 4, &[], "", drivers, modes, kernel)?,before);
+            assert_eq!(replay.network_command(sender, 4, &[], "", drivers, kernel)?,before);
             Ok(())
         }).unwrap();
         for id in [sender, policy, clock] {
@@ -471,16 +458,15 @@ mod tests {
             world.get::<PolicyState>(policy_entity).unwrap() as *const PolicyState as usize;
         let sender_address =
             world.get::<SenderState>(sender_entity).unwrap() as *const SenderState as usize;
-        with_params(&mut world, |replay, drivers, modes, kernel| {
-            replay.network_command(policy, 0, &[7., race as f64], "", drivers, modes, kernel)?;
-            replay.network_command(policy, 1, &[clock as f64], "", drivers, modes, kernel)?;
+        with_params(&mut world, |replay, drivers, kernel| {
+            replay.network_command(policy, 0, &[7., race as f64], "", drivers, kernel)?;
+            replay.network_command(policy, 1, &[clock as f64], "", drivers, kernel)?;
             replay.network_command(
                 policy,
                 2,
                 &[],
                 "{\"atMs\":50,\"kind\":\"scale\"}",
                 drivers,
-                modes,
                 kernel,
             )?;
             let effects = replay.network_command(
@@ -489,7 +475,6 @@ mod tests {
                 &[],
                 "{\"phase\":\"racing\",\"reliable\":true}",
                 drivers,
-                modes,
                 kernel,
             )?;
             assert_eq!(
@@ -500,7 +485,7 @@ mod tests {
             kernel.buffer(1, 0, 0, 0, 3, Some(&values)).unwrap();
             kernel.buffer(1, 1, 0, 22, 1, Some(&[1.])).unwrap();
             assert_eq!(
-                replay.network_command(sender, 0, &[64.], "", drivers, modes, kernel)?,
+                replay.network_command(sender, 0, &[64.], "", drivers, kernel)?,
                 json!(true)
             );
             assert_eq!(
@@ -510,26 +495,24 @@ mod tests {
                     &[0.],
                     "{\"observation\":true,\"recipients\":false}",
                     drivers,
-                    modes,
                     kernel
                 )?,
                 Value::Null
             );
             assert_eq!(
-                replay.network_command(sender, 2, &[64., 1.], "", drivers, modes, kernel)?,
+                replay.network_command(sender, 2, &[64., 1.], "", drivers, kernel)?,
                 json!(true)
             );
-            let pending =
-                replay.network_command(sender, 3, &[64., 1.], "", drivers, modes, kernel)?;
+            let pending = replay.network_command(sender, 3, &[64., 1.], "", drivers, kernel)?;
             assert_eq!(pending["tick"], 164.);
             assert_eq!(pending["position"], json!([1., -3., -0.]));
             assert_eq!(
-                replay.network_command(sender, 3, &[64., 1.], "", drivers, modes, kernel)?,
+                replay.network_command(sender, 3, &[64., 1.], "", drivers, kernel)?,
                 Value::Null
             );
             assert_eq!(kernel.buffer(1, 1, 0, 22, 1, None).unwrap(), vec![1.]);
             assert_eq!(
-                replay.network_command(sender, 0, &[65.], "", drivers, modes, kernel)?,
+                replay.network_command(sender, 0, &[65.], "", drivers, kernel)?,
                 json!(false)
             );
             assert!(matches!(
@@ -559,7 +542,7 @@ mod tests {
     #[test]
     fn network_policy_retains_successful_edges_before_later_effect_encoding_failure() {
         let (mut world, _race, clock, policy, _sender) = fixture();
-        with_params(&mut world, |replay, drivers, modes, kernel| {
+        with_params(&mut world, |replay, drivers, kernel| {
             let Owner::Policy(handle) = replay.owners.entries[&policy] else {
                 unreachable!()
             };
@@ -569,7 +552,6 @@ mod tests {
                 entries: &mut replay.owners.entries,
                 fleets: &replay.fleets,
                 drivers,
-                modes,
                 kernel,
             };
             state

@@ -262,11 +262,6 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
         life: &mut State<'_>,
         driver: &mut DriverKernel<'_, K>,
     ) -> Result<(), RuntimeError> {
-        let rule = life.rule.as_mut().unwrap();
-        let scenario_id = rule.bindings.ai as u32;
-        if scenario_id != 0 {
-            rule.scenario = Some(self.modes.restart_scenario(scenario_id, driver.kernel())?);
-        }
         let emitted = self.refresh_story(life, driver, Story::reset_story)?;
         self.actions(life, driver, emitted)
     }
@@ -377,10 +372,6 @@ impl<K: core::Kernel> RaceRules<K> for Rules<'_, '_, '_, '_, '_, '_> {
     }
 
     fn validate_bindings(&mut self, life: &State<'_>) -> Result<(), RuntimeError> {
-        let scenario_id = life.rule.as_ref().unwrap().bindings.ai as u32;
-        if scenario_id != 0 {
-            self.modes.validate_scenario(scenario_id)?;
-        }
         let coins_id = life.rule.as_ref().unwrap().bindings.coins as u32;
         if coins_id != 0 {
             self.modes.validate_coins(coins_id)?;
@@ -406,13 +397,6 @@ impl<K: core::Kernel> RaceRules<K> for Rules<'_, '_, '_, '_, '_, '_> {
     ) -> Result<(), RuntimeError> {
         let raw = prepared.raw;
         let deferred = prepared.deferred;
-        let scenario_id = life.rule.as_ref().unwrap().bindings.ai as u32;
-        if scenario_id != 0 {
-            let observed = self
-                .modes
-                .scenario_observation(scenario_id, driver.kernel());
-            life.rule.as_mut().unwrap().scenario = Some(observed?);
-        }
         let checkpoint = life.rule.as_ref().unwrap().bindings.checkpoint as u32;
         for (event_time, event, lap, speed) in events {
             if checkpoint != 0 && event.tag.starts_with("checkPoint") {
@@ -465,47 +449,17 @@ impl<K: core::Kernel> RaceRules<K> for Rules<'_, '_, '_, '_, '_, '_> {
         input: &[f64],
         events: &mut Vec<Surface>,
     ) -> core::Result<()> {
-        let scenario_id = life.rule.as_ref().unwrap().bindings.ai as u32;
         let coins_id = life.rule.as_ref().unwrap().bindings.coins as u32;
         let phase = life.word(0);
-        let base = life.word(2);
-        let passed = life
-            .rule
-            .as_ref()
-            .unwrap()
-            .state
-            .as_ref()
-            .and_then(|state| state.passed);
         let finished = life.state[3] != 0.;
         let warp = &mut life.warp;
-        let mode_access = std::cell::RefCell::new(&mut *self.modes);
         driver.coordinator_with_handlers(
             time,
             input,
-            |stage, driver| {
-                if scenario_id != 0 {
-                    mode_access.borrow_mut().scenario_hook_kernel(
-                        scenario_id,
-                        stage,
-                        time as u32,
-                        base,
-                        phase,
-                        passed,
-                        driver,
-                    )?;
-                }
-                Ok(())
-            },
+            |_, _| Ok(()),
             |event, driver| {
                 if let Some(warp) = warp.as_mut() {
                     warp.surface_native(event, driver, time, finished)?;
-                }
-                if scenario_id != 0 {
-                    mode_access.borrow_mut().scenario_surface_kernel(
-                        scenario_id,
-                        &event.tag,
-                        time as u32,
-                    )?;
                 }
                 events.push((
                     time,
@@ -518,13 +472,8 @@ impl<K: core::Kernel> RaceRules<K> for Rules<'_, '_, '_, '_, '_, '_> {
             |_| Ok(()),
             |stage, driver| {
                 if coins_id != 0 {
-                    mode_access.borrow_mut().coins_hook_kernel(
-                        coins_id,
-                        stage,
-                        time as u32,
-                        phase,
-                        driver,
-                    )?;
+                    self.modes
+                        .coins_hook_kernel(coins_id, stage, time as u32, phase, driver)?;
                 }
                 Ok(())
             },

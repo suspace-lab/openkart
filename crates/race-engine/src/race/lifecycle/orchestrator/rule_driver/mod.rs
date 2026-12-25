@@ -37,7 +37,6 @@ pub struct RuleBinding {
     bindings: DriverRuleBindings,
     state: Option<StorySnapshot>,
     actions: Vec<StoryAction>,
-    scenario: Option<Vec<crate::scenario_ai::ScenarioObservation>>,
     admitted: bool,
 }
 impl RuleBinding {
@@ -65,15 +64,6 @@ pub(super) fn detached<T>(
 }
 pub(super) fn bound(world: &World, session: u32, id: u32) -> bool {
     read(world, session, id).is_some_and(|life| life.rule.is_some())
-}
-pub(super) fn scenario_handle(world: &World, session: u32) -> Option<u32> {
-    iter(world)
-        .filter(|(_, generation, _)| *generation == session)
-        .find_map(|(_, _, life)| owner_scenario(life))
-}
-pub(super) fn owner_scenario(life: &Lifecycle) -> Option<u32> {
-    let id = life.rule.as_ref()?.bindings.ai;
-    (id != 0).then_some(id as u32)
 }
 pub(super) fn coins_handle(world: &World, session: u32) -> Option<u32> {
     iter(world)
@@ -143,10 +133,6 @@ pub fn configure_rule(
                 return Err(error("Unregistered native checkpoint event"));
             }
         }
-        // Scenario boost tags require their own resident scenario dispatcher.
-        if surface.starts_with("boostAI") && bindings.ai == 0 {
-            return Err(error("Scenario surface requires native AI owner"));
-        }
     }
     detached(world, session, id, |world, life| {
         if life.multiplayer.is_some() || life.driver.is_none() {
@@ -174,7 +160,6 @@ pub fn configure_rule(
                 bindings,
                 state: None,
                 actions: vec![],
-                scenario: None,
                 admitted,
             });
         }
@@ -196,7 +181,6 @@ pub fn rule_observation(world: &mut World, session: u32, id: u32) -> Option<Valu
 pub(crate) struct RuleObservationCache {
     generation: u32,
     state: Option<StorySnapshot>,
-    scenario: Option<Vec<crate::scenario_ai::ScenarioObservation>>,
 }
 pub(crate) enum RuleSidebandObservation {
     Absent,
@@ -206,24 +190,15 @@ pub(crate) enum RuleSidebandObservation {
         cache: RuleObservationCache,
     },
 }
-fn resident_value(
-    state: Option<&StorySnapshot>,
-    actions: &[StoryAction],
-    scenario: Option<&[crate::scenario_ai::ScenarioObservation]>,
-) -> Value {
+fn resident_value(state: Option<&StorySnapshot>, actions: &[StoryAction]) -> Value {
     json!({
         "state": state.map(StorySnapshot::wire),
         "actions": actions,
-        "ai": scenario,
     })
 }
 pub(super) fn observe_resident(life: &mut Lifecycle) -> Option<Value> {
     let rule = life.rule.as_mut()?;
-    Some(resident_value(
-        rule.state.as_ref(),
-        &rule.actions,
-        rule.scenario.as_deref(),
-    ))
+    Some(resident_value(rule.state.as_ref(), &rule.actions))
 }
 /// Observe the resident rule without building JSON on unchanged frames. The
 /// cache is invalidated by generation/reset/mutation owners like the old Value
@@ -238,24 +213,19 @@ pub(crate) fn observe_resident_sideband(
     };
     let one_shot = !rule.actions.is_empty();
     if !one_shot
-        && cached.is_some_and(|cache| {
-            cache.generation == generation
-                && cache.state == rule.state
-                && cache.scenario == rule.scenario
-        })
+        && cached.is_some_and(|cache| cache.generation == generation && cache.state == rule.state)
     {
         return RuleSidebandObservation::Unchanged;
     }
     #[cfg(test)]
     crate::race_frame::test_probe::RULE_VALUE_BUILDS
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let value = resident_value(rule.state.as_ref(), &rule.actions, rule.scenario.as_deref());
+    let value = resident_value(rule.state.as_ref(), &rule.actions);
     RuleSidebandObservation::Emit {
         value,
         cache: RuleObservationCache {
             generation,
             state: rule.state.clone(),
-            scenario: rule.scenario.clone(),
         },
     }
 }

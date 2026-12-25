@@ -1,7 +1,6 @@
 use super::*;
 use crate::race_lifecycle::Lifecycle;
 use crate::race_modes::LifecycleAction;
-use crate::scenario_ai::ScenarioObservation;
 use bevy::ecs::system::SystemState;
 use bevy::prelude::World;
 use openkart_simulation::app_runtime as core;
@@ -158,7 +157,6 @@ fn rule_wire(world: &mut World, entity: Entity) -> String {
     serde_json::to_string(&json!({
         "state": rule.state.as_ref().map(StorySnapshot::wire),
         "actions": &rule.actions,
-        "ai": &rule.scenario,
     }))
     .unwrap()
 }
@@ -233,12 +231,12 @@ fn rule_sideband_omits_unchanged_frames_and_emits_every_change_and_one_shot() {
     let first_value: Value = serde_json::from_str(&first).unwrap();
     assert_eq!(
         first_value.as_object().unwrap().len(),
-        3,
-        "rule sideband schema stays state/actions/ai"
+        2,
+        "only state and actions belong to the rule sideband"
     );
     assert!(first_value["state"].is_object());
     assert_eq!(first_value["actions"], json!([]));
-    assert_eq!(first_value["ai"], Value::Null);
+    assert!(first_value.get("ai").is_none());
     assert_eq!(
         crate::race_frame::test_probe::RULE_SERIALIZATIONS.load(Ordering::Relaxed),
         1
@@ -332,62 +330,6 @@ fn rule_sideband_omits_unchanged_frames_and_emits_every_change_and_one_shot() {
     assert_eq!(
         crate::race_frame::test_probe::RULE_VALUE_BUILDS.load(Ordering::Relaxed),
         3
-    );
-
-    // Non-empty resident scenario observations emit on change and omit when stable.
-    {
-        let mut life = world.get_mut::<Lifecycle>(entity).unwrap();
-        let mut scenario = ScenarioObservation::test_fixture();
-        scenario.speed = 12.;
-        life.rule.as_mut().unwrap().scenario = Some(vec![scenario]);
-    }
-    let (_, scenario) = next_rule_frame(&mut world, race, &mut request, &mut now);
-    let scenario = scenario.expect("scenario emits");
-    assert_eq!(scenario, rule_wire(&mut world, entity));
-    let scenario: Value = serde_json::from_str(&scenario).unwrap();
-    assert_eq!(scenario["ai"].as_array().unwrap().len(), 1);
-    assert_eq!(scenario["ai"][0]["speed"], json!(12.));
-    assert_eq!(
-        crate::race_frame::test_probe::RULE_SERIALIZATIONS.load(Ordering::Relaxed),
-        4
-    );
-    assert_eq!(
-        crate::race_frame::test_probe::RULE_VALUE_BUILDS.load(Ordering::Relaxed),
-        4
-    );
-    assert!(next_rule_frame(&mut world, race, &mut request, &mut now)
-        .1
-        .is_none());
-    assert_eq!(
-        crate::race_frame::test_probe::RULE_VALUE_BUILDS.load(Ordering::Relaxed),
-        4
-    );
-    world
-        .get_mut::<Lifecycle>(entity)
-        .unwrap()
-        .rule
-        .as_mut()
-        .unwrap()
-        .scenario
-        .as_mut()
-        .unwrap()[0]
-        .position
-        .x = 9.;
-    let (_, moved) = next_rule_frame(&mut world, race, &mut request, &mut now);
-    let moved = moved.expect("scenario change emits");
-    assert_eq!(moved, rule_wire(&mut world, entity));
-    let moved: Value = serde_json::from_str(&moved).unwrap();
-    assert_eq!(moved["ai"][0]["position"]["x"], json!(9.));
-    assert_eq!(
-        crate::race_frame::test_probe::RULE_VALUE_BUILDS.load(Ordering::Relaxed),
-        5
-    );
-    assert!(next_rule_frame(&mut world, race, &mut request, &mut now)
-        .1
-        .is_none());
-    assert_eq!(
-        crate::race_frame::test_probe::RULE_VALUE_BUILDS.load(Ordering::Relaxed),
-        5
     );
 }
 

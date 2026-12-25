@@ -143,7 +143,6 @@ pub(crate) struct CameraParams<'w, 's> {
     cameras: ResMut<'w, Cameras>,
     kernel: core::KernelParams<'w, 's>,
     sources: crate::race_lifecycle::DriverParams<'w, 's>,
-    modes: crate::race_modes::ModeParams<'w, 's>,
     replay: crate::replay_runtime::CameraParams<'w>,
 }
 #[derive(SystemParam)]
@@ -854,18 +853,6 @@ impl CameraParams<'_, '_> {
                     })
                     .map_err(err)
             }
-            3 => {
-                self.sources.validate(session)?;
-                let (position, columns) = self
-                    .sources
-                    .ai_pose(session, id, &self.modes)
-                    .ok_or_else(|| err("Stale AI viewing camera source"))?;
-                Ok(Body {
-                    position,
-                    columns,
-                    velocity: [0.; 3],
-                })
-            }
             _ => Err(err("Unknown viewing camera body source")),
         }
     }
@@ -895,7 +882,6 @@ pub(crate) fn initialize(world: &mut World) {
     world.init_resource::<Cameras>();
     world.init_resource::<crate::simulation::Owner>();
     world.init_resource::<crate::race_lifecycle::Sessions>();
-    world.init_resource::<crate::race_modes::ModeOwners>();
 }
 #[derive(Resource)]
 struct CommandAccess(SystemState<CameraParams<'static, 'static>>);

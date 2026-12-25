@@ -1,5 +1,5 @@
 //! Scenario AI kart fleet in the existing App/core World. Source configuration
-//! is retained once; coordinator hooks never transfer per-actor state.
+//! is retained once. StoryTick advances the fleet and returns its observations.
 mod actor;
 mod collision;
 mod command;
@@ -8,7 +8,7 @@ mod course;
 use crate::ai::{self as shared, axis, basis, f, Driver as PathDriver, Environment, Path, V};
 pub use collision::*;
 use contact::Contact;
-pub use course::{ItemPlacements, PlacementKind, TrapClaim};
+pub use course::{CoursePhase, ItemPlacements, PlacementKind, TrapClaim};
 use openkart_simulation::app_runtime as core;
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -332,29 +332,6 @@ impl ScenarioParams<'_, '_> {
             .get(&fleet.actors, actor.checked_sub(1)? as usize)?;
         Some(actor.pose())
     }
-    pub fn hook<K: core::Kernel>(
-        &mut self,
-        fleet: &mut ScenarioFleet,
-        stage: u32,
-        now: u32,
-        base: u32,
-        phase: u32,
-        passed: Option<bool>,
-        driver: &mut openkart_simulation::race_driver::DriverKernel<'_, K>,
-    ) -> Result<()> {
-        let config = fleet.config.clone();
-        let (_, interaction) = driver.story_interaction();
-        fleet.hook_with(
-            &mut self.actors,
-            &mut world_with(&config, driver.kernel()),
-            stage,
-            now,
-            base,
-            phase,
-            passed,
-            interaction,
-        )
-    }
     pub fn info<K: core::Kernel>(
         &mut self,
         fleet: &ScenarioFleet,
@@ -369,24 +346,6 @@ impl ScenarioParams<'_, '_> {
     ) -> Result<Vec<ScenarioObservation>> {
         fleet.observe_with(&mut self.actors, &mut world_with(&fleet.config, kernel))
     }
-    pub fn restart<K: core::Kernel>(
-        &mut self,
-        fleet: &mut ScenarioFleet,
-        kernel: &mut K,
-    ) -> Result<Vec<ScenarioObservation>> {
-        let mut actors = self.actors.phase(&fleet.actors)?;
-        if !fleet.ready || actors.len() != fleet.config.drivers.len() {
-            return Err("Scenario actors require cold initialization");
-        }
-        let starts = fleet.starting_actors(&mut world_with(&fleet.config, &mut *kernel))?;
-        for (actor, start) in actors.iter_mut().zip(starts) {
-            **actor = start;
-        }
-        drop(actors);
-        fleet.reset_results();
-        self.observe(fleet, kernel)
-    }
-
     fn apply<K: core::Kernel>(
         &mut self,
         fleet: &mut ScenarioFleet,
@@ -470,13 +429,6 @@ impl ScenarioFleet {
             winner: None,
             trap_actors: None,
         })
-    }
-    pub fn accepts_surface(tag: &str) -> bool {
-        tag.strip_prefix("boostAI")
-            .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-    }
-    pub fn surface(&mut self, tag: &str, _time: u32) -> Result<bool> {
-        Ok(Self::accepts_surface(tag.split(':').next().unwrap_or("")))
     }
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn initialize(&mut self) -> Result<()> {
@@ -579,10 +531,6 @@ impl ScenarioFleet {
     fn reset_in_world(&mut self, world: &mut bevy_ecs::world::World) -> Result<()> {
         self.actors.clear_in(world)?;
         self.ready = false;
-        self.reset_results();
-        Ok(())
-    }
-    fn reset_results(&mut self) {
         self.contacts = 0;
         self.contacts_at = None;
         self.finishes.clear();
@@ -591,6 +539,7 @@ impl ScenarioFleet {
         self.cleared_ufo = false;
         self.winner = None;
         self.trap_actors = None;
+        Ok(())
     }
     fn require_ready(&self) -> Result<()> {
         if self.ready {
@@ -665,39 +614,6 @@ impl ScenarioFleet {
         Ok(())
     }
 
-    fn hook_with<K: core::Kernel>(
-        &mut self,
-        access: &mut shared::storage::ActorParams<'_, '_, Actor>,
-        w: &mut Environment<'_, K>,
-        stage: u32,
-        now: u32,
-        base: u32,
-        phase: u32,
-        passed: Option<bool>,
-        interaction: bool,
-    ) -> Result<()> {
-        self.require_ready()?;
-        let mut actors = access.phase(&self.actors)?;
-        match stage {
-            0 if (1..=3).contains(&phase) => {
-                self.drive_all(
-                    &mut actors,
-                    w,
-                    now,
-                    base,
-                    phase == 3 && passed == Some(false),
-                )?;
-            }
-            0 => (),
-            1 => self.update_courses(&mut actors, w, now)?,
-            2 => self.finish_step(&mut actors, w, now, base, phase == 2, interaction)?,
-            _ => return Err("Invalid scenario hook"),
-        }
-        if stage == 2 && phase == 2 {
-            self.record_course_finishes(&actors, w, now)?;
-        }
-        Ok(())
-    }
     pub fn pose(
         &self,
         world: &bevy_ecs::prelude::World,

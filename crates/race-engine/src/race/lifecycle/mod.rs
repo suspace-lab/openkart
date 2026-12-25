@@ -979,26 +979,6 @@ impl ObservationOwnerParams<'_, '_> {
         };
         run(&mut driver.with_kernel(kernel)).map_err(error)
     }
-    fn scenario_handle(&self, session: u32) -> Option<u32> {
-        self.sessions.entries.iter().find_map(|(race, handle)| {
-            if handle.session != session {
-                return None;
-            }
-            let (identity, life) = self.rows.get(handle.entity).ok()?;
-            if identity.session != session || identity.handle != *race {
-                return None;
-            }
-            closed::owner_scenario(life)
-        })
-    }
-    pub(crate) fn ai_pose(
-        &self,
-        session: u32,
-        actor: u32,
-        modes: &crate::race_modes::ModeParams<'_, '_>,
-    ) -> Option<([f64; 3], [[f64; 3]; 3])> {
-        modes.scenario_pose(self.scenario_handle(session)?, actor)
-    }
     pub(crate) fn driving_effects_active(&self, session: u32) -> bool {
         self.sessions.entries.iter().any(|(race, handle)| {
             handle.session == session
@@ -1022,15 +1002,6 @@ impl ObservationOwnerParams<'_, '_> {
             return Some((input[16] != 0., input[17] != 0.));
         }
         None
-    }
-    pub(crate) fn ai_actor_input(
-        &self,
-        session: u32,
-        actor: u32,
-        time: u32,
-        modes: &mut crate::race_modes::ModeParams<'_, '_>,
-    ) -> Option<[f64; 64]> {
-        modes.scenario_actor_input(self.scenario_handle(session)?, actor, time)
     }
 }
 #[derive(Component, Clone, Copy)]

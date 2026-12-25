@@ -592,8 +592,8 @@ pub fn command(
             .entries
             .get(&id)
             .is_some_and(|owner| matches!(owner, Owner::Policy(_)));
-        let value = io::with_params(world, |replay, drivers, modes, kernel| {
-            replay.network_command(id, op, a, text, drivers, modes, kernel)
+        let value = io::with_params(world, |replay, drivers, kernel| {
+            replay.network_command(id, op, a, text, drivers, kernel)
         })?;
         return serde_json::to_string(&value).map_err(|_| {
             RuntimeError::message(if policy {

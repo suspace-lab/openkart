@@ -481,15 +481,6 @@ pub(crate) fn scenario_command(
     result
 }
 
-pub(crate) fn scenario_info(
-    world: &mut World,
-    id: u32,
-) -> Result<crate::scenario_ai::ScenarioInfo, RuntimeError> {
-    let fleet = take_scenario(world, id)?;
-    let result = fleet.info_in_world(world).map_err(err);
-    put_scenario(world, id, fleet);
-    result
-}
 pub(crate) fn scenario_pose(
     world: &World,
     id: u32,
@@ -753,8 +744,23 @@ mod packed_route_admission_tests {
             .into_observations()
             .unwrap();
         assert!(observed == next);
+        assert!(scenario_pose(&world, id, 1).is_some());
         drop_owner(&mut world, id);
         assert!(world.resource::<ModeOwners>().states.is_empty());
+        assert!(scenario_pose(&world, id, 1).is_none());
+
+        // A retry binds a new fleet. Only its own first tick may supply a pose.
+        let retry = create_packed(&mut world, "scenario-fleet", &source, &[0.; 114]).unwrap();
+        assert_ne!(retry, id);
+        assert!(scenario_pose(&world, retry, 1).is_none());
+        let restarted = scenario_command(&mut world, retry, tick())
+            .unwrap()
+            .into_observations()
+            .unwrap();
+        assert!(restarted == rows);
+        assert!(scenario_pose(&world, retry, 1).is_some());
+        assert!(scenario_pose(&world, id, 1).is_none());
+        drop_owner(&mut world, retry);
     }
     #[test]
     fn fairy_warp_latches_follow_reset_and_fov_without_altering_serialized_observation() {

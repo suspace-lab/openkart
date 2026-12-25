@@ -16,7 +16,6 @@ pub(super) struct Sender {
     clock: u32,
     cadence: Option<u32>,
     fleet: Option<u32>,
-    ai: Vec<(String, u32)>,
     player: String,
     last: Option<f64>,
     latest: Option<LatestFrame>,
@@ -124,17 +123,6 @@ impl Sender {
             clock,
             cadence: v["cadence"].as_u64().map(|id| id as u32),
             fleet: v["fleet"].as_u64().map(|id| id as u32),
-            ai: v["ai"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|row| {
-                    Some((
-                        row["id"].as_str()?.to_owned(),
-                        row["actor"].as_u64()? as u32,
-                    ))
-                })
-                .collect(),
             player: v["playerId"].as_str().unwrap_or("").to_owned(),
             last: None,
             latest: None,
@@ -230,11 +218,6 @@ impl Sender {
                     if let Some(fleet) = self.fleet {
                         for (id, p, _) in access.fleet_item_poses(fleet) {
                             positions.insert(id, web(p));
-                        }
-                    }
-                    for (id, actor) in &self.ai {
-                        if let Some((p, _)) = access.ai_pose(self.session, *actor) {
-                            positions.insert(id.as_str(), web(p));
                         }
                     }
                     let args = [

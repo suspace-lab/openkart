@@ -133,10 +133,9 @@ pub(super) fn accept(world: &mut World, id: u32, text: &str) -> Result<(), Runti
     }
     let input: Option<Input> =
         serde_json::from_str(text).map_err(|_| error("Flag minimap input"))?;
-    if input
-        .as_ref()
-        .is_some_and(|v| v.position.iter().any(|p| !p.is_finite()) || v.carrier == Some(0x80000000))
-    {
+    if input.as_ref().is_some_and(|v| {
+        v.position.iter().any(|p| !p.is_finite()) || v.carrier.is_some_and(|id| id >= 0x80000000)
+    }) {
         return Err(error("Flag minimap pose"));
     }
     let mut groups = world.resource_mut::<Groups>();
@@ -157,10 +156,10 @@ pub(super) fn prepare(
         let pose = if index == 0 {
             match g.marker_poses[0] {
                 Some(p) => Some(p),
-                None => marker_body(world, g.session, g.marker_handles[0])?,
+                None => marker_body(world, g.marker_handles[0])?,
             }
         } else {
-            marker_body(world, g.session, g.marker_handles[index])?
+            marker_body(world, g.marker_handles[index])?
         };
         markers.push(pose.map(|(position, _)| translation(position, &g.config.projection, 2.)));
     }
@@ -168,7 +167,7 @@ pub(super) fn prepare(
         if !input.available || input.ended {
             None
         } else if let Some(carrier) = input.carrier {
-            marker_body(world, g.session, carrier)?
+            marker_body(world, carrier)?
                 .map(|(position, _)| translation(position, &g.config.projection, 3.))
         } else {
             Some(translation(input.position, &g.config.projection, 3.))

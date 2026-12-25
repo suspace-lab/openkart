@@ -194,7 +194,7 @@ pub fn flag_sources(world: &mut World, view: u32, text: &str) -> Result<(), Runt
             !identity(id)
                 || *actor >= model.instance.actors.len()
                 || (*actor == 0) != (*pose == 0)
-                || *pose == u32::MAX
+                || *pose >= 0x80000000
         })
         || config
             .players
@@ -328,7 +328,7 @@ impl FlagPreparation<'_, '_> {
             .models
             .get(&view)
             .ok_or_else(|| error("Stale flag view"))?;
-        let (identity, _, mut instance, _) = self
+        let (_, _, mut instance, _) = self
             .models
             .get_mut(entity)
             .map_err(|_| error("Stale flag view"))?;
@@ -366,9 +366,6 @@ impl FlagPreparation<'_, '_> {
                 Some(pose) => pose,
                 None => local_body()?,
             })
-        } else if pose & 0x80000000 != 0 {
-            self.drivers
-                .ai_pose(identity.session, pose & 0x7fffffff, &self.modes)
         } else {
             self.replay
                 .actor_pose(pose, &self.modes, &self.drivers)
