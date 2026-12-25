@@ -323,7 +323,7 @@ pub struct NativeSession<E: RaceEngine> {
     // A legacy speed-only spec may omit item data. Require it when binding items.
     pub(crate) item_start: openkart_simulation::race_driver::StartBoost,
     pub(crate) item_parameters: Result<ItemParameters, &'static str>,
-    pub(crate) scenario_config: serde_json::Value,
+    pub(crate) story_track: Option<crate::story::StoryTrack>,
     pub(crate) story_routes: Vec<(u32, u32)>,
     pub(crate) story_fleet: Option<u32>,
     pub(crate) story_item_scenes: std::collections::BTreeMap<String, u32>,
@@ -379,7 +379,7 @@ impl<E: RaceEngine> NativeSession<E> {
             engine,
             item_start: Default::default(),
             item_parameters: Err("Missing kart item parameters"),
-            scenario_config: serde_json::Value::Null,
+            story_track: None,
             story_routes: vec![],
             story_fleet: None,
             story_item_scenes: Default::default(),

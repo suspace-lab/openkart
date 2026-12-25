@@ -40,7 +40,7 @@ pub struct BootstrappedRace {
     pub(crate) grid_lines: Vec<Vec<[f64; 3]>>,
     pub(crate) item_start: StartBoost,
     pub(crate) item_parameters: Result<super::session::ItemParameters, &'static str>,
-    pub(crate) scenario_config: Value,
+    pub(crate) story_track: Option<crate::story::StoryTrack>,
     pub session: u32,
     pub race: u32,
     pub spawn_position: [f64; 3],
@@ -3635,23 +3635,25 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 p.animal_booster_time,
             )
         },
-        scenario_config: if story_track.is_some() {
-            json!({
-                "sections": story_sections,
-                "sectionSequences": sections_json.iter().map(|s| &s["sequenceIndex"]).collect::<Vec<_>>(),
-                "surfaces": surfaces,
-                "roadSurfaces": road_keys.iter().map(|key| key.surface).collect::<Vec<_>>(),
-                "movingRoads": moving_road_id.into_iter().collect::<Vec<_>>(),
-                "obstacles": configured_obstacles.map(|v| v.0).into_iter().collect::<Vec<_>>(),
-                "start": {
-                    "position": {"x":spawn_position[0],"y":spawn_position[1],"z":spawn_position[2]},
-                    "forward": {"x":spawn_forward[0],"y":spawn_forward[1],"z":spawn_forward[2]},
-                    "up": {"x":spawn_up[0],"y":spawn_up[1],"z":spawn_up[2]}
-                }
-            })
-        } else {
-            Value::Null
-        },
+        story_track: story_track.map(|_| {
+            use openkart_rules::ai::V;
+            crate::story::StoryTrack {
+                sections: story_sections,
+                sequences: sections_json
+                    .iter()
+                    .map(|s| s["sequenceIndex"].as_u64().map(|v| v as u32))
+                    .collect(),
+                surfaces,
+                road_surfaces: road_keys.iter().map(|key| key.surface.to_owned()).collect(),
+                moving_roads: moving_road_id.into_iter().collect(),
+                obstacles: configured_obstacles.map(|v| v.0).into_iter().collect(),
+                start: openkart_rules::scenario_ai::Start {
+                    position: V::read(&spawn_position),
+                    forward: V::read(&spawn_forward),
+                    up: V::read(&spawn_up),
+                },
+            }
+        }),
         opening_tunes,
         opening_particle,
         session,

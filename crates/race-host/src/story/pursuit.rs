@@ -44,14 +44,20 @@ impl StoryPursuit {
         let obs = &session.last;
         let local_position = obs.position.map(|v| v as f32);
         let opponent_position = [x as f32, z as f32, -y as f32];
-        let sequences = &session.scenario_config["sectionSequences"];
+        let sequences = &session
+            .story_track
+            .as_ref()
+            .ok_or("Missing story track")?
+            .sequences;
         let progress = |lap, section: usize, distance: f64| -> Result<Progress, String> {
-            let sequence = sequences[section]
-                .as_u64()
+            let sequence = sequences
+                .get(section)
+                .copied()
+                .flatten()
                 .ok_or("missing story section sequence")?;
             Ok(Progress {
                 lap,
-                sequence: sequence as u32,
+                sequence,
                 local_distance: distance as f32,
             })
         };

@@ -179,7 +179,7 @@ race_engine! {
         duration: f64,
     ) -> Result<(), RuntimeError>;
     fn driving_events(&mut self, session: u32) -> Result<(bool, u32), RuntimeError>;
-    fn story_fleet_create(&mut self, source: &str, routes: &[f64]) -> Result<u32, RuntimeError>;
+    fn story_fleet_create(&mut self, config: openkart_rules::scenario_ai::Configuration) -> Result<u32, RuntimeError>;
     fn story_fleet_command(
         &mut self,
         id: u32,

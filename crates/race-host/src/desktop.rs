@@ -1047,7 +1047,7 @@ impl Desktop {
             boot.road_sounds,
         );
         session.item_parameters = boot.item_parameters;
-        session.scenario_config = boot.scenario_config;
+        session.story_track = boot.story_track;
         session.retain_audio_cues();
         if let Err(error) = session
             .begin()

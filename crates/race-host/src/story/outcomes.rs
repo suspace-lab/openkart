@@ -167,12 +167,11 @@ fn attack(m: &mut Mission, s: &mut HeadlessSession) -> Result<(), String> {
 }
 
 fn gates(m: &mut Mission, s: &mut HeadlessSession) -> Result<(), String> {
-    let sections = s.scenario_config["sections"].as_array().unwrap();
+    let sections = &s.story_track.as_ref().unwrap().sections;
     let mut gates = BTreeMap::new();
     for (index, tag) in sections.iter().enumerate() {
         if let Some(n) = tag
-            .as_str()
-            .and_then(|v| v.strip_prefix("checkPoint"))
+            .strip_prefix("checkPoint")
             .and_then(|v| v.parse::<u32>().ok())
         {
             gates.entry(n).or_insert(index as u32);

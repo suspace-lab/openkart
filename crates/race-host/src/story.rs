@@ -21,14 +21,18 @@ mod zone;
 #[cfg(feature = "desktop")]
 pub(crate) const CHECKPOINT_CUE: (u32, u32) = (u32::MAX, u32::MAX);
 
+use openkart_rules::ai::{Path as AiPath, Point, V};
 use openkart_rules::lifecycle_rules::{
     checkpoint::{Checkpoint, CheckpointKind, CheckpointSurface},
     knockout::{Knockout, KnockoutMode},
 };
-use openkart_rules::scenario_ai::{ScenarioObservation, ScenarioRequest};
+use openkart_rules::scenario_ai::{
+    ActorSource, Configuration, ScenarioObservation, ScenarioRequest, Start,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::Path;
+use std::sync::Arc;
 
 fn track_asset(track: &str) -> String {
     match track.strip_suffix("_rvs") {
@@ -36,7 +40,7 @@ fn track_asset(track: &str) -> String {
         None => track.to_string(),
     }
 }
-fn ai_paths(c: &mut Client<'_>, track: &str) -> Result<Vec<Value>, String> {
+fn ai_paths(c: &mut Client<'_>, track: &str) -> Result<Vec<AiPath>, String> {
     let bytes: Vec<_> = track.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let hash = match openkart_archive::checksum(&bytes, 0) {
         0 => 1,
@@ -49,12 +53,22 @@ fn ai_paths(c: &mut Client<'_>, track: &str) -> Result<Vec<Value>, String> {
         let Some(file) = c.find_exact(&key)? else {
             break;
         };
-        let path =
-            openkart_resources::ai::path(&file.bytes, hash).map_err(|e| format!("{key}: {e}"))?;
-        if path["points"].as_array().is_none_or(|p| p.len() < 19) {
+        let path = openkart_resources::ai::decode_path(&file.bytes, hash)
+            .map_err(|e| format!("{key}: {e}"))?;
+        if !AiPath::POINT_COUNT.contains(&path.points.len()) {
             return Err(format!("invalid AI path {key}"));
         }
-        paths.push(path);
+        paths.push(AiPath {
+            points: path
+                .points
+                .into_iter()
+                .map(|p| Point {
+                    position: V::read(&p.position),
+                    direction: V::read(&p.direction),
+                })
+                .collect(),
+            lap_markers: path.lap_markers,
+        });
     }
     if paths.is_empty() || paths.len() == 32 {
         return Err(format!("missing or excessive AI paths for {track}"));
@@ -116,6 +130,37 @@ pub struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub items: Option<items::Stats>,
 }
+pub(crate) struct StoryTrack {
+    pub sections: Vec<String>,
+    pub sequences: Vec<Option<u32>>,
+    pub start: Start,
+    pub surfaces: Vec<String>,
+    pub road_surfaces: Vec<String>,
+    pub moving_roads: Vec<u32>,
+    pub obstacles: Vec<u32>,
+}
+
+struct StoryFleet {
+    drivers: Vec<ActorSource>,
+    paths: Arc<[AiPath]>,
+}
+
+impl StoryFleet {
+    fn configuration(&self, track: &StoryTrack, total_laps: u32) -> Configuration {
+        Configuration {
+            drivers: self.drivers.clone(),
+            total_laps,
+            start: track.start.clone(),
+            paths: Arc::clone(&self.paths),
+            moving_roads: track.moving_roads.clone(),
+            obstacles: track.obstacles.clone(),
+            road_surfaces: track.road_surfaces.clone(),
+            surfaces: track.surfaces.clone(),
+            exam: String::new(),
+        }
+    }
+}
+
 pub struct Mission {
     pub test_drive: bool,
     pub test_idle: bool,
@@ -144,7 +189,7 @@ pub struct Mission {
     pub(crate) opponent: Option<GhostPlayback>,
     pursuit: Option<pursuit::StoryPursuit>,
 
-    fleet: Option<Value>,
+    fleet: Option<StoryFleet>,
     pub(crate) items: Option<items::StoryItems>,
 }
 impl Mission {
@@ -255,8 +300,11 @@ impl Mission {
             return Ok(!obs.finished);
         }
         if let Some((delay, duration)) = self.devil {
-            let tag = session.scenario_config["sections"][obs.section as usize]
-                .as_str()
+            let tag = session
+                .story_track
+                .as_ref()
+                .and_then(|track| track.sections.get(obs.section as usize))
+                .map(String::as_str)
                 .unwrap_or("");
             session
                 .story_steering
@@ -264,34 +312,14 @@ impl Mission {
                 .observe(tag, time as u32, delay, duration);
         }
         let mut end = None;
-        if let Some(config) = &self.fleet {
+        if let Some(fleet) = &self.fleet {
             let id = match session.story_fleet {
                 Some(i) => i,
                 None => {
-                    let mut options = session.scenario_config.clone();
-                    options["drivers"] = config["drivers"].clone();
-                    let mut words = Vec::new();
-                    let mut paths = Vec::new();
-                    for path in config["paths"].as_array().ok_or("missing story paths")? {
-                        let points = path["points"].as_array().ok_or("missing AI points")?;
-                        for point in points {
-                            for key in ["position", "direction"] {
-                                for axis in ["x", "y", "z"] {
-                                    words.push(
-                                        point[key][axis].as_f64().ok_or("invalid AI coordinate")?,
-                                    );
-                                }
-                            }
-                        }
-                        paths.push(
-                            json!({"pointCount":points.len(),"lapMarkers":path["lapMarkers"]}),
-                        );
-                    }
-                    options["paths"] = paths.into();
-                    options["totalLaps"] = self.laps.into();
+                    let track = session.story_track.as_ref().ok_or("Missing story track")?;
                     let i = session
                         .engine
-                        .story_fleet_create(&options.to_string(), &words)
+                        .story_fleet_create(fleet.configuration(track, self.laps))
                         .map_err(|e| e.to_string())?;
                     session.story_fleet = Some(i);
                     session.story_items_active = self.items.is_some();
@@ -357,12 +385,17 @@ impl Mission {
             self.report.zone = Some(zone.update(obs.position, time));
         }
         if let Some(cp) = &mut self.checkpoint {
-            let sections = &session.scenario_config["sections"];
+            let sections = &session
+                .story_track
+                .as_ref()
+                .ok_or("Missing checkpoint surfaces")?
+                .sections;
             if !cp.is_bound() {
-                let tags = sections.as_array().ok_or("Missing checkpoint surfaces")?;
-                cp.bind(tags.iter().filter_map(Value::as_str))?;
+                cp.bind(sections.iter().map(String::as_str))?;
             }
-            let tag = sections[obs.section as usize].as_str().unwrap_or("");
+            let tag = sections
+                .get(obs.section as usize)
+                .map_or("", String::as_str);
             if tag.starts_with("checkPoint") {
                 let target = cp.next_speed();
                 cp.surface(CheckpointSurface {
@@ -642,22 +675,31 @@ impl RacePack {
                             .parse::<f64>()
                             .map_err(|_| format!("invalid opponent {key}"))
                     };
-                    Ok(json!({
-                        "ex":ex, "speed": n("speed")?,
-                        "accel": n("accel")?,
-                        "startTick": if attr(r,"startTick").unwrap_or("").is_empty(){0}else{n("startTick")? as i32},
-                        "startSlot": i+1,
-                        "mass": 100.,
-                        "halfWidth": 0.8,
-                        "halfLength": 1.
-                    }))
+                    Ok(ActorSource {
+                        ex,
+                        speed: n("speed")?,
+                        accel: n("accel")?,
+                        start_tick: if attr(r, "startTick").unwrap_or("").is_empty() {
+                            0
+                        } else {
+                            n("startTick")? as i32
+                        },
+                        start_slot: Some(i + 1),
+                        team: 0,
+                        mass: 100.,
+                        half_width: 0.8,
+                        half_length: 1.,
+                    })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             if drivers.is_empty() || drivers.len() > 7 {
                 return Err("invalid story fleet size".into());
             }
             let paths = if ex { ai_paths(c, &track)? } else { vec![] };
-            Some(json!({"drivers":drivers,"totalLaps":laps,"paths":paths}))
+            Some(StoryFleet {
+                drivers,
+                paths: paths.into(),
+            })
         } else {
             None
         };
@@ -715,15 +757,11 @@ impl RacePack {
         let report = Report {
             zone: None,
             items: items.as_ref().map(|_| items::Stats::default()),
-            ai_paths: fleet
-                .as_ref()
-                .and_then(|f| f["paths"].as_array())
-                .map_or(0, Vec::len),
-            opponents: fleet
-                .as_ref()
-                .map_or(opponent.as_ref().map_or(0, |g| g.drivers().len()), |c| {
-                    c["drivers"].as_array().unwrap().len()
-                }),
+            ai_paths: fleet.as_ref().map_or(0, |f| f.paths.len()),
+            opponents: fleet.as_ref().map_or_else(
+                || opponent.as_ref().map_or(0, |g| g.drivers().len()),
+                |f| f.drivers.len(),
+            ),
             lead_m: None,
             collisions: 0,
             mission: id.into(),
@@ -896,12 +934,14 @@ fn route_progress<E: RaceEngine>(
                 .engine
                 .ghost_owner_create(&sampler.words)
                 .map_err(|e| e.to_string())?;
-            let sections =
-                serde_json::from_value::<Vec<String>>(session.scenario_config["sections"].clone())
-                    .map_err(|e| e.to_string())?;
+            let sections = &session
+                .story_track
+                .as_ref()
+                .ok_or("Missing story track")?
+                .sections;
             let route = session
                 .engine
-                .ghost_route_owner_create(session.session, &sections)
+                .ghost_route_owner_create(session.session, sections)
                 .map_err(|e| e.to_string())?;
             session.story_routes.push((pose, route));
             let [x, y, z] = sampler.sample(0.)?.position;

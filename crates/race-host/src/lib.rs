@@ -1599,7 +1599,7 @@ impl Race {
         );
         session.item_parameters = boot.item_parameters;
         session.item_start = boot.item_start;
-        session.scenario_config = boot.scenario_config;
+        session.story_track = boot.story_track;
         session.begin()?;
         Ok(session)
     }

@@ -131,7 +131,20 @@ fn word(bytes: &[u8], offset: usize) -> Result<u32> {
             .unwrap(),
     ))
 }
-pub fn path(bytes: &[u8], expected: u32) -> Result<Value> {
+
+pub struct PathPoint {
+    pub position: [f64; 3],
+    pub direction: [f64; 3],
+}
+
+pub struct AiPath {
+    pub header_byte: u8,
+    pub points: Vec<PathPoint>,
+    pub lap_markers: Vec<usize>,
+}
+
+/// Decode KAP coordinates once, keeping the authored f32 rounding and signed zero.
+pub fn decode_path(bytes: &[u8], expected: u32) -> Result<AiPath> {
     if bytes.len() < 4 || word(bytes, 0)? as usize != bytes.len() - 4 {
         return Err("invalid AI route container length".into());
     }
@@ -180,10 +193,13 @@ pub fn path(bytes: &[u8], expected: u32) -> Result<Value> {
                 .try_into()
                 .unwrap(),
         );
-        if m < 0 || m as usize >= count || laps.last().is_some_and(|previous| m < *previous) {
+        if m < 0
+            || m as usize >= count
+            || laps.last().is_some_and(|previous| (m as usize) < *previous)
+        {
             return Err("invalid AI lap-marker range".into());
         }
-        laps.push(m)
+        laps.push(m as usize)
     }
     let mut points = Vec::with_capacity(count);
     for i in 0..count {
@@ -203,12 +219,83 @@ pub fn path(bytes: &[u8], expected: u32) -> Result<Value> {
         if direction.iter().any(|v| !v.is_finite()) {
             return Err("invalid AI route direction".into());
         }
-        let v = |p: [f64; 3]| json!({"x":val(p[0]),"y":val(p[1]),"z":val(p[2])});
-        points.push(json!({"position":v(positions[i]),"direction":v(direction)}));
+        points.push(PathPoint {
+            position: positions[i],
+            direction,
+        });
     }
-    Ok(json!({"trackHash":track,"headerByte":data[8],"points":points,"lapMarkers":laps}))
+    Ok(AiPath {
+        header_byte: data[8],
+        points,
+        lap_markers: laps,
+    })
+}
+
+/// JSON projection for resource inspection.
+pub fn path(bytes: &[u8], expected: u32) -> Result<Value> {
+    let path = decode_path(bytes, expected)?;
+    let v = |p: [f64; 3]| json!({"x":val(p[0]),"y":val(p[1]),"z":val(p[2])});
+    let points: Vec<_> = path
+        .points
+        .iter()
+        .map(|p| json!({"position":v(p.position),"direction":v(p.direction)}))
+        .collect();
+    Ok(
+        json!({"trackHash":expected,"headerByte":path.header_byte,"points":points,"lapMarkers":path.lap_markers}),
+    )
 }
 // AI parameter and route calculations round each staged product, square root
 // and division to f32. UTF-16 name hashing and KRData decoding are shared with
 // the archive layer; keep these rounding points explicit so route headings and
 // frozen speeds stay deterministic across platforms.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kap(last: i16, x: f32) -> Vec<u8> {
+        let mut data = Vec::new();
+        data.extend(openkart_archive::checksum(b"AiPathHeader", 0).to_le_bytes());
+        data.extend(42u32.to_le_bytes());
+        data.push(7);
+        data.extend(openkart_archive::checksum(b"AiPath", 0).to_le_bytes());
+        data.extend(19u32.to_le_bytes());
+        for i in 0..19 {
+            let position = if i == 0 { [x, 0., 0.] } else { [3., 4., 0.] };
+            data.extend(position.into_iter().flat_map(f32::to_le_bytes));
+        }
+        data.extend(2u32.to_le_bytes());
+        data.extend(0i16.to_le_bytes());
+        data.extend(last.to_le_bytes());
+        let mut bytes = (data.len() as u32 + 6).to_le_bytes().to_vec();
+        bytes.extend([83, 0]);
+        bytes.extend(openkart_archive::checksum(&data, 0).to_le_bytes());
+        bytes.extend(data);
+        bytes
+    }
+
+    #[test]
+    fn kap_keeps_signed_zero_rounded_directions_and_lap_markers() {
+        let bytes = kap(18, -0.);
+        let decoded = decode_path(&bytes, 42).unwrap();
+        assert_eq!(decoded.points.len(), 19);
+        assert_eq!(decoded.points[0].position[0].to_bits(), (-0.0f64).to_bits());
+        assert_eq!(
+            decoded.points[0].direction,
+            [0.6f32 as f64, 0.8f32 as f64, 0.]
+        );
+        assert_eq!(decoded.points[1].direction, [0.; 3]);
+        assert_eq!(decoded.points[18].direction, [0.; 3]);
+        assert_eq!(decoded.lap_markers, [0, 18]);
+
+        let report = path(&bytes, 42).unwrap();
+        assert_eq!(report["trackHash"], 42);
+        assert_eq!(report["headerByte"], 7);
+        assert_eq!(report["lapMarkers"], json!([0, 18]));
+        assert_eq!(report["points"][0]["direction"]["x"], 0.6f32 as f64);
+        assert!(decode_path(&bytes, 43).is_err());
+        assert!(decode_path(&bytes[1..], 42).is_err());
+        assert!(decode_path(&kap(19, 0.), 42).is_err());
+        assert!(decode_path(&kap(18, f32::INFINITY), 42).is_err());
+    }
+}

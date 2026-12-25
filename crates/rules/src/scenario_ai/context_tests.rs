@@ -752,7 +752,8 @@ fn ex_path_fleet(seed: &mut ScenarioFleet, direction: V) -> ScenarioFleet {
             })
             .collect(),
         lap_markers: vec![0, 39],
-    }];
+    }]
+    .into();
     let mut fleet = ScenarioFleet::new(config).unwrap();
     fleet.initialize().unwrap();
     fleet
@@ -1993,4 +1994,45 @@ fn actor_input_exposes_boost_through_the_inclusive_deadline() {
         let input = params.actor_input(&fleet, 1, time, None).unwrap();
         assert_eq!((input[3], input[43]), (expected, expected));
     }
+}
+
+#[test]
+fn typed_fleet_checks_route_bounds_and_finite_vectors_before_starting() {
+    let mut config = test_fixtures::route_config();
+    config.drivers[0].ex = true;
+    assert!(ScenarioFleet::new(config.clone()).is_err());
+    let route = |n| Path {
+        points: vec![
+            shared::Point {
+                position: V::default(),
+                direction: V::default(),
+            };
+            n
+        ],
+        lap_markers: vec![0, n - 1],
+    };
+    for n in [18, 19, 65536, 65537] {
+        config.paths = [route(n)].into();
+        assert_eq!(
+            ScenarioFleet::new(config.clone()).is_ok(),
+            matches!(n, 19 | 65536)
+        );
+    }
+    for count in [32, 33] {
+        config.paths = vec![route(19); count].into();
+        assert_eq!(ScenarioFleet::new(config.clone()).is_ok(), count == 32);
+    }
+    config.paths = [route(19)].into();
+    std::sync::Arc::make_mut(&mut config.paths)[0].points[0]
+        .position
+        .x = f64::NAN;
+    assert!(ScenarioFleet::new(config.clone()).is_err());
+    config.paths = [route(19)].into();
+    std::sync::Arc::make_mut(&mut config.paths)[0].points[18]
+        .direction
+        .z = f64::INFINITY;
+    assert!(ScenarioFleet::new(config.clone()).is_err());
+    config.paths = [route(19)].into();
+    config.start.forward.y = f64::NAN;
+    assert!(ScenarioFleet::new(config).is_err());
 }

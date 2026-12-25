@@ -70,14 +70,14 @@ git grep -nE 'race_ai_bind|bind_ai\(|AiAccess|race_ai::Fleet' "$rev" -- crates/r
 
 | 已随独立车队退役 | 正式路径仍需保留 |
 | --- | --- |
-| `race_ai_bind → bind_ai`、单人和多人实例的普通 `Fleet`、专用排期、回调、排名、完赛队列、观测及磁铁候选分支 | [剧情加载](../crates/race-host/src/story.rs)的 KAP 路径读取、`scenario-fleet`、剧情回调、车手姿态及表现输入。回放车队、远端车手和剧情 NPC 的磁铁候选须分别核对 |
-| 普通车队的配置包装、随机换路、追赶和玩家碰撞响应 | `decode_paths`、`Driver::new`、`surface`、`distance`、`move_path`、`relocate_selected`、`register_obstacles`、`RenderView`、实体存储和环境查询。`resolve` 用于路面及障碍碰撞，`boxes_overlap` 还供[引擎碰撞查询](../crates/race-engine/src/collision_queries.rs)使用 |
+| `race_ai_bind → bind_ai`、单人和多人实例的普通 `Fleet`、专用排期、回调、排名、完赛队列、观测及磁铁候选分支 | [剧情加载](../crates/race-host/src/story.rs)的 KAP 路径读取、`ScenarioFleet`、剧情回调、车手姿态及表现输入。回放车队、远端车手和剧情 NPC 的磁铁候选须分别核对 |
+| 普通车队的配置包装、随机换路、追赶和玩家碰撞响应 | [KAP 读取](../crates/resources/src/ai.rs)和类型化路线、`Driver::new`、`surface`、`distance`、`move_path`、`relocate_selected`、`register_obstacles`、`RenderView`、实体存储和环境查询。`resolve` 用于路面及障碍碰撞，`boxes_overlap` 还供[引擎碰撞查询](../crates/race-engine/src/collision_queries.rs)使用 |
 
 ### 五项直接测试的去向
 
 | 基准提交中的测试 | 后续处理 |
 | --- | --- |
-| `packed_routes_preserve_every_word_and_reject_malformed_packets` | 已移除 `decode_configuration`，现直接测 `decode_paths`。保留负零位模式、末点方向、圈标、字数不符、非有限值、点数 18 和 65537、圈标等于点数的断言。打包上限 32 条，每条 19–65536 点，每点 6 个数 |
+| `packed_routes_preserve_every_word_and_reject_malformed_packets` | B7.3 删除中间打包协议。[资源测试](../crates/resources/src/ai.rs)覆盖负零、末点方向、圈标及容器长度。[规则测试](../crates/rules/src/scenario_ai/context_tests.rs)覆盖非有限值、点数 18、19、65536、65537 和路线数 32、33。[模式测试](../crates/race-engine/src/race/modes/mod.rs)验证圈标等于点数时注册失败。 |
 | `kernel_preserves_static_moving_and_obstacle_surface_identity` | 保留静态 JM000、移动 DJ000、障碍空标签及命中比例 0.5、0.25、0.125。已迁入[环境测试](../crates/rules/src/ai/environment.rs)。车辆选最近路面，落地道具优先移动路面。新增测试覆盖静态更近及等距情况 |
 | `scheduled_query_keeps_payload_resident_and_authored_order_on_failure` | 随 `storage` 保留，覆盖调度查询、顺序和错误返回后的状态 |
 | `actual_component_phase_preserves_author_order_restores_and_retires` | 随 `storage` 保留，覆盖借用恢复、异常退出和实体释放 |

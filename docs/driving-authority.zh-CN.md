@@ -113,13 +113,13 @@
 
 ## B5.1　独立 AI 车队模式退役
 
-[剧情加载](../crates/race-host/src/story.rs)通过 `story_fleet_create` 创建 `scenario-fleet`。普通剧情 NPC 和 Ex 共用 [ScenarioFleet](../crates/rules/src/scenario_ai/mod.rs)。桌面和无窗口比赛由 `Mission::update` 发出 [ScenarioRequest::story_tick](../crates/rules/src/scenario_ai/mod.rs)。Ex 继续复用 [Driver](../crates/rules/src/ai/mod.rs) 的路面检测、距离计算和路径推进。
+[剧情加载](../crates/race-host/src/story.rs)通过 `story_fleet_create` 创建剧情车队。普通剧情 NPC 和 Ex 共用 [ScenarioFleet](../crates/rules/src/scenario_ai/mod.rs)。桌面和无窗口比赛由 `Mission::update` 发出 [ScenarioRequest::story_tick](../crates/rules/src/scenario_ai/mod.rs)。Ex 继续复用 [Driver](../crates/rules/src/ai/mod.rs) 的路面检测、距离计算和路径推进。
 
-- [模式注册表](../crates/race-engine/src/race/modes/mod.rs)已移除 `ai-fleet`。只有 `scenario-fleet` 可在创建模式时传入打包路线，沿用 `decode_paths`。直接调用和[帧内调用](../crates/race-engine/src/race/modes/context.rs)均已删除独立车队的 `schedule`、`hook`、`observe`、`finishes` 分发。
+- [模式注册表](../crates/race-engine/src/race/modes/mod.rs)已移除 `ai-fleet`。剧情车队创建已改用类型化配置，见 B7.3。直接调用和[帧内调用](../crates/race-engine/src/race/modes/context.rs)均已删除独立车队的 `schedule`、`hook`、`observe`、`finishes` 分发。
 - 当时另有赛事实例绑定入口 `race_ai_bind`，已在 B5.3 移除。
 - [resident_owner_stats](../crates/race-engine/src/session_api/diagnostics.rs) 的模式统计删除独立 AI 车队计数，依次返回总数、比赛绑定数、独立模式数。后续诊断字段前移一位。
 
-模式测试覆盖旧入口拒绝注册、Ex 打包路线创建、初始化、观测和释放，以及帧内直接读取剧情车队状态。
+模式测试覆盖旧入口拒绝注册、Ex 类型化路线创建、初始化、观测和释放，以及帧内直接读取剧情车队状态。
 
 ## B5.2.1　普通 AI 车队退役准备
 
@@ -138,7 +138,7 @@
 | [课程规则](../crates/rules/src/scenario_ai/course.rs) | 保留课程目标、停车条件和完赛登记。普通剧情按关卡目标独立判胜 |
 | [多人](../crates/race-engine/src/race/multiplayer/mod.rs) | 保留远端车辆配对、起跑前锁定时钟和[回放车队磁铁候选](../crates/race-engine/src/replay/fleet.rs)。多人快照移除原本为空的 `mode.ai`，[诊断](../crates/race-engine/src/session_api/diagnostics.rs)移除 `aiActors`，保留 `scenarioActors` |
 
-[路线测试](../crates/rules/src/ai/mod.rs)直接覆盖 `decode_paths`。路面与[两项存储测试](../crates/rules/src/ai/storage.rs)保留，周期追赶测试归档。[新增回归](../crates/rules/src/scenario_ai/context_tests.rs)固定了移动道路低于静态道路时的道具落点和车辆路面选择。
+路线测试已迁至 [KAP 解析](../crates/resources/src/ai.rs)和[车队校验](../crates/rules/src/scenario_ai/context_tests.rs)。路面与[两项存储测试](../crates/rules/src/ai/storage.rs)保留，周期追赶测试归档。[新增回归](../crates/rules/src/scenario_ai/context_tests.rs)固定了移动道路低于静态道路时的道具落点和车辆路面选择。
 
 ## B5.4–B5.6.3　剧情驾驶与环境查询
 
@@ -272,7 +272,7 @@
 
 ## B5.7.6.3　剧情车队 JSON 命令退役
 
-[引擎模式入口](../crates/race-engine/src/race/modes/mod.rs)和[帧内测试入口](../crates/race-engine/src/race/modes/context.rs)均拒绝给 `scenario-fleet` 发送 JSON 命令。原有 21 个命令全部退役。[规则核心](../crates/rules/src/scenario_ai/mod.rs)直接接收 `ScenarioRequest`，返回 `ScenarioResponse`。关卡加载仍解析一次配置，车辆观测和课程结果仍可序列化。
+[引擎模式测试](../crates/race-engine/src/race/modes/mod.rs)验证剧情车队拒绝 JSON 命令。帧内测试分发已在 B7.1 删除。原有 21 个命令全部退役。[规则核心](../crates/rules/src/scenario_ai/mod.rs)直接接收 `ScenarioRequest`，返回 `ScenarioResponse`。关卡加载仍解析一次配置，车辆观测和课程结果仍可序列化。
 
 | 退役命令 | 现有职责和入口 |
 | --- | --- |
@@ -423,5 +423,12 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 
 - **多人碰撞**　[多人推进](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs)通过 [ModeFrame::with_peer_modes](../crates/race-engine/src/race/modes/context.rs) 借用碰撞历史和远端巨人状态。查找失败或回调返回错误时都要归还借用，回调已经写入的状态仍然有效。测试在同一帧内依次触发重复编号、回调失败和再次借用，检查碰撞倍率与巨人状态。
 - **多人计时**　[生命周期测试](../crates/race-engine/src/race/modes/entity_tests.rs)直接检查 [Lifecycle::apply](../crates/rules/src/race_lifecycle.rs) 的起跑偏移、倒计时边界、权威完赛与切换镜头的先后顺序、重开后的初值。已移除测试专用的 `invoke_with_kernel`、`ModeKernel`、车辆身份查询和金币借用辅助函数。
-- **旧模式入口**　[cold_runtime](../crates/race-engine/src/cold_runtime.rs) 已移除仓内无人调用的 `race_mode_create`、`race_mode_command`、`race_mode_drop`，同时移除只为旧命令收发 JSON 字符串的包装。[模式模块](../crates/race-engine/src/race/modes/mod.rs)仍由剧情车队使用 `create_packed`、`scenario_command` 和 `drop_owner`。内部 `invoke` 目前仅供仓内回归测试使用，包括驾照靶标、金币、磁铁表现和尾流。
+- **旧模式入口**　[cold_runtime](../crates/race-engine/src/cold_runtime.rs) 已移除仓内无人调用的 `race_mode_create`、`race_mode_command`、`race_mode_drop`，同时移除只为旧命令收发 JSON 字符串的包装。[模式模块](../crates/race-engine/src/race/modes/mod.rs)通过 `create_scenario`、`scenario_command` 和 `drop_owner` 管理剧情车队。内部 `invoke` 目前仅供仓内回归测试使用，包括驾照靶标、金币、磁铁表现和尾流。
 - **错误后的状态**　金币测试在拾取后送入非法阶段，再通过原编号读取拾取标记。剧情车队测试逐项拒绝旧命令（含 `info`），随后用类型化请求确认原车队仍可观测，重开后旧编号失效。
+
+## B7.3　剧情车队创建
+
+- **关卡输入**　[story_mission](../crates/race-host/src/story.rs) 直接读取车手速度、加速度、起步偏移和车位。普通 NPC 无需 KAP。Ex 从第 1 条路线连续读到首个缺号，缺少第 1 条或存在第 32 条时仍拒绝加载。[decode_path](../crates/resources/src/ai.rs) 校验轨道标识、数据长度、坐标和圈标，按原单精度顺序求方向。资源查询仍可输出 JSON。
+- **赛道输入**　[初始化](../crates/race-host/src/host/bootstrap.rs)生成 `StoryTrack`。关卡、检查点和幽灵共用区段标签，追逐判定读取区段顺序。首次更新创建车队时，`StoryFleet::configuration` 合并车手、圈数、起点、路面、移动道路和障碍。重开复用只读路线，重新创建车队和可变驾驶状态。
+- **引擎与规则**　[桌面](../crates/race-engine/src/desktop_api.rs)和[无窗口](../crates/race-engine/src/session_api/race_and_replay.rs)直接传递 `Configuration`。[create_scenario](../crates/race-engine/src/race/modes/mod.rs) 先调用 [ScenarioFleet::new](../crates/rules/src/scenario_ai/mod.rs)，成功后才分配编号。规则层接受至多 32 条路线，每条 19–65536 点，圈标必须小于点数，坐标和方向必须有限。车队人数、起步车位、圈数及注册表容量限制保留。
+- **回归**　KAP 测试覆盖负零、单精度方向、末点和非法数据。规则测试覆盖空路线、点数及路线数上下界和非有限向量。模式测试验证错误输入不占用编号、两种旧字符串名称都无法注册、重开生成新编号且旧编号失效。原先每点六个数的中间数组及其长度协议已删除。

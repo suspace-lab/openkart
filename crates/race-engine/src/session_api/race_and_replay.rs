@@ -45,10 +45,9 @@ impl BevyRenderer {
     }
     pub fn story_fleet_create(
         &mut self,
-        source: &str,
-        routes: &[f64],
+        config: openkart_rules::scenario_ai::Configuration,
     ) -> Result<u32, RuntimeError> {
-        crate::race_modes::create_packed(&mut *self.main_world()?, "scenario-fleet", source, routes)
+        crate::race_modes::create_scenario(&mut *self.main_world()?, config)
     }
     pub fn story_fleet_command(
         &mut self,

@@ -7,7 +7,6 @@ use openkart_simulation::app_runtime as core;
 use path::*;
 pub use path::{boxes_overlap, resolve};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 use std::collections::BTreeSet;
 pub mod storage;
 type Result<T, E = &'static str> = std::result::Result<T, E>;
@@ -67,6 +66,9 @@ impl V {
             self.unit()
         }
     }
+    pub(crate) fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
+    }
     pub fn zero(self) -> bool {
         self.x == 0. && self.y == 0. && self.z == 0.
     }
@@ -91,13 +93,12 @@ pub fn basis(right: V, backward: V, up: V) -> [f64; 9] {
         right.x, backward.x, up.x, right.y, backward.y, up.y, right.z, backward.z, up.z,
     ]
 }
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone)]
 pub struct Point {
     pub position: V,
     pub direction: V,
 }
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone)]
 pub struct Path {
     pub points: Vec<Point>,
     pub lap_markers: Vec<usize>,
@@ -128,78 +129,16 @@ pub struct State {
     pub slope_accumulator: f64,
     pub acceleration_eased_factor: f64,
 }
-/// Decode bounded metadata separately from immutable numeric route storage.
-pub fn decode_paths(value: &mut Value, words: &[f64]) -> Result<Vec<Path>> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct PackedPath {
-        point_count: usize,
-        lap_markers: Vec<usize>,
-    }
-    if words.len() > 32 * 65536 * 6 || words.iter().any(|v| !v.is_finite()) {
-        return Err("Invalid AI route words");
-    }
-    let paths: Vec<PackedPath> =
-        serde_json::from_value(value.get_mut("paths").ok_or("Missing AI paths")?.take())
-            .map_err(|_| "Invalid AI path metadata")?;
-    if paths.len() > 32
-        || paths.iter().any(|p| {
-            p.point_count < 19
-                || p.point_count > 65536
-                || p.lap_markers.iter().any(|i| *i >= p.point_count)
-        })
-    {
-        return Err("Invalid AI path bounds");
-    }
-    if paths.iter().map(|p| p.point_count * 6).sum::<usize>() != words.len() {
-        return Err("AI route word count mismatch");
-    }
-    value["paths"] = json!([]);
-    let mut cursor = 0;
-    Ok(paths
-        .into_iter()
-        .map(|p| {
-            let end = cursor + p.point_count * 6;
-            let points = words[cursor..end]
-                .chunks_exact(6)
-                .map(|v| Point {
-                    position: V::new(v[0], v[1], v[2]),
-                    direction: V::new(v[3], v[4], v[5]),
-                })
-                .collect();
-            cursor = end;
-            Path {
-                points,
-                lap_markers: p.lap_markers,
-            }
-        })
-        .collect())
-}
+impl Path {
+    pub const POINT_COUNT: std::ops::RangeInclusive<usize> = 19..=65536;
 
-#[cfg(test)]
-mod packed_path_tests {
-    use super::*;
-
-    fn metadata(count: usize) -> Value {
-        json!({"paths":[{"pointCount":count,"lapMarkers":[0,18]}]})
-    }
-
-    #[test]
-    fn packed_routes_preserve_every_word_and_reject_malformed_packets() {
-        let mut words: Vec<f64> = (0..114).map(|i| i as f64 / 7.).collect();
-        words[0] = -0.;
-        let paths = decode_paths(&mut metadata(19), &words).unwrap();
-        assert_eq!(paths[0].points[0].position.x.to_bits(), (-0.0f64).to_bits());
-        assert_eq!(paths[0].points[18].direction.z, words[113]);
-        assert_eq!(paths[0].lap_markers, vec![0, 18]);
-        assert!(decode_paths(&mut metadata(19), &words[..113]).is_err());
-        let mut invalid = metadata(19);
-        invalid["paths"][0]["lapMarkers"] = json!([19]);
-        assert!(decode_paths(&mut invalid, &words).is_err());
-        words[1] = f64::INFINITY;
-        assert!(decode_paths(&mut metadata(19), &words).is_err());
-        assert!(decode_paths(&mut metadata(65537), &[]).is_err());
-        assert!(decode_paths(&mut metadata(18), &[]).is_err());
+    pub(crate) fn is_valid(&self) -> bool {
+        Self::POINT_COUNT.contains(&self.points.len())
+            && self.lap_markers.iter().all(|&i| i < self.points.len())
+            && self
+                .points
+                .iter()
+                .all(|p| p.position.is_finite() && p.direction.is_finite())
     }
 }
 

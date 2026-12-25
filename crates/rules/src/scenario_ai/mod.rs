@@ -10,46 +10,34 @@ pub use collision::*;
 use contact::Contact;
 pub use course::{CoursePhase, ItemPlacements, PlacementKind, TrapClaim};
 use openkart_simulation::app_runtime as core;
-use serde::Deserialize;
 use std::collections::BTreeSet;
 mod view;
 use view::{ActorBody, ScenarioState};
 pub use view::{RouteObservation, ScenarioInfo, ScenarioObservation};
 type Result<T, E = &'static str> = std::result::Result<T, E>;
 
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone)]
 pub struct ActorSource {
     pub speed: f64,
     pub accel: f64,
     pub start_tick: i32,
-    #[serde(default)]
     pub start_slot: Option<usize>,
-    #[serde(default)]
     pub team: u32,
     pub mass: f64,
     pub half_width: f64,
     pub half_length: f64,
-    #[serde(default)]
     pub ex: bool,
 }
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone)]
 pub struct Configuration {
     pub drivers: Vec<ActorSource>,
     pub total_laps: u32,
     pub start: Start,
-    #[serde(default)]
-    pub paths: Vec<Path>,
-    #[serde(default)]
+    pub paths: std::sync::Arc<[Path]>,
     pub moving_roads: Vec<u32>,
-    #[serde(default)]
     pub obstacles: Vec<u32>,
-    #[serde(default)]
     pub road_surfaces: Vec<String>,
-    #[serde(default)]
     pub surfaces: Vec<String>,
-    #[serde(default)]
     pub exam: String,
 }
 impl Configuration {
@@ -57,7 +45,7 @@ impl Configuration {
         matches!(self.exam.as_str(), "school-15" | "school-26")
     }
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone)]
 pub struct Start {
     pub position: V,
     pub forward: V,
@@ -393,10 +381,11 @@ impl ScenarioFleet {
         if config.drivers.is_empty()
             || config.drivers.len() > MAX_DRIVERS
             || config.total_laps == 0
-            || config
-                .paths
-                .iter()
-                .any(|p| p.points.len() < 19 || p.points.len() > 65536)
+            || !config.start.position.is_finite()
+            || !config.start.forward.is_finite()
+            || !config.start.up.is_finite()
+            || config.paths.len() > 32
+            || config.paths.iter().any(|p| !p.is_valid())
             || config.drivers.iter().any(|d| {
                 ![d.speed, d.accel, d.mass, d.half_width, d.half_length]
                     .iter()

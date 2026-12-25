@@ -144,8 +144,8 @@ fn consumer_is_live(world: &World, consumer: Entity, session: u32, race: u32) ->
         .get::<BoundConsumer>(consumer)
         .is_some_and(|v| crate::race_lifecycle::race_entity(world, session, race) == Some(v.owner))
 }
-// One authoritative mode table serves cold ABI admission and scheduled
-// ModeParams. Native frames collect only checked mutable references; linked
+// Scenario fleets and bound aliases share a single mode registry.
+// Native frames collect only checked mutable references; linked
 // commands never remove payloads from this Resource. Bound session aliases
 // resolve their existing ECS consumer entity and resident Driving owner.
 // Optimization note (mode-registry-layout): separate typed tables could reduce enum
@@ -186,29 +186,25 @@ pub(crate) fn initialize_context_resources(world: &mut World) {
 }
 #[cfg(test)]
 pub fn create(world: &mut World, kind: &str, source: &str) -> Result<u32, RuntimeError> {
-    create_packed(world, kind, source, &[])
-}
-pub fn create_packed(
-    world: &mut World,
-    kind: &str,
-    source: &str,
-    routes: &[f64],
-) -> Result<u32, RuntimeError> {
-    world.init_resource::<ModeOwners>();
     if source.len() > 2_000_000 {
         return Err(err("Mode input budget"));
     }
     let mut v: Value = serde_json::from_str(source).map_err(err)?;
     decode_numbers(&mut v);
-    let packed_paths = if routes.is_empty() {
-        None
-    } else {
-        if kind != "scenario-fleet" {
-            return Err(err("Unexpected native mode route words"));
-        }
-        Some(crate::race_ai::decode_paths(&mut v, routes).map_err(err)?)
-    };
-    let state = match kind {
+    register(world, fixture_mode(kind, v)?)
+}
+
+// Keep the retained lesson and presentation constructors together. Only the
+// test helper above can register these fixtures through a string identifier.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Only in-crate tests construct standalone mode fixtures"
+    )
+)]
+fn fixture_mode(kind: &str, v: Value) -> Result<Mode, RuntimeError> {
+    Ok(match kind {
         "practice-history" => Mode::PracticeHistory(Default::default()),
         "multiplayer-lifecycle" => Mode::Lifecycle(Lifecycle {
             last_announced_lap: 1,
@@ -253,16 +249,20 @@ pub fn create_packed(
         "collision-framerate" => {
             Mode::Collision(crate::race_multiplayer::pairs::Framerate::new(&v).map_err(err)?)
         }
-        "scenario-fleet" => {
-            let mut config: crate::scenario_ai::Configuration =
-                serde_json::from_value(v).map_err(err)?;
-            if let Some(paths) = packed_paths {
-                config.paths = paths;
-            }
-            Mode::Scenario(crate::scenario_ai::ScenarioFleet::new(config).map_err(err)?)
-        }
         _ => return Err(err("Unknown gameplay owner")),
-    };
+    })
+}
+
+pub(crate) fn create_scenario(
+    world: &mut World,
+    config: crate::scenario_ai::Configuration,
+) -> Result<u32, RuntimeError> {
+    let fleet = crate::scenario_ai::ScenarioFleet::new(config).map_err(err)?;
+    register(world, Mode::Scenario(fleet))
+}
+
+fn register(world: &mut World, state: Mode) -> Result<u32, RuntimeError> {
+    world.init_resource::<ModeOwners>();
     let mut owners = world.resource_mut::<ModeOwners>();
     if owners.states.len() >= 256 {
         return Err(err("Gameplay owner budget"));
@@ -549,7 +549,7 @@ pub(crate) fn magnet_visual_overlay(
 mod entity_tests;
 
 #[cfg(test)]
-mod packed_route_admission_tests {
+mod admission_tests {
     use super::*;
     #[test]
     fn license_target_ordinals_survive_strikes_and_reset() {
@@ -600,32 +600,60 @@ mod packed_route_admission_tests {
     }
 
     #[test]
-    fn retired_ai_fleet_cannot_register_an_owner_or_supply_route_words() {
+    fn fleet_registration_rejects_both_json_kinds() {
         let mut world = World::new();
-        assert_eq!(
-            create(&mut world, "ai-fleet", "{}")
-                .unwrap_err()
-                .to_string(),
-            "Unknown gameplay owner"
-        );
-        assert_eq!(
-            create_packed(&mut world, "ai-fleet", "{}", &[0.])
-                .unwrap_err()
-                .to_string(),
-            "Unexpected native mode route words"
-        );
+        for kind in ["ai-fleet", "scenario-fleet"] {
+            assert_eq!(
+                create(&mut world, kind, "{}").unwrap_err().to_string(),
+                "Unknown gameplay owner"
+            );
+        }
         assert_eq!(stats(&world), [0.; 3]);
     }
 
+    fn ex_config() -> crate::scenario_ai::Configuration {
+        use crate::race_ai::{Path, Point, V};
+        let mut config = crate::scenario_ai::test_fixtures::route_config();
+        let driver = &mut config.drivers[0];
+        driver.speed = 36.;
+        driver.accel = 15.;
+        driver.team = 2;
+        driver.half_width = 1.;
+        driver.half_length = 2.;
+        driver.ex = true;
+        config.total_laps = 3;
+        config.paths = [Path {
+            points: vec![
+                Point {
+                    position: V::default(),
+                    direction: V::default()
+                };
+                19
+            ],
+            lap_markers: vec![0, 18],
+        }]
+        .into();
+        config
+    }
+
     #[test]
-    fn scenario_uses_packed_authored_paths_in_the_same_mode_owner() {
+    fn invalid_scenario_path_never_registers_or_consumes_an_id() {
+        let mut world = World::new();
+        let mut invalid = ex_config();
+        std::sync::Arc::make_mut(&mut invalid.paths)[0]
+            .lap_markers
+            .push(19);
+        assert!(create_scenario(&mut world, invalid).is_err());
+        assert_eq!(stats(&world), [0.; 3]);
+        assert_eq!(create_scenario(&mut world, ex_config()).unwrap(), 1);
+    }
+
+    #[test]
+    fn scenario_uses_typed_authored_paths_in_the_same_mode_owner() {
         let mut world = World::new();
         crate::scenario_ai::test_fixtures::prepare_course(&mut world, false);
-        let source = json!({"drivers":[{"speed":36.,"accel":15.,"startTick":0,"team":2,"mass":100.,"halfWidth":1.,"halfLength":2.,"ex":true}],
-            "totalLaps":3,"surfaces":[""],"roadSurfaces":[""],
-            "start":{"position":{"x":0.,"y":0.,"z":0.},"forward":{"x":0.,"y":0.,"z":1.},"up":{"x":0.,"y":1.,"z":0.}},
-            "paths":[{"pointCount":19,"lapMarkers":[0,18]}]}).to_string();
-        let id = create_packed(&mut world, "scenario-fleet", &source, &[0.; 114]).unwrap();
+        let config = ex_config();
+        let id = create_scenario(&mut world, config.clone()).unwrap();
         assert!(matches!(
             world.resource::<ModeOwners>().states.get(&id),
             Some(Mode::Scenario(_))
@@ -703,7 +731,7 @@ mod packed_route_admission_tests {
         assert!(scenario_pose(&world, id, 1).is_none());
 
         // A retry binds a new fleet. Only its own first tick may supply a pose.
-        let retry = create_packed(&mut world, "scenario-fleet", &source, &[0.; 114]).unwrap();
+        let retry = create_scenario(&mut world, config).unwrap();
         assert_ne!(retry, id);
         assert!(scenario_pose(&world, retry, 1).is_none());
         let restarted = scenario_command(&mut world, retry, tick())
