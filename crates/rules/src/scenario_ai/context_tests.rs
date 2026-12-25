@@ -569,20 +569,44 @@ fn route_ufo_clamps_once_when_boost_crosses_the_limit_then_emp_releases_it() {
 }
 
 #[test]
-fn lockdown_clear_only_releases_the_matching_secondary() {
-    check_lockdown_clear(false);
+fn route_area_ufo_and_lockdown_do_not_change_ordinary_driving() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        fleet
+            .command(&json!({"op":"story-tick","time":100}))
+            .unwrap();
+        fleet.actors.phase().unwrap()[0].shared.state.speed = 5.;
+        for (item, state) in [
+            (26, "Affect"),
+            (26, "BobusAffect"),
+            (26, "AreaAffect"),
+            (104, "AffectSub"),
+            (117, "AffectSub"),
+        ] {
+            fleet
+                .command(&json!({"op":"item","index":0,"item":item,"state":state,
+                "eventId":1,"at":100,"until":3100}))
+                .unwrap();
+        }
+        fleet
+            .command(&json!({"op":"story-tick","time":116}))
+            .unwrap();
+        let actors = fleet.actors.phase().unwrap();
+        let a = &actors[0];
+        assert!(a.speed_effects.is_empty());
+        assert_eq!(a.slow_until, 0);
+        assert_eq!(a.route_limit, None);
+        assert!((a.shared.state.speed - 5.032).abs() < 0.001);
+    });
 }
 
 #[test]
 fn ex_lockdown_clear_waits_for_the_other_rocket() {
-    check_lockdown_clear(true);
-}
-
-fn check_lockdown_clear(ex: bool) {
     let mut app = World::new();
     let mut fleet = setup(&mut app);
     core::in_world(&mut app, || {
-        fleet.actors.phase().unwrap()[0].source.ex = ex;
+        fleet.actors.phase().unwrap()[0].source.ex = true;
         for item in [104, 117] {
             fleet
                 .command(
@@ -590,8 +614,7 @@ fn check_lockdown_clear(ex: bool) {
                 )
                 .unwrap();
         }
-        let factor = if ex { 1. } else { 0.25 };
-        assert_eq!(fleet.actors.phase().unwrap()[0].item_factor, factor);
+        assert_eq!(fleet.actors.phase().unwrap()[0].item_factor, 1.);
         for (item, remaining) in [(117, 1), (117, 1), (104, 0)] {
             fleet
                 .command(&json!({"op":"clear-item","index":0,"item":item}))
@@ -600,7 +623,7 @@ fn check_lockdown_clear(ex: bool) {
             let a = &mut actors[0];
             assert_eq!(a.speed_effects.len(), remaining);
             let accel = a.update_speed_effects(0.016, 16);
-            assert_eq!(accel, if ex && remaining > 0 { 0. } else { 2. });
+            assert_eq!(accel, if remaining > 0 { 0. } else { 2. });
         }
     });
 }
@@ -672,8 +695,8 @@ fn route_each_expiry_resets_the_current_limit_and_emp_only_removes_ufo() {
         fleet.command(&emp).unwrap();
         assert_eq!(limit(&fleet), None);
         let actors = fleet.actors.phase().unwrap();
-        assert_eq!(actors[0].slow_until, 300);
-        assert_eq!(actors[0].item_factor, 0.5);
+        assert_eq!(actors[0].slow_until, 0);
+        assert_eq!(actors[0].item_factor, 1.);
     });
 }
 

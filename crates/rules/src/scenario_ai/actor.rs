@@ -105,6 +105,9 @@ impl Actor {
     /// Update distance scaling and return the acceleration available this step.
     pub(super) fn update_speed_effects(&mut self, dt: f64, now: u32) -> f64 {
         self.remove_speed_effects(|_, end| now >= end);
+        if !self.source.ex {
+            return self.source.accel;
+        }
         let mut accel = self.source.accel;
         let mut count = 0;
         for (source, _) in &self.speed_effects {
@@ -248,7 +251,6 @@ impl Actor {
         }
         let boosted = self.boosted(now);
         let acceleration = self.update_speed_effects(dt, now);
-        let item_factor = self.item_factor;
         let limit = self.route_limit.unwrap_or(self.source.speed);
         let maximum = f(limit
             * if boosted {
@@ -301,7 +303,7 @@ impl Actor {
                 observed.boosting = self.shared.state.boosting;
             }
             let before = self.shared.state.speed;
-            self.shared.state.acceleration_eased_factor = item_factor;
+            self.shared.state.acceleration_eased_factor = self.item_factor;
             let distance = self.shared.distance(dt);
             if let Some(observed) = &mut self.ex_observed {
                 observed.slope_accumulator = self.shared.state.slope_accumulator;
@@ -315,7 +317,7 @@ impl Actor {
                     &config.paths[self.shared.path],
                     w,
                     if self.shared.state.force_stop {
-                        f(before * dt * item_factor)
+                        f(before * dt * self.item_factor)
                     } else {
                         distance
                     },
@@ -340,13 +342,7 @@ impl Actor {
                 self.shared.state.speed = f(self.shared.state.speed + speed_delta).max(0.);
             }
             if self.shared.state.speed > 0. && dt > 0. {
-                self.move_route(
-                    w,
-                    index,
-                    f(self.shared.state.speed * dt * item_factor),
-                    dt,
-                    now,
-                )?;
+                self.move_route(w, index, f(self.shared.state.speed * dt), dt, now)?;
             }
             if !config.school_team()
                 && route_tag(config, &self.shared, w)? == format!("boostAI{index}")
@@ -396,9 +392,9 @@ impl Actor {
         } else {
             self.fall_speed = 0.
         }
-        self.shared.state.velocity = direction.unit().scale(f(self.shared.state.speed
-            * self.item_factor
-            * if self.contact.is_none() { 1. } else { 0.5 }));
+        self.shared.state.velocity = direction.unit().scale(f(
+            self.shared.state.speed * if self.contact.is_none() { 1. } else { 0.5 }
+        ));
         self.shared.state.grounded = hit.is_some();
         let (roads, obstacles) = w.contacts(&self.shared, proposed, &self.shared.state.matrix)?;
         let collision = shared::resolve(

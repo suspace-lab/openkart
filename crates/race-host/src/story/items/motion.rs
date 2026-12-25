@@ -214,9 +214,9 @@ mod tests {
     #[test]
     #[ignore = "requires P3563"]
     fn npc_area_deadline_uses_race_time() -> Result<(), String> {
-        let once = route_with_contact(false, false)?;
-        let refreshed = route_with_contact(true, false)?;
-        let with_emp = route_with_contact(true, true)?;
+        let once = ex_route_with_contact(false, false)?;
+        let refreshed = ex_route_with_contact(true, false)?;
+        let with_emp = ex_route_with_contact(true, true)?;
         assert_eq!(refreshed, with_emp);
         assert_eq!(once[0], refreshed[0]);
         assert!(once[1] > refreshed[1]);
@@ -503,6 +503,99 @@ mod tests {
         Ok(())
     }
 
+    // Dispatch the first NPC's real impact without changing the scripted item's clock.
+    fn npc_impact(game: &ItemState, actions: &[Action], phase: &str, at: u32, now: u32) -> Cast {
+        let mut c = actions
+            .iter()
+            .find_map(|action| match action {
+                Action::Impact(i) if game.casts[*i].target == 1 => Some(game.casts[*i].clone()),
+                _ => None,
+            })
+            .expect("missing impact on first NPC");
+        assert_eq!(c.phase, phase);
+        assert!(c.end > at);
+        c.end = now + (c.end - at);
+        c
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn npc_route_area_and_lockdown_preserve_ordinary_driving() -> Result<(), String> {
+        use Item::{AreaUfo, BlockRocket, LockdownRocket};
+        let mut bank = scripted_items(3, false, &[AreaUfo, BlockRocket, LockdownRocket])?;
+        let mut baseline = Vec::new();
+        for attack in [
+            None,
+            Some((AreaUfo, "hit")),
+            Some((AreaUfo, "bonus")),
+            Some((AreaUfo, "area")),
+            Some((LockdownRocket, "sub")),
+            Some((BlockRocket, "sub")),
+        ] {
+            let mut s = running_mission("Castle_Episode1:5:0")?;
+            let now = s.last.elapsed_ms as u32;
+            let npc = first_npc(&mut s, json!({"op":"observe"}))?;
+            assert_ne!(npc["ex"], true);
+            if let Some((item, phase)) = attack {
+                // The area UFO follows the leader. Rockets aim at the nearer kart.
+                let mut cars = [
+                    racer(0, 0.),
+                    racer(1, 22.),
+                    racer(2, if phase == "area" { 24. } else { 20. }),
+                ];
+                cars[1].parameters = npc_parameters(&npc);
+                bank.rules.gear[1].lucci_ufo = if phase == "bonus" { 100 } else { 0 };
+                let mut game = ItemState::new(3, bank.rules.cubes.len(), 42);
+                game.cars[0].slot = Some(item);
+                cars[0].pressed = true;
+                game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+                cars[0].pressed = false;
+                let mut tick = |at: u32| {
+                    game.tick(
+                        &bank.rules,
+                        &cars,
+                        at,
+                        u64::from(at / 16),
+                        0,
+                        fixed_destination,
+                    )
+                };
+                let mut actions = tick(1504)?;
+                let at = if phase == "sub" {
+                    actions = tick(2016)?;
+                    2016
+                } else {
+                    1504
+                };
+                let mut c = npc_impact(&game, &actions, phase, at, now);
+                assert_eq!(c.name, item.name());
+                let fleet = s.story_fleet.unwrap();
+                bank.motion
+                    .0
+                    .get_mut(&c.name)
+                    .unwrap()
+                    .hit(&mut s, fleet, &mut c, now, &[npc])?;
+            }
+            for (step, delta) in (16..=3040).step_by(16).enumerate() {
+                let o = first_npc(&mut s, json!({"op":"story-tick","time":now+delta}))?;
+                assert_eq!(o["slowUntil"], 0);
+                let sample = (
+                    o["position"].clone(),
+                    o["velocity"].clone(),
+                    o["speed"].clone(),
+                    o["route"]["distance"].clone(),
+                );
+                if attack.is_none() {
+                    baseline.push(sample);
+                } else {
+                    assert_eq!(sample, baseline[step], "{attack:?} +{delta}ms");
+                }
+            }
+        }
+        assert_ne!(baseline.first(), baseline.last());
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires OPENKART_TEST_P3563_DATA"]
     fn npc_ex_lockdown_coasts_until_special_shield_releases_it() -> Result<(), String> {
@@ -540,17 +633,7 @@ mod tests {
                     0,
                     fixed_destination,
                 )?;
-                let index = actions
-                    .iter()
-                    .find_map(|action| match action {
-                        Action::Impact(i) if game.casts[*i].target == 1 => Some(*i),
-                        _ => None,
-                    })
-                    .expect("missing secondary reaction");
-                // Translate only the copy delivered to the mission's race clock.
-                let mut c = game.casts[index].clone();
-                assert_eq!(c.phase, phase);
-                c.end = now + delta + (c.end - at);
+                let mut c = npc_impact(&game, &actions, phase, at, now + delta);
                 let fleet = s.story_fleet.unwrap();
                 bank.motion.0.get_mut(&c.name).unwrap().hit(
                     &mut s,
@@ -621,8 +704,8 @@ mod tests {
         Ok(())
     }
 
-    fn route_with_contact(refresh: bool, emp: bool) -> Result<[f64; 2], String> {
-        let mut s = running_mission("Castle_Episode1:5:0")?;
+    fn ex_route_with_contact(refresh: bool, emp: bool) -> Result<[f64; 2], String> {
+        let mut s = running_mission("chapter_tomb:10:0")?;
         let id = s.story_fleet.unwrap();
         let now = s.last.elapsed_ms as u32;
         let mut bank = scripted_items(3, true, &[Item::AreaUfo, Item::Emp])?;
@@ -655,7 +738,9 @@ mod tests {
                 let reply: Value = serde_json::from_str(&raw).unwrap();
                 let o = &reply["result"][0];
                 if time < deadline {
+                    assert_eq!(o["ex"], true);
                     assert_eq!(o["slowUntil"], deadline);
+                    assert_eq!(o["state"]["accelerationEasedFactor"], 0.5);
                 }
                 if let Some(i) = [2504, 3432].iter().position(|&n| n == time) {
                     samples[i] = o["route"]["distance"].as_f64().unwrap();

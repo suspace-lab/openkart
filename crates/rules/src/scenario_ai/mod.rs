@@ -95,15 +95,18 @@ impl SpeedSource {
     fn from_item(item: u32, event: i64, state: ScenarioItemState, ex: bool) -> Option<Self> {
         match item {
             3 | 26 if matches!(state, ScenarioItemState::HeadBand) => None,
+            // These items write player physics fields that ordinary route
+            // driving never consumes. Keep the cast in the race item clock.
+            26 | 104 | 117 if !ex => None,
             26 if matches!(state, ScenarioItemState::Area) => Some(Self::AreaUfo),
+            26 => Some(Self::Drag { item, event }),
             3 | 99 | 108 | 112 | 131 | 132 | 136 => Some(if ex {
                 Self::Drag { item, event }
             } else {
                 Self::RouteLimit { item, event }
             }),
             // Only AffectSub reaches the item command for these rockets.
-            104 | 117 if ex => Some(Self::PauseAcceleration { item, event }),
-            26 | 104 | 117 => Some(Self::Drag { item, event }),
+            104 | 117 => Some(Self::PauseAcceleration { item, event }),
             _ => None,
         }
     }
