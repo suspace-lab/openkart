@@ -394,13 +394,6 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
                 value = json!({"time":prepared.time,"active":![4,5].contains(&life.word(0))});
                 life.rule.as_mut().unwrap().pending_frame = Some(prepared);
             }
-            "item-driver" => numerical(|| {
-                let mut mode = driver.kernel().buffer(1, 4, 0, 0, 64, None)?;
-                mode[0] = 1.;
-                mode[20] = command["itemRace"].as_bool().unwrap_or(false) as u8 as f64;
-                driver.kernel().buffer(1, 4, 0, 0, 64, Some(&mode))?;
-                Ok(())
-            })?,
             "driving-command" => {
                 if let Some(pending) = life.rule.as_mut().unwrap().pending_frame.as_mut() {
                     pending.dispatched_driving_command = true;
@@ -444,12 +437,7 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
             }
             _ => {
                 value = numerical(|| {
-                    crate::race_multiplayer::driver_command_native(
-                        driver,
-                        None,
-                        &command,
-                        &input[16..24],
-                    )
+                    crate::race_multiplayer::driver_command_native(driver, None, &command)
                 })?
                 .ok_or_else(|| error("Unregistered native Rule gameplay command"))?
             }

@@ -228,24 +228,6 @@ impl Driver {
         }
     }
     #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn map_item_affect(&mut self, banana: bool, active: bool) -> Result<()> {
-        let mut kernel = crate::app_runtime::LegacyKernel;
-        DriverKernel {
-            driver: self,
-            kernel: &mut kernel,
-        }
-        .map_item_affect(banana, active)
-    }
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn apply_item_pose(&mut self, position: &[f64], basis: Option<&[f64]>) -> Result<()> {
-        let mut kernel = crate::app_runtime::LegacyKernel;
-        DriverKernel {
-            driver: self,
-            kernel: &mut kernel,
-        }
-        .apply_item_pose(position, basis)
-    }
-    #[cfg(any(test, feature = "test-fixtures"))]
     pub fn warp_next_frame(&self) -> Result<[f64; 9]> {
         let mut kernel = crate::app_runtime::LegacyKernel;
         DriverReadKernel {
@@ -449,19 +431,6 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             self.driver.dynamic_affect = None;
         }
         Ok(())
-    }
-    pub fn apply_item_pose(&mut self, position: &[f64], basis: Option<&[f64]>) -> Result<()> {
-        if position.len() != 3
-            || position.iter().any(|v| !v.is_finite())
-            || basis.is_some_and(|v| v.len() != 9 || v.iter().any(|v| !v.is_finite()))
-        {
-            return Err("Invalid native item pose");
-        }
-        self.put(kart_word::POSITION, position)?;
-        if let Some(basis) = basis {
-            self.put(kart_word::RIGHT, basis)?;
-        }
-        self.put(kart_word::VELOCITY, &[0.; 6])
     }
     pub fn defer_warp_rail(&mut self) {
         self.driver.defer_warp_rail()

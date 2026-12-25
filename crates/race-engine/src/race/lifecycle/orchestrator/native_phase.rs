@@ -243,7 +243,6 @@ impl SimulationParams<'_, '_> {
             .map_err(|_| error("Stale native race"))?;
         let (mut state, driver) = resident::split(&mut life).map_err(error)?;
         let mut driver = driver.with_kernel(&mut self.kernel);
-        let input = state.input.command(0, &[]).map_err(error)?;
         let value = match c["op"].as_str().unwrap_or("") {
             "configure-warp" => serde_json::Value::Null,
             "warp-actions" => state
@@ -260,7 +259,7 @@ impl SimulationParams<'_, '_> {
                 serde_json::json!({"state":warp.state})
             }
             _ => {
-                crate::race_multiplayer::driver_command_native(&mut driver, None, c, &input[16..24])
+                crate::race_multiplayer::driver_command_native(&mut driver, None, c)
                     .map_err(error)?
                     .ok_or_else(|| error("Unregistered native gameplay command"))?
             }
@@ -457,6 +456,21 @@ pub(super) fn run<T>(
 #[cfg(test)]
 mod resident_tests {
     use super::*;
+    const RETIRED_ITEM_COMMANDS: &[&str] = &[
+        r#"{"op":"item-authority-configure"}"#,
+        r#"{"op":"item-authority"}"#,
+        r#"{"op":"item-driver"}"#,
+        r#"{"op":"item-contact-state"}"#,
+        r#"{"op":"item-slots"}"#,
+        r#"{"op":"item-drag"}"#,
+        r#"{"op":"item-affect"}"#,
+        r#"{"op":"item-pose"}"#,
+        r#"{"op":"consume-item"}"#,
+        r#"{"op":"grant-booster"}"#,
+        r#"{"op":"start-normal-booster"}"#,
+        r#"{"op":"play-booster"}"#,
+    ];
+
     fn fixture() -> (World, u32, Entity) {
         let mut world = World::new();
         world.init_resource::<crate::race_lifecycle::Sessions>();
@@ -500,10 +514,7 @@ mod resident_tests {
             r#"{"slotCount":2,"bodyScale":1,"surfaces":[""]}"#,
         )
         .unwrap();
-        for command in [
-            r#"{"op":"item-authority-configure"}"#,
-            r#"{"op":"item-authority"}"#,
-        ] {
+        for command in RETIRED_ITEM_COMMANDS {
             let err = super::super::command_multiplayer(&mut world, 7, race, command).unwrap_err();
             assert_eq!(
                 err.to_string(),
@@ -920,10 +931,7 @@ mod resident_tests {
             .to_string(),
         )
         .unwrap();
-        for command in [
-            r#"{"op":"item-authority-configure"}"#,
-            r#"{"op":"item-authority"}"#,
-        ] {
+        for command in RETIRED_ITEM_COMMANDS {
             let err = super::super::command_rule(&mut world, 7, race, command).unwrap_err();
             assert_eq!(err.to_string(), "Unregistered native Rule gameplay command");
         }

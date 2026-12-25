@@ -1016,7 +1016,7 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
         forward_reverse_swapped: bool,
     ) -> Result<Value> {
         if let Some(value) =
-            driver_command_native(&mut self.driver, self.state.giant.as_mut(), c, input)?
+            driver_command_native(&mut self.driver, self.state.giant.as_mut(), c)?
         {
             return Ok(value);
         }
@@ -1187,10 +1187,6 @@ impl<K: core::Kernel, A: race_ai::AiAccess> DrivingKernel<'_, K, A> {
                         forward_reverse_swapped,
                     )?;
                 }
-            }
-            "item-driver" => {
-                self.state.item_race = boolean_or_false(&c["itemRace"]);
-                self.sync_policy()?;
             }
             _ => return Err("Unknown native multiplayer semantic command"),
         }
@@ -1406,7 +1402,6 @@ pub(crate) fn driver_command_native<K: core::Kernel>(
     driver: &mut openkart_simulation::race_driver::DriverKernel<'_, K>,
     giant: Option<&mut Giant>,
     c: &Value,
-    input: &[f64],
 ) -> Result<Option<Value>> {
     let time = number_or_zero(&c["time"]);
     let mut value = Value::Null;
@@ -1417,10 +1412,6 @@ pub(crate) fn driver_command_native<K: core::Kernel>(
             phase.clear_pending_start();
             Ok(())
         })?,
-        "item-contact-state" => {
-            let (allowed, suppressed) = driver.item_contact_state()?;
-            value = json!({"canReceive":allowed,"steeringSuppressed":suppressed});
-        }
         "ai-local-effects" => {
             match text_or_empty(&c["action"]) {
                 "hit" => {
@@ -1470,86 +1461,6 @@ pub(crate) fn driver_command_native<K: core::Kernel>(
             value = json!({"result":result,"state":state});
         }
 
-        "item-slots" => {
-            let slots = c["slots"].as_array().ok_or("Invalid native inventory")?;
-            let count = get_native(driver.kernel(), 0, 308, 1)?[0] as usize;
-            if slots.len() != count
-                || slots
-                    .iter()
-                    .any(|v| v.as_i64().is_none_or(|n| n < -1 || n > 255))
-            {
-                return Err("Invalid native inventory");
-            }
-            let slots: Vec<f64> = slots.iter().map(|v| v.as_f64().unwrap()).collect();
-            put_native(driver.kernel(), 0, 240, &slots)?;
-        }
-        "item-drag" => {
-            let drag = number_or_zero(&c["value"]);
-            if !drag.is_finite() || drag < 0. || !(drag as f32).is_finite() {
-                return Err("Invalid live drag factor");
-            }
-            put_native(driver.kernel(), 0, 32 + 41, &[drag])?;
-        }
-        "item-affect" => driver.map_item_affect(
-            text_or_empty(&c["kind"]) == "banana",
-            boolean_or_false(&c["active"]),
-        )?,
-        "item-pose" => {
-            let p = &c["position"];
-            let pos = [
-                number_or_zero(&p["x"]),
-                number_or_zero(&p["y"]),
-                number_or_zero(&p["z"]),
-            ];
-            let basis = c.get("basis").filter(|v| !v.is_null()).map(|v| {
-                let mut out = vec![];
-                for key in ["right", "forward", "up"] {
-                    out.extend([
-                        number_or_zero(&v[key]["x"]),
-                        number_or_zero(&v[key]["y"]),
-                        number_or_zero(&v[key]["z"]),
-                    ]);
-                }
-                out
-            });
-            driver.apply_item_pose(&pos, basis.as_deref())?;
-        }
-        "consume-item" => {
-            value = json!(command_native(driver.kernel(), 26, number_or_zero(&c["item"]), 0)? != 0)
-        }
-        "grant-booster" => value = json!(command_native(driver.kernel(), 81, 0., 0)? != 0),
-        "start-normal-booster" => {
-            let supplied = &c["input"];
-            let mut controls = input.to_vec();
-            for (index, key) in ["forward", "reverse", "steer", "rawSteer"]
-                .iter()
-                .enumerate()
-            {
-                if let Some(v) = supplied[*key].as_f64() {
-                    if !v.is_finite() {
-                        return Err("Invalid native booster input");
-                    }
-                    controls[index] = v;
-                }
-            }
-            driver.input(&controls)?;
-            value = json!(
-                command_native(
-                    driver.kernel(),
-                    27,
-                    0.,
-                    boolean_or_false(&c["force"]) as u32
-                )? != 0
-            );
-        }
-        "play-booster" => {
-            if get_native(driver.kernel(), 1, 12, 1)?[0] != 0.
-                && boolean_or_false(&c["input"]["rawDriftHeld"])
-            {
-                put_native(driver.kernel(), 0, 67, &[18., 1000.])?;
-                put_native(driver.kernel(), 0, 225, &[0.])?;
-            }
-        }
         "driving-scales" => {
             let f = |x: f64| x as f32 as f64;
             let drag = number_or_zero(&c["catchupDrag"]);

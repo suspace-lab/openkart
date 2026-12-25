@@ -540,11 +540,19 @@ Ex 复用现有行驶倍率。雪人和油迹同时生效时目标为 0.25。倍
 
 A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-engine/src/race/multiplayer/mod.rs)和[规则驱动](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs)都拒绝 `item-authority-configure` 与 `item-authority`。仓库内的直连房间和剧情 AI 赛原先都没有创建这个客户端。仓库外直接调用这些接口的程序需要调整。
 
-- [输入分发](../crates/race-engine/src/race/lifecycle/orchestrator/input_timeline.rs)保留原先未创建客户端时的行为，使用加速器和换位仍交给车辆驱动。独立的 `item-driver`、`item-contact-state` 和 `item-affect` 命令继续工作。多人磁铁视距直接读取车身坐标，按分量将非有限值置零，在转成单精度瞄准向量前按 30 单位筛选。
+- [输入分发](../crates/race-engine/src/race/lifecycle/orchestrator/input_timeline.rs)保留原先未创建客户端时的行为，使用加速器和换位仍交给车辆驱动。多人磁铁视距直接读取车身坐标，按分量将非有限值置零，在转成单精度瞄准向量前按 30 单位筛选。
 - [回放](../crates/race-engine/src/replay/io.rs)仍通过 `ItemPoseRow` 读取参与者姿态。引擎不再为旧客户端拼装剧情车、靶标和回放姿态，也不再从它取远端角色的受击矩阵。
 - A9.4 已从[引擎模式](../crates/race-engine/src/race/modes/mod.rs)移除 `story-item-authority`。课程不再绑定 `itemAuthorityHandle`，旧快照 `itemState` 和事件 `serviceEvents` 随之移除。
 - [lesson](../crates/rules/src/lesson.rs)保留靶标结果 `TargetFlags` 和观测 `TargetObservation`。[靶标](../crates/race-engine/src/race/license_targets.rs)仍可独立查询。[课程判定](../crates/race-engine/src/race/lifecycle_rules/story.rs)直接读取考核输入，保留缺失靶标的原序号和道具使用码。
 - [车队](../crates/rules/src/scenario_ai/mod.rs)保留队友加速、力场和陷阱等独立命令。旧路线施放队列没有其他消费者，已移除。地图接触和剧情 NPC 继续走正式比赛入口。
+
+### A11.3 旧道具命令退役
+
+多人和单人规则分发已移除仓库内无发送方的十个命令。[入口回归](../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs)验证旧命令被拒绝，正常驾驶按键仍能使用和换位。
+
+- `item-driver`、`item-slots`、`consume-item` 不再直接改模式和槽位。保留开局配置、正式道具库存、磁铁模式与竞速氮气的底层操作。
+- `item-contact-state`、`item-drag`、`item-affect`、`item-pose` 不再从命令写入物理状态。[车辆反应](../crates/simulation/src/race_driver/reactions.rs)仍检查接触资格，逐帧采样受击动作，在结束时解除物理限制。
+- `grant-booster`、`start-normal-booster`、`play-booster` 的外部命令已删除。竞速加速、房间道具加速与剧情加速保留各自的输入路径。
 
 ## 逆向成果保留清单
 
