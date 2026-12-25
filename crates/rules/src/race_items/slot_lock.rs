@@ -7,6 +7,7 @@ impl Item {
         matches!(
             self,
             Self::SlotLock
+                | Self::Talisman
                 | Self::InfectedWaterFly
                 | Self::InfectedBomb
                 | Self::TimeInfectedBomb
@@ -35,8 +36,14 @@ pub(super) struct SlotLocks {
     live: u32,
     grouped: bool,
     padlocks: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    talismans: u32,
     allow_angel: bool,
     deferred: bool,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 impl SlotLocks {
@@ -55,8 +62,9 @@ impl SlotLocks {
     pub(super) fn enter(&mut self, item: Item, now: u32, life: u32) {
         // P3563 AFDD50 writes the exception on every registration, even
         // when a previous hit keeps the later deadline.
-        self.allow_angel = item == Item::SlotLock;
-        self.padlocks += u32::from(self.allow_angel);
+        self.allow_angel = matches!(item, Item::SlotLock | Item::Talisman);
+        self.padlocks += u32::from(item == Item::SlotLock);
+        self.talismans += u32::from(item == Item::Talisman);
         self.live += 1;
         self.until = self.until.max(now.saturating_add(life.clamp(2000, 7000)));
     }
@@ -75,11 +83,16 @@ impl SlotLocks {
 
     pub(super) fn release(&mut self, item: Item, now: u32) {
         self.live -= 1;
-        // SlotLock has its own recipient count. Only the last one sends
-        // the shared release (AA012A). Infection effects release separately.
-        if item == Item::SlotLock {
-            self.padlocks -= 1;
-            if self.padlocks != 0 {
+        // Independent recipient counts (AA012A, 72C03E). Each family only
+        // notifies GoItemSlot on its last release. Infections release individually.
+        let family = match item {
+            Item::SlotLock => Some(&mut self.padlocks),
+            Item::Talisman => Some(&mut self.talismans),
+            _ => None,
+        };
+        if let Some(count) = family {
+            *count -= 1;
+            if *count != 0 {
                 // The common counter now exceeds the number of live casts.
                 // Its only test is zero, so one bit suffices until unlock.
                 self.grouped = self.active();

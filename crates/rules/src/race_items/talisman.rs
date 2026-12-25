@@ -6,7 +6,7 @@ const FEEDBACK_MS: u32 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Talisman {
-    cast: u64,
+    pub(super) cast: u64,
     pub keys: [u8; 5],
     pub matched: u8,
     pub settled: u8,
@@ -78,14 +78,13 @@ impl ItemState {
         let Some(t) = car.talisman.as_mut().filter(|t| t.cast == c.id) else {
             return;
         };
-        if self.now >= c.end {
-            car.talisman = None;
-            car.talisman_until = Some(self.step + steps(d.life("post")));
-        } else if t.complete(self.now) {
+        if t.complete(self.now) {
             let life = d.life("escape");
             car.talisman = None;
             car.hit_until = self.step + steps(life);
-            car.talisman_until = Some(car.hit_until + steps(d.life("post")));
+            // 72CA87 releases on entering EscapeAffect. Only natural
+            // timeout proceeds to Postaffect and releases there (72D6CC).
+            car.slot_locks.release(Item::Talisman, self.now);
             self.phase(c, "escape", life);
             actions.push(Action::Impact(self.casts.len()));
         }

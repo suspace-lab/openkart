@@ -94,6 +94,7 @@ pub(crate) fn phase(name: &str, state: &str) -> Option<&'static str> {
         "EmpShield" => "empShield",
         "EmpIgnore" => "empIgnore",
         "Escape" | "EscapeAffect" => "escape",
+        "Waiting" if name == "talisman" => "waiting",
         "5" if name.starts_with("cokeRocket") => "use",
         "Use" => "use",
         "Set" | "SetEmp" => "set",
@@ -285,6 +286,24 @@ mod tests {
         for state in ["Remove", "StateDisappear", "End"] {
             assert_eq!(phase("cloud", state), Some("disappear"));
         }
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn p3563_talisman_registration_uses_waiting_not_post() -> Result<(), String> {
+        let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+        let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+        let t = table(&mut client, "talisman")?;
+        let profile = Profile::new("talisman", 0, &t);
+        let names: Vec<_> = profile.states.iter().take(5).map(|s| s.0).collect();
+        assert_eq!(
+            names,
+            ["Use", "Affect", "Waiting", "EscapeAffect", "Postaffect"]
+        );
+        let d = parse("talisman", &[profile])?;
+        assert_eq!((d.affect_ms, d.duration["waiting"]), (4000, 0));
+        assert_eq!((d.life("escape"), d.life("post")), (500, 500));
+        Ok(())
     }
 
     #[test]

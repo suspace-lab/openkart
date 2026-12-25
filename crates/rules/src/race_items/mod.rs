@@ -600,8 +600,6 @@ pub struct Inventory {
     contact_until: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     talisman: Option<Talisman>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    talisman_until: Option<u64>,
     pub scan_until: u64,
     invisible_until: u64,
     emp_until: u64,
@@ -652,11 +650,11 @@ impl Inventory {
             .flatten()
             .map(Item::name)
     }
-    fn action_locked(&self, step: u64) -> bool {
-        self.talisman_until.is_some_and(|t| t > step) || self.hit_until > step
-    }
     fn blocks_use(&self, step: u64, item: Item) -> bool {
-        self.action_locked(step) || self.slot_locks.blocks(item)
+        // Talisman immobilizes the driver, but the slot still accepts Angel.
+        // Other stuns and the escape motion keep their ordinary action gate.
+        let stunned = self.hit_until > step && !(self.talisman.is_some() && item == Item::Angel);
+        stunned || self.slot_locks.blocks(item)
     }
     fn hud(&self, step: u64, now: u32) -> ([f64; 3], [bool; 3], Option<u8>) {
         let items = [self.slot, self.reserve[0], self.reserve[1]];
@@ -1089,6 +1087,11 @@ impl ItemState {
             if cast.is_anchored_hit() {
                 car.hit_until = 0;
             }
+            // Detach before any new impacts, even if the next talisman was
+            // launched earlier and is processed first in the cast queue.
+            if car.talisman.is_some_and(|t| t.cast == cast.id) {
+                car.talisman = None;
+            }
             if !car.slot_locks.empty() {
                 car.slot_locks.finish_cast(cast, bank, now);
             }
@@ -1121,10 +1124,8 @@ impl ItemState {
                 let allied = i == j || (p.team.is_some() && p.team == field[i].team);
                 mask | (u8::from(allied) << j)
             });
-            if c.talisman_until.is_some_and(|until| until <= step) {
-                c.talisman_until = None;
-            }
-            if !c.slot_locks.active() && c.talisman_until.is_none() {
+            // Escape releases the slot immediately but still displays the blink.
+            if !c.slot_locks.active() && c.hit_until <= step {
                 c.lock_face = None;
             }
             if c.contact_until.is_some_and(|end| now >= end) {
@@ -1719,6 +1720,7 @@ impl ItemState {
                 return;
             }
             let after = match c.phase {
+                "escape" if item == Item::Talisman => None,
                 "hit" | "small" | "escape" | "bonus" if d.life("post") > 0 => Some("post"),
                 "hit" | "set" | "active" | "explode" if d.life("disappear") > 0 => {
                     Some("disappear")
@@ -2019,7 +2021,8 @@ impl ItemState {
             Outcome::Miss
         } else if immune || shield || resist {
             Outcome::Blocked
-        } else if inv.hit_until > self.step {
+        } else if inv.hit_until > self.step || (item == Item::Talisman && inv.talisman.is_some()) {
+            // 72C549 checks the attached talisman independently of hit motion.
             Outcome::Miss
         } else {
             return false;
@@ -2168,20 +2171,21 @@ impl ItemState {
             _ => d.affect_ms,
         };
         self.phase(c, phase, life);
-        if item == Item::Talisman {
-            self.cars[j].lock_face = Some((LockArt::Talisman, self.now));
-            self.cars[j].talisman = Some(Talisman::new(c.id, self.rng));
-            self.cars[j].talisman_until = Some(self.step + steps(life) + steps(d.life("post")));
-        } else if item.locks_slots() {
-            let art = if item == Item::PumpkinBomb {
-                LockArt::Pumpkin
-            } else {
-                LockArt::Freeze
+        if item.locks_slots() {
+            let car = &mut self.cars[j];
+            let (art, extra) = match item {
+                // 72BDE5 registers Affect + Waiting. Postaffect schedules the
+                // normal release, but is not part of the registered deadline.
+                Item::Talisman => {
+                    car.talisman = Some(Talisman::new(c.id, self.rng));
+                    (LockArt::Talisman, d.life("waiting"))
+                }
+                Item::PumpkinBomb => (LockArt::Pumpkin, d.life("post")),
+                _ => (LockArt::Freeze, d.life("post")),
             };
-            self.cars[j].lock_face = Some((art, self.now));
-            self.cars[j]
-                .slot_locks
-                .enter(item, self.now, life + d.life("post"));
+            car.lock_face = Some((art, self.now));
+            car.slot_locks
+                .enter(item, self.now, life.saturating_add(extra));
         }
         if target.parameters.contact_drag(item) {
             self.cars[j].contact_until = Some(c.end);

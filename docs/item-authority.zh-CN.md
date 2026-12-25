@@ -39,7 +39,7 @@
 | 护盾、赛车与宠物抵抗、气球 | `blocked`、`consume_shield`、`rocket_impact` | 防御优先级、随机数消耗和气球冷却会影响后续结果 |
 | 命中与物理反应 | `hit`、`apply_hit` 产生动作，[item_motion](../crates/race-host/src/item_motion.rs) 转为 `ItemReaction` | [剧情 NPC](../crates/race-host/src/story/items/motion.rs) 接收车队命令 |
 | 受击结束和道具解锁 | `Cast::is_anchored_hit`、`ItemState::tick_items` | 房间和剧情各自读取物理反馈，核心在处理输入前统一清理。见[受击生命周期](#受击生命周期) |
-| 锁槽与天使例外 | [SlotLocks](../crates/rules/src/race_items/slot_lock.rs) 登记锁定、处理叠加与解除，`Inventory::blocks_use` 判断本次使用 | 房间和剧情共用。使用与解除见 A11.1.1，锁图层与天使显示见 A11.1.2 |
+| 锁槽与天使例外 | [SlotLocks](../crates/rules/src/race_items/slot_lock.rs) 登记锁定、处理叠加与解除，`Inventory::blocks_use` 判断本次使用 | 房间和剧情共用。使用与解除见 A11.1.1，锁图层见 A11.1.2，符咒的登记与挣脱见 A11.2.2 |
 | 受击恢复与落地加速 | [race_items::recovery](../crates/rules/src/race_items/recovery.rs) 的 `hit_recovery_profile` 和 `landing_boost` | [装车](../crates/race-host/src/host/bootstrap.rs)时选定车辆恢复档位。`item_motion` 在 `hit` 阶段取得时长和门槛，[车辆模拟](../crates/simulation/src/race_driver/recovery.rs)按受击车辆判定并维护落地时间窗口 |
 | 槽位显示、事件与快照 | `Inventory::hud`、[ItemState::presentation](../crates/rules/src/race_items/view.rs)、`ItemEvent` | 普通槽和取得提示按[显示时序](#显示时序)投影。扫描仍读取实际库存 |
 
@@ -50,7 +50,7 @@ A10.2 核对房间和剧情玩家。一次攻击能否命中、车辆是否接�
 1. **判定命中。** [规则核心](../crates/rules/src/race_items/mod.rs)的 `blocked` 检查目标、防护与抵抗。已有受击限制且未被防护或抵抗挡下时，普通后续攻击记为 `Miss`。`apply_hit` 为眩晕和打转设置受击姿态 `impact_anchor` 和道具限制截止步 `hit_until`，`sub` 阶段除外。
 2. **执行动作。** [动作转换](../crates/race-host/src/item_motion.rs)生成 `ItemReaction`。房间与剧情玩家共用[车辆反应](../crates/simulation/src/race_driver/reactions.rs)。车辆按物理时钟判断结束或水系挣脱。水系必须同时满足按键次数和时间门槛。
 3. **接收反馈。** 两个入口都先更新受击结束时间 `end`。比赛时钟与物理时钟可能有倒计时偏移，反馈用当前比赛时间，不能直接填入物理时间。
-4. **解除限制。** `tick` 和 `tick_on_course` 都进入 `tick_items`。处理当步输入和新命中前，核心对已命中、有受击姿态且 `end <= now` 的记录清零对应车辆的 `hit_until`。同一 16 ms 步内也按毫秒边界处理。原有按步到期、车辆失活清理仍生效。独立的库存封锁、符咒期限和范围效果各自推进。
+4. **解除限制。** `tick` 和 `tick_on_course` 都进入 `tick_items`。处理当步输入和新命中前，核心对已命中、有受击姿态且 `end <= now` 的记录清零对应车辆的 `hit_until`。同一 16 ms 步内也按毫秒边界处理。原有按步到期、车辆失活清理仍生效。公共锁槽与范围效果各自推进。符咒的道具使用例外见 A11.2.2。
 
 | 入口 | 反馈范围与保留差异 |
 | --- | --- |
@@ -70,8 +70,9 @@ A10.2 核对房间和剧情玩家。一次攻击能否命中、车辆是否接�
 | 定时感染水炸弹（28） | 2000 ms | PostAffect 5000 ms | 7000 ms | `0xB092DD` / `0xB0963F`、`0xB09848` |
 | 感染水苍蝇（119） | 1000 ms | AfterBoost 2000 ms | 3000 ms | `0x79638B` / `0x797241` |
 | 道具锁（110） | 1000 ms | Postaffect 2000 ms | 3000 ms | `0xA9FD7C` / `0xAA0213` |
+| 符咒（137） | 4000 ms | 正常 Postaffect 500 ms，挣脱改走 EscapeAffect 500 ms | 4000 ms（含 Waiting 0 ms） | `0x72BE36` / `0x72C12D` |
 
-**使用判定。** `GoItemSlot` 的两条取用路径（`0xAFDA05`、`0xAFDB2C`）先读锁定标记，再查 `+0x7D` 和首槽编号 11。最后一次登记来自道具锁时允许使用天使，来自感染类时禁止。每次登记都写这个标记，即使更早的锁保留了更晚的期限。较短的一条结束后，不回退到上一条的标记。使用天使不会清除锁，也不绕过受击、符咒、库存等待或取消输入。
+**使用判定。** `GoItemSlot` 的两条取用路径（`0xAFDA05`、`0xAFDB2C`）先读锁定标记，再查 `+0x7D` 和首槽编号 11。最后一次登记来自道具锁或符咒时允许使用天使，来自感染类时禁止。每次登记都写这个标记，即使更早的锁保留了更晚的期限。较短的一条结束后，不回退到上一条的标记。使用天使不会清除锁或符咒箭头。其他受击、挣脱动作、库存等待和取消输入仍可阻止使用。
 
 **提前结束和重叠。** [锁槽规则](../crates/rules/src/race_items/slot_lock.rs)沿用比赛已有的命中记录，检查点一并保存各车的计数、期限和例外标记。
 
@@ -92,14 +93,29 @@ A10.2 核对房间和剧情玩家。一次攻击能否命中、车辆是否接�
 | 道具锁 110 | `freeze_slot.png` | 受击结束时进入 2000 ms 后续阶段（`0xAA003A`） | 不盖锁 |
 | 感染水炸弹 27、定时感染水炸弹 28、感染水苍蝇 119 | `freeze_slot.png` | 后续阶段最后 2000 ms（`0xAE012C`、`0xB08BF2`、`0x795A4D`） | 盖锁 |
 | 南瓜水炸弹 44 | `pumpkin_slot.png` | 同感染水炸弹 | 盖锁 |
-| 符咒 137 | `talisman_slot.png` | 进入 500 ms 后续阶段（`0x72D60C`） | 不盖锁，仍保留现有动作限制 |
+| 符咒 137 | `talisman_slot.png` | 退出受击阶段时（`0x72D60C`），正常收尾或挣脱均闪一轮 | 不盖锁 |
 
 **贴图与时序。** P3563 的 `0xF88A81`、`0xF88AED`、`0xF88B59` 装载三张图，`0xF8B6F0` 按内部类型 5 选南瓜、10 选符咒（`0x72B604`），其余选冰冻。[HUD 文档](../crates/race-hud/src/document.rs)按 `0xF8A956`、`0xF8AA02` 裁切 256×128 图集，主槽取 (72,0) 至 (164,92)，备用槽取 (0,0) 至 (72,72)。[绘制](../crates/race-hud/src/orchestrator.rs)按槽框定位，空槽也能盖锁，换位时不跟随道具移动。锁下保留普通图标，闪灭时不切到禁用面。
 
 - 登记后 500 ms 淡入（`0xF8951A`）。重叠时沿用最后登记的图层，最后一次显示解除才开始闪烁（`0xF8B928`）。从实际后续阶段取时间，挣脱后随之提前。每 500 ms 先隐藏 250 ms，再显示 250 ms，普通锁共四轮，符咒一轮（`0xF89788`、`0xF897D4`）。
-- 每槽按当前道具检查天使（`0xF8B90A`、`0xF89905`、`0xF8B97B`）。道具锁与感染复用 `SlotLocks::blocks`。本车符咒也传入天使显示例外（`0x72BE6A`）。原版符咒另有公共锁登记（`0x72BE36`），本轮未调整现有符咒使用和挣脱规则。实际可用性仍由 `Inventory::blocks_use` 及库存等待等条件决定。
+- 每槽按当前道具检查天使（`0xF8B90A`、`0xF89905`、`0xF8B97B`）。道具锁、感染和符咒共用 `SlotLocks::blocks`。符咒的本车显示例外见 `0x72BE6A`。实际可用性仍由 `Inventory::blocks_use` 及库存等待等条件决定。
 
 **验证范围。** [规则回归](../crates/rules/src/race_items/tests/slot_lock.rs)覆盖正常命中、叠加、挣脱、天使递补和快照往返。[符咒回归](../crates/rules/src/race_items/tests/area_effects.rs)覆盖超时和挣脱。[桌面资源测试](../crates/race-host/src/host/hud/ui.rs)核对 P3563 图集、绑定与裁切。依据为本地原版静态快照和资源，未做原版实机逐帧比对。
+
+## A11.2.2 符咒与公共锁
+
+[房间](../crates/race-host/src/world_session/items.rs)和[剧情](../crates/race-host/src/story/items.rs)都把方向键交给 [Talisman](../crates/rules/src/race_items/talisman.rs)。它处理五个箭头和按键反馈。[SlotLocks](../crates/rules/src/race_items/slot_lock.rs)统一处理库存锁定、天使例外和解除，已删除独立的 `talisman_until`。
+
+| 时点 | P3563 本车路径 | 正式核心 |
+| --- | --- | --- |
+| 成功命中 | `0x72BDE5` 至 `0x72BE36` 相加状态 1、2，并传入天使例外 | [装配层](../crates/race-host/src/item_tables/definition.rs)读取 Affect 和 Waiting。合计 4000 ms 用于比较重叠锁期限，单独命中时仍需等待解除通知。 |
+| 正常超时 | 受击结束转状态 4（`0x72D6B6`），退出时调用 `0x72D6CC` | 命中后 4000 ms 撤下箭头，进入 500 ms 后续阶段。单独命中时在 4500 ms 解锁，允许当步输入。 |
+| 完成挣脱 | `0x72C220` 转状态 3，进入时即调用 `0x72CA87` | 最后一个箭头反馈完成时通知公共锁解除并开始闪烁。保留 500 ms 驾驶挣脱动作，这段时间仍限制使用。结束后不再追加后续阶段，也不重复解除。 |
+| 重复与叠加 | `0x72C549` 检查车辆挂载的符咒，`0x72C03E` 在接收计数归零时才发送公共解除 | 已有箭头时拦截重复命中。旧符咒进入后续阶段后可接受新符咒。符咒和道具锁分别计数，感染类逐次解除。 |
+
+**天使与驾驶。** 原版首槽检查通过后，比赛分派从 `0xC15404` 进入编号 11 分支（`0xC162E2`）。核心允许在符咒答题时使用已就绪的天使，同时保留车辆受击和箭头进度。其他道具仍被锁。混合命中按最后登记的例外标记处理。
+
+**回归。** [锁槽测试](../crates/rules/src/race_items/tests/slot_lock.rs)覆盖两个入口、重复命中、感染与符咒两种顺序、道具锁先解除后的等待期限以及重放。[符咒测试](../crates/rules/src/race_items/tests/area_effects.rs)检查正常超时、挣脱动作与 HUD 闪烁。[实包测试](../crates/race-host/src/item_tables/definition.rs)核对 P3563 的状态顺序和时长。依据为原版静态快照和资源，未实机逐帧验证按键时序。
 
 ## 库存时序
 

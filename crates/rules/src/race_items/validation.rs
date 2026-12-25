@@ -74,7 +74,7 @@ impl Definition {
             }
             _ => {}
         }
-        if item == Talisman || item.locks_slots() {
+        if item.locks_slots() {
             require("post")?;
         }
         if item.balloon_rocket() || self.small_ms.is_some() {

@@ -65,7 +65,7 @@ fn cloud_screen_is_a_local_segment_event_independent_of_set() -> Result<(), Stri
 }
 
 #[test]
-fn talisman_releases_hit_then_slot_on_independent_clocks() -> Result<(), String> {
+fn talisman_escape_releases_the_lock_before_motion_and_skips_post() -> Result<(), String> {
     let mut rules = test_rules(Item::Talisman);
     let def = rules.defs.get_mut("talisman").unwrap();
     def.affect_ms = 4000;
@@ -96,21 +96,22 @@ fn talisman_releases_hit_then_slot_on_independent_clocks() -> Result<(), String>
     ));
     assert_eq!(game.presentation().talismans[2], None);
     assert_eq!((game.casts[0].phase, game.casts[0].end), ("escape", 2644));
-    tick(&mut game, &cars, 2656)?;
-    assert_eq!((game.casts[0].phase, game.casts[0].end), ("post", 3156));
+    assert!(game.cars[2].slot_locks.empty());
+    assert!(game.presentation().slots[2].1[0]);
     let lock = game.presentation().slot_locks[2].unwrap();
     assert_eq!((lock.art, lock.opacity), (LockArt::Talisman, 0));
-    tick(&mut game, &cars, 2906)?;
+    tick(&mut game, &cars, 2394)?;
     assert_eq!(game.presentation().slot_locks[2].unwrap().opacity, 255);
     assert!(game.presentation().slots[2].1[0]);
-    tick(&mut game, &cars, 3168)?;
+    tick(&mut game, &cars, 2644)?;
     assert!(game.casts.is_empty() && !game.presentation().slots[2].1[0]);
     assert_eq!(game.presentation().slot_locks[2], None);
     timeout.cars[2].slot = Some(Item::Angel);
     tick(&mut timeout, &cars, 5504)?;
     let view = timeout.presentation();
     assert_eq!(view.slot_locks[2].unwrap().covered, [false, true, true]);
-    assert!(view.slots[2].1[0]); // The visual exception does not bypass the action gate.
+    assert!(!view.slots[2].1[0]);
+    assert!(timeout.cars[2].slot_locks.blocks(Item::Shield));
     assert_eq!(timeout.casts[0].phase, "post");
     tick(&mut timeout, &cars, 6016)?;
     assert!(timeout.casts.is_empty() && !timeout.presentation().slots[2].1[0]);

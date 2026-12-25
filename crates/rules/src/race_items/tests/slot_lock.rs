@@ -7,6 +7,15 @@ const HIT: u32 = 1504;
 fn rules() -> ItemRules {
     let mut rules = test_rules(Angel);
     rules.defs.extend(test_rules(Shield).defs);
+    rules.defs.insert(
+        Talisman.name().into(),
+        Definition {
+            use_ms: HIT,
+            affect_ms: 4000,
+            duration: BTreeMap::from([("waiting", 0), ("escape", 500), ("post", 500)]),
+            ..Default::default()
+        },
+    );
     for item in [
         SlotLock,
         InfectedWaterFly,
@@ -329,7 +338,7 @@ fn repeated_padlocks_send_one_release_when_an_infection_was_shortened() {
 }
 
 #[test]
-fn angel_still_respects_stun_and_talisman() {
+fn angel_still_respects_an_independent_stun() {
     let rules = rules();
     let mut game = attacked(&rules, false, SlotLock);
     let car = &mut game.cars[0];
@@ -337,10 +346,7 @@ fn angel_still_respects_stun_and_talisman() {
     car.hit_until = 96;
     tick(&mut game, &rules, false, HIT + 16, Some(0));
     assert_eq!(game.cars[0].slot, Some(Angel));
-    game.cars[0].talisman_until = Some(97);
     tick(&mut game, &rules, false, HIT + 32, Some(0));
-    assert_eq!(game.cars[0].slot, Some(Angel));
-    tick(&mut game, &rules, false, HIT + 48, Some(0));
     assert_eq!(game.cars[0].slot, None);
 }
 
@@ -357,4 +363,139 @@ fn rejected_story_motion_is_not_a_steering_escape() {
     assert_eq!(game.cars[0].slot, Some(Shield));
     tick(&mut game, &rules, false, HIT + 3000, Some(0));
     assert_eq!(game.cars[0].slot, None);
+}
+
+#[test]
+fn talisman_allows_angel_without_clearing_the_arrows_or_the_lock() {
+    let rules = rules();
+    for grid in [false, true] {
+        let mut game = attacked(&rules, grid, Talisman);
+        game.cars[0].slot = Some(Angel);
+        game.cars[0].reserve[0] = Some(Shield);
+        game.cars[0].usable_at[0] = HIT + 32;
+        let arrows = game.cars[0].talisman.unwrap();
+        tick(&mut game, &rules, grid, HIT + 16, Some(0));
+        assert_eq!(game.cars[0].slot, Some(Angel));
+        tick(&mut game, &rules, grid, HIT + 32, Some(0));
+        assert_eq!(game.cars[0].slot, Some(Shield));
+        assert_eq!(game.cars[0].talisman, Some(arrows));
+        assert!(game.cars[0].hit_until > game.step);
+        assert!(game
+            .events
+            .iter()
+            .any(|e| e.item == Angel && e.outcome == Outcome::Cast));
+        for age in [4000, 4499] {
+            tick(&mut game, &rules, grid, HIT + age, Some(0));
+            assert_eq!(game.cars[0].slot, Some(Shield));
+            assert!(game.cars[0].talisman.is_none());
+        }
+        tick(&mut game, &rules, grid, HIT + 4500, Some(0));
+        assert_eq!(game.cars[0].slot, None);
+        assert!(game.cars[0].slot_locks.empty());
+    }
+}
+
+#[test]
+fn repeated_talisman_preserves_the_panel_then_accepts_a_new_hit_in_post() {
+    let rules = rules();
+    let mut game = attacked(&rules, true, Talisman);
+    let key = game.cars[0].talisman.unwrap().keys[0];
+    game.talisman_press(0, key.into(), HIT);
+    game.cars[1].slot = Some(Talisman);
+    tick(&mut game, &rules, true, HIT + 112, Some(1));
+    let arrows = game.cars[0].talisman.unwrap();
+    assert_eq!(arrows.settled, 1);
+    // Clearing only the motion must not replace an attached arrow panel.
+    game.cars[0].hit_until = 0;
+    tick(&mut game, &rules, true, HIT * 2 + 112, None);
+    assert_eq!(game.cars[0].talisman, Some(arrows));
+    assert!(game
+        .events
+        .iter()
+        .any(|e| e.item == Talisman && e.outcome == Outcome::Miss));
+    game.cars[1].slot = Some(Talisman);
+    tick(&mut game, &rules, true, 4000, Some(1));
+    tick(&mut game, &rules, true, HIT + 4000, None);
+    let next = game.cars[0].talisman.unwrap();
+    assert_eq!(next.matched, 0);
+    tick(&mut game, &rules, true, HIT + 4500, None);
+    assert_eq!(game.cars[0].talisman, Some(next));
+    assert!(game.cars[0].slot_locks.blocks(Shield));
+    tick(&mut game, &rules, true, HIT + 8500, None);
+    assert!(game.cars[0].slot_locks.empty());
+}
+
+#[test]
+fn talisman_escape_does_not_release_an_infection_or_revert_the_angel_flag() {
+    let rules = rules();
+    let mut game = attacked(&rules, false, InfectedBomb);
+    let second = HIT + 2016;
+    game.cars[1].slot = Some(Talisman);
+    tick(&mut game, &rules, false, second - HIT, Some(1));
+    tick(&mut game, &rules, false, second, None);
+    let keys = game.cars[0].talisman.unwrap().keys;
+    for key in keys {
+        game.talisman_press(0, key.into(), second);
+    }
+    for i in 1..=5 {
+        tick(&mut game, &rules, false, second + i * 112, None);
+    }
+    let mut replay = game.clone();
+    for state in [&mut game, &mut replay] {
+        state.cars[0].slot = Some(Angel);
+        state.cars[0].reserve[0] = Some(Shield);
+        tick(state, &rules, false, second + 1072, Some(0));
+        assert_eq!(state.cars[0].slot, Some(Shield));
+        assert!(state.cars[0].slot_locks.blocks(Shield));
+        tick(state, &rules, false, HIT + 7000, Some(0));
+        assert!(state.cars[0].slot_locks.empty());
+        assert_eq!(state.cars[0].slot, None);
+    }
+    assert_eq!(game, replay);
+}
+
+#[test]
+fn earlier_padlock_defers_to_talisman_registration_not_post() {
+    for waiting in [0, 160] {
+        let mut rules = rules();
+        rules
+            .defs
+            .get_mut("talisman")
+            .unwrap()
+            .duration
+            .insert("waiting", waiting);
+        let mut game = attacked(&rules, true, SlotLock);
+        let second = HIT + 1600;
+        game.cars[1].slot = Some(Talisman);
+        tick(&mut game, &rules, true, second - HIT, Some(1));
+        tick(&mut game, &rules, true, second, None);
+        assert!(game.cars[0].talisman.is_some());
+        tick(&mut game, &rules, true, HIT + 3000, None);
+        game.cars[0].slot = Some(Shield);
+        let deadline = second + 4000 + waiting;
+        tick(&mut game, &rules, true, deadline, Some(0));
+        assert_eq!(game.cars[0].slot, Some(Shield));
+        tick(&mut game, &rules, true, deadline + 1, Some(0));
+        assert_eq!(game.cars[0].slot, None);
+        tick(&mut game, &rules, true, second + 4500, None);
+        assert!(game.cars[0].slot_locks.empty());
+    }
+}
+
+#[test]
+fn infection_during_talisman_post_revokes_angel_and_survives_its_release() {
+    let rules = rules();
+    let mut game = attacked(&rules, false, Talisman);
+    let second = HIT + 4096;
+    game.cars[1].slot = Some(InfectedBomb);
+    tick(&mut game, &rules, false, second - HIT, Some(1));
+    tick(&mut game, &rules, false, second, None);
+    game.cars[0].slot = Some(Angel);
+    tick(&mut game, &rules, false, HIT + 4500, None);
+    tick(&mut game, &rules, false, second + 2016, Some(0));
+    assert_eq!(game.cars[0].slot, Some(Angel));
+    assert!(game.presentation().slot_locks[0].unwrap().covered[0]);
+    tick(&mut game, &rules, false, second + 7000, Some(0));
+    assert_eq!(game.cars[0].slot, None);
+    assert!(game.cars[0].slot_locks.empty());
 }

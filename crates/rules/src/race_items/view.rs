@@ -50,7 +50,6 @@ impl Inventory {
     fn lock_view(&self, seat: usize, casts: &[Cast], now: u32) -> Option<SlotLockView> {
         let (art, entered) = self.lock_face?;
         let locked = self.slot_locks.active();
-        let talisman = self.talisman_until.is_some();
         // F8B928 starts the blink only on the final display release. Read the
         // actual post phases so steering escapes and skipped frames agree.
         let mut release = None;
@@ -61,19 +60,13 @@ impl Inventory {
             let Some(item) = Item::parse(&cast.name) else {
                 continue;
             };
-            let tail = if locked && item.locks_slots() {
-                2000
-            } else if talisman && item == Item::Talisman {
-                500
-            } else {
-                continue;
-            };
-            let at = if cast.phase == "post" {
-                cast.end.saturating_sub(tail).max(cast.impact)
-            } else if matches!(cast.phase, "hit" | "escape") {
-                cast.end
-            } else {
-                continue;
+            let at = match (item, cast.phase) {
+                (Item::Talisman, "escape") => cast.impact,
+                _ if !locked || !item.locks_slots() => continue,
+                (Item::Talisman, "post") => cast.impact,
+                (_, "post") => cast.end.saturating_sub(2000).max(cast.impact),
+                (_, "hit") => cast.end,
+                _ => continue,
             };
             release = Some(release.unwrap_or(0).max(at));
         }
@@ -87,15 +80,8 @@ impl Inventory {
         } else {
             (now.saturating_sub(entered).min(500) * 255 / 500) as u8
         };
-        // The local talisman panel also exempts Angel (72BE6A). This affects
-        // the overlay only, never the separate talisman action restriction.
-        let covered = [self.slot, self.reserve[0], self.reserve[1]].map(|item| {
-            if art == LockArt::Talisman {
-                item != Some(Item::Angel)
-            } else {
-                item.is_none_or(|item| self.slot_locks.blocks(item))
-            }
-        });
+        let covered = [self.slot, self.reserve[0], self.reserve[1]]
+            .map(|item| item != Some(Item::Angel) || self.slot_locks.blocks(Item::Angel));
         Some(SlotLockView {
             art,
             covered,
