@@ -1,3 +1,177 @@
+## 先看玩家要做到哪一步
+
+有终端时直接执行，读到结果再决定下一步。只问用法时给命令即可。
+默认只操作这一局。未经明确要求，不创建、导出、覆盖或启用档案，不改 YAML、
+默认选择或个人纪录，不录制、不代驾。保存失败时不要换个位置另存。
+
+| 玩家请求 | 执行顺序 | 何时停 |
+| --- | --- | --- |
+| 查图、找车、看配件 | 查目录 | 返回匹配的名字和 ID |
+| 检查能不能跑 | 查指定资源 → check | 报告检查结果，不开窗口 |
+| 开一局、帮我玩这张图 | 查指定资源 → check → run | 如实报告窗口或进程状态 |
+| 无窗口试跑 | 检查通过后给 run 加 `--headless --ticks 400` | 报告实际模拟结果，倒计时也占 ticks |
+| 存为默认、改档案 | 读目标 → 预览 → 按授权写入 → 回读 | 核对实际更改 |
+| 看录像、故事、联机 | 直接看下方对应章节 | 不套用普通比赛参数 |
+
+### 1. 确定资源位置
+
+优先用玩家给的路径。缺路径时用 `openkart config show` 只读查看已有配置中的资源目录和地区。仍不知道就问玩家，别运行 config init。
+只用有权使用的本地资源。每条命令都替换占位符，路径和搜索词作为独立参数传入，
+不要把资源名拼成可执行脚本。不要公开分享码、邀请文件或本地路径。
+
+- DATA 指包含 aaa.pk 的 Data 目录。CONTENT 指 Unix 上的静态包目录。二选一，全程保持一致。
+- cn 是国服示例。目录 API 要求明确传 cn、kr、tw、en 或 zz。不要传 auto。
+- 示例中的 TRACK、KART、CHARACTER 分别换成实际 ID。没指定的选项连同值一起省略。
+  不要把示例里的车、地图、装备强加给玩家。
+
+### 2. 按需查名字，拿到 ID
+
+例如“用棉花糖跑森林”，分两次查询。静态包把 `--client DATA` 换成 `--content CONTENT`。
+
+- `openkart api catalog list --client DATA --region cn --kind tracks --search 森林`
+- `openkart api catalog list --client DATA --region cn --kind karts --search 棉花糖`
+- 指定了角色再查 `openkart api catalog list --client DATA --region cn --kind characters --search QUERY`。
+
+看返回的 items。唯一明确匹配就用 id，保留完整前缀。多个合理候选就列出 name 和 id 让玩家选，
+不要默选第一项。若 candidateReason 为 editionSuffixRemoved 且 match 为 null，
+这是去掉“限定版”后的建议，需要确认。没有结果时缩短关键词再查，仍无结果就说明缺哪项。
+周年车可试“车名20周年”，胎印可试“名称轮胎印”。翻页把 nextOffset 传给 --offset，
+保持查询条件和 catalogRevision 不变。
+
+### 3. 先检查，再按请求启动
+
+普通临时比赛先执行这一条。只想“开一局”且没指定资源时可直接用它。
+
+`openkart check --explain --one-shot --client DATA --region cn`
+
+指定了赛道、车、角色时，改用下面第一条。检查失败时读报错并修正对应参数，
+别去掉 --one-shot 绕过错误。成功时核对 race、records 和 explanation.desktopVerified。
+检查只验证初始化。只要求检查就到此为止。
+
+1. `openkart check --explain --one-shot --client DATA --region cn --track TRACK --kart KART --character CHARACTER`
+2. **仅在要求开局且检查通过时**，把 check --explain 换成 run，其余参数原样保留。
+   `openkart run --one-shot --client DATA --region cn --track TRACK --kart KART --character CHARACTER`
+
+例如玩家说“只检查”，可以回复“检查通过，使用的是〔实际赛道〕和〔实际车辆〕，未打开窗口。”
+不要把返回的 command 直接交给 shell。里面的 DATA 或 CONTENT 仍是占位符。
+--one-shot 跳过 YAML、档案、记忆选择、幽灵和个人纪录，不能搭配 --config 或录制。
+仅加 --no-profile 和 --no-loadout-defaults 仍会读取 YAML。明确要求沿用存档时，
+去掉 --one-shot，另加 `--ghost off --records off`，除非玩家要求记录。
+`openkart share make` 生成的分享码不含本地路径和纪录策略。
+
+### 静态包示例（Unix）
+
+散装目录可先用 `openkart content validate CONTENT`。散装和打包目录都可执行下列步骤。
+静态包没有装备或调校表，省略车辆行号、配件、等级和宠物。重名时用完整 ID。
+
+- 查询 `openkart list tracks --content CONTENT --region cn --json`
+- 检查 `openkart check --explain --one-shot --content CONTENT --region cn`
+- 仅当玩家要求无窗口试跑时执行 `openkart run --one-shot --content CONTENT --region cn --headless --ticks 400`
+
+## Data 包换装和改车
+
+车型的 id 传给 --kart。kartItemIds 是该车型对应的数字行号列表，选定一行传给
+--kart-item-id。多个行号时先确认。下文的 1603 要换成实际行号。车模可能指车型，也可能是车膜，含义不清先问。
+没有独立车模槽。不要按 ID 猜颜色或稀有度。
+
+- 查装备标签 `openkart schema --command api.catalog.list`。每次用一个精确标签，例如
+  `openkart api catalog list --client DATA --region cn --kind equipment --category flyingPet`。
+  尾焰在 partsBoosterEffect12 下搜“加速器特效”。
+- 查兼容槽位 `openkart api catalog tuning --client DATA --region cn --kart-id KART --kart-item-id 1603 --section appearance`。
+  看配件用 `openkart tune show --client DATA --region cn --kart KART --kart-item-id 1603 --section parts`。
+  查各级点数用 skills。满级只加 --level max，不自动分配技能点或解锁研究。
+- 例如本地 CN P3563 确认车型和行号后，给检查和启动两步都加上玩家要求的选项。
+  下面只演示检查。旧版本先查 `openkart run --help`，缺少相应参数时用下方计划或装备 JSON。
+
+`openkart check --explain --one-shot --client DATA --region cn --track village_R01 --kart cottonXUN_20year --kart-item-id 1603 --character bazzi --color 1 --skid-mark 3 --exhaust 24 --wrap partsCoating12:17 --flying-pet 130 --parts top --level max`
+
+复杂改装才用 --race-equipment。先查 `openkart schema --protocol openkart.race-equipment/1`。
+只传装备对象，不加 schema。配件、成长和每项技能用具名字段。输入可用文件或管道，
+单个 - 表示管道，名为 - 的文件写作 ./-。以下是 POSIX 示例，先设置 DATA 为实际路径。
+启动时要重新传入相同对象。
+
+```sh
+printf '%s\n' '{"kartItemId":1603,"colorId":1,"skidMarkId":3,"flyingPetId":130}' |
+  openkart check --one-shot --client "$DATA" --region cn --track village_R01 \
+    --kart cottonXUN_20year --character bazzi --race-equipment - --explain
+```
+
+宠物或性能改装需要匹配的车辆行号。行号、飞宠、Xun 配件和成长不要同时在 JSON 和
+快捷参数里设置。外观参数覆盖 JSON，Xun 配件整组替换。--parts top 在四个已解锁槽位
+各取稀有度数字最小、再取等级最高的配件。并列时指定 SLOT=ID。--level max 根据包内
+等级预算表取值，保留已有技能和研究，新车从空白开始。其他世代使用各自的装备字段。
+飞宠可能被隐藏，静态截图无法证明动态效果。现代包普通无限加速用
+`--speed standard --mode infinite-boost`。
+
+## 故事、联机和录制
+
+- 列章节用 `openkart run --client DATA --story list`。玩家能操作终端时可用
+  `openkart run --client DATA --story play` 进入交互选关。非交互环境先列出章节让玩家选。
+- 直连房间用 `openkart run --client DATA --track TRACK --connect HOST:PORT --invite FILE --pin HEX`。
+  使用独立确认的指纹。房间提供规则文件时加 --rules FILE。
+- 仅在要求录制时用 `openkart run --client DATA --track TRACK --record FILE --ghost off --records off`。
+
+## 高级用法：严格计划（无需落盘）
+
+普通开局跳过本节。需要可复现计划时，输入是 race-spec，可内嵌 openkart.profile/1。
+api tune compile 返回的档案补丁不能当装备或计划。下面的 POSIX 示例用管道在内存中传递
+JSON（上限 1 MiB）。请先设置 DATA，按玩家要求替换示例值，包括技能和研究。
+
+```sh
+spec='{"schema":"openkart.race-spec/1","trackId":"village_R01","kartId":"cottonXUN_20year","kartItemId":1603,"characterId":"bazzi","ghost":"off","profile":{"format":"openkart.profile/1","equipment":{"colorId":1,"skidMarkId":3,"partsBoosterEffect12Id":24,"partsCoating12Id":17,"flyingPetId":130,"xunParts":{"engine":30,"handle":30,"wheel":30,"booster":30},"xunProgression":{"level":5,"research":1,"skills":[{"id":0,"points":0},{"id":0,"points":0},{"id":0,"points":0}]}}}}'
+plan=$(printf '%s\n' "$spec" | openkart api race plan --client "$DATA" --region cn --input -) &&
+  printf '%s\n' "$plan" | openkart api race simulate --client "$DATA" --input - --ticks 400
+```
+
+仅在上述两步成功且玩家要求开局时，在同一个 shell 里执行：
+
+```sh
+printf '%s\n' "$plan" | openkart run --client "$DATA" --plan -
+```
+
+--plan 只配一个来源（--client 或 --content），忽略本地设置，禁用纪录和幽灵。
+需要文件传递时按下面步骤执行。
+
+1. 用 `openkart api catalog list --client DATA --region cn --kind karts` 查完整 ID 和车辆行号。
+2. 按 `openkart schema --protocol openkart.race-spec/1` 构造 SPEC，或用
+   `openkart api share decode --input TOKEN_FILE` 解码玩家给的分享码。
+   用 `openkart api race plan --client DATA --region cn --input SPEC` 在本地验证。
+3. 把完整输出作为 PLAN，传给 `openkart api race simulate --client DATA --input PLAN --ticks 300`。
+   需要启动时用 `openkart run --client DATA --plan PLAN`。遇到 stale_plan 重新查询和生成。
+   报告 outcome 和警告。tickLimit 只表示到了模拟步数上限。
+4. 比赛截图查 `openkart schema --command api.race.capture`，单资源预览查
+   `openkart schema --command api.render.preview`。用新的 PNG 绝对路径并核对实际文件。
+
+## 保存设置或档案
+
+仅在明确要求持久化时操作。用 `openkart config path` 定位配置，`openkart profile show`
+查看已存档案。创建、导出、覆盖或切换前确认目标。`openkart config set` 仅支持
+api.config.patch 列出的键。修改已有 YAML 的 client 或 region 需要先审阅改动。
+`openkart config init --client DATA` 只用于新建配置。
+
+1. 用绝对路径读取 `openkart api profile read --profile FILE` 或
+   `openkart api config read --config FILE`，记下 revision。按
+   `openkart schema --command api.profile.patch` 或 `openkart schema --command api.config.patch`
+   准备补丁。车库选择可按 `openkart schema --command api.tune.compile` 生成补丁。
+2. 预览 `openkart api profile patch --profile FILE --input PATCH --dry-run`。
+   核对差异和版本。获授权后用同一补丁写入
+   `openkart api profile patch --profile FILE --input PATCH --if-revision REV`。
+3. 核对 changed、committed 和实际文件。冲突、丢失输出或报错但 committed 为 true 时，
+   先回读再决定是否重试。离线校验后用 `openkart check --profile FILE` 检查资源兼容性。
+
+## 回放和集成
+
+先用 `openkart api replay inspect --file FILE` 离线查看 KSV。车手序号从 0 开始，
+时间单位为毫秒。要求播放时用 `openkart replay play FILE --client DATA`。
+托管控制查 `openkart schema --command session`。事件与 GPU 预览需要独立传输通道。
+详见同版本的 `docs/session.md`、`docs/preview.md` 和 `docs/cli-reference.md`。
+
+## 命令报错或找不到程序时
+
+Prefer openkart.cli/1 commands for automation. Parse one JSON value on stdout
+on success. On failure read openkart.error/1 on stderr and check exitCode
+and code. Legacy commands have individual stream contracts.
+
 If `openkart` is missing from `PATH`, first check the one-click install path:
 `$HOME/.local/bin/openkart` on macOS/Linux or
 `%LOCALAPPDATA%\OpenKart\bin\openkart.exe` on Windows. Check
@@ -10,191 +184,3 @@ Use `openkart schema` for the installed command index. Inspect just the
 relevant dotted path, e.g. `openkart schema --command api.race.plan`.
 Use `openkart --help` and subcommand help for player options. Replace
 example paths, IDs and the example region `cn` with local values.
-
-## Decide what the player wants
-
-Default to one race. Use temporary arguments or an inline spec. Never create,
-export, overwrite, edit or activate a profile, change YAML/defaults, remember a
-selection, record a replay or write personal bests unless the player explicitly
-asks for that effect. A failed write is no reason to retry elsewhere for a race.
-Launching does not imply automation, control takeover, capture or a finish.
-
-- “车模” may mean a car model. Ask whether the player means the model or
-  “车膜” (wrap) before choosing. There is no separate model accessory slot.
-  Confirm unresolved variants, ties and subjective choices. For “满级” set
-  only the level. Do not unlock research or allocate points on the player's behalf.
-- Start with isolated discovery using
-  `openkart api catalog list --client DATA --region cn --kind karts --search QUERY`.
-  Try `NAME20周年` for an anniversary or `NAME轮胎印` for a skid mark,
-  replacing `NAME` with the player’s search term. If dropping 限定版 yields a
-  suggestion, match is null and candidateReason is editionSuffixRemoved.
-  Confirm the variant and any ambiguous kartItemIds before using exact IDs.
-  For player lists use `openkart list tracks --client DATA --region cn --search QUERY`
-  or `openkart list karts --client DATA --region cn --search QUERY`.
-- Look up equipment tags with `openkart schema --command api.catalog.list`.
-  Use one exact tag per query, e.g.
-  `openkart api catalog list --client DATA --region cn --kind equipment --category flyingPet`.
-  For 尾焰 search 加速器特效 under partsBoosterEffect12.
-  For compatible choices inspect
-  `openkart api catalog tuning --client DATA --region cn --kart-id KART --kart-item-id 1603 --section appearance`
-  or `openkart tune show --client DATA --region cn --kart KART --kart-item-id 1603 --section parts`.
-  Other sections include skills (budgets from level zero). Tune show inspects
-  choices, profile show inspects saved data. Never infer rarity or color from IDs.
-- For automation, prefer entries marked `openkart.cli/1`. They never prompt.
-  Parse one JSON value on stdout on success. On failure read
-  `openkart.error/1` on stderr and branch on `exitCode` and `code`.
-  Entries marked `legacy` have individual stream contracts, even when
-  they can print JSON.
-
-## Static content on Unix
-
-Use `openkart content validate DIR` for a loose tree and its pinned dependencies.
-Inspect loose or packed content with `openkart list tracks --content DIR --json`
-and `openkart check --content DIR`. Select qualified IDs when a short ID has
-multiple matches. Use `openkart run --content DIR` for the desktop race or
-add `--headless --ticks 300` for a CPU smoke test. Content races keep
-records and ghosts disabled and ignore the ambient player configuration.
-
-## Check or run a race
-
-Set DATA to an authorized Data directory containing aaa.pk. These POSIX
-examples use this build and sample CN P3563 choices after confirmation.
-Replace them with exact local values. Check `openkart run --help` when builds
-differ. Only use --kart-item-id on race commands that advertise it. Older
-versions can use the strict plan below or kartItemId inside --race-equipment.
-
-```sh
-set -- --one-shot --client "$DATA" --region cn --track village_R01 \
-  --kart cottonXUN_20year --kart-item-id 1603 --character bazzi \
-  --color 1 --skid-mark 3 --exhaust 24 --wrap partsCoating12:17 \
-  --flying-pet 130 --parts top --level max
-openkart check --explain "$@" && openkart run "$@"
-```
-
-Use the block in a fresh shell. For a windowless smoke test append
-`--headless --ticks 400` to the run command. Ticks include countdown.
-One-shot requires either --client or --content and skips YAML, profiles, remembered choices,
-ghosts and personal records. It cannot record. Ordinary desktop defaults can
-update PBs. With requested saved settings pass --ghost off --records off and
-omit --record. The two flags --no-profile and --no-loadout-defaults alone
-still read YAML. Share tokens from `openkart share make` omit local paths
-and record policy. Keep them private. To repeat a one-shot check, reuse the
-same explicit options or replace DATA or CONTENT in its suggested command
-with the same quoted directory. Keep --one-shot. Omit --config in every position.
-Never initialize a config just to supply a missing client.
-
-For a static content v1 collection, use the same source for discovery and play.
-Use `openkart list tracks --content CONTENT --region cn --json` and the
-corresponding kart and character lists. Then use
-`openkart check --one-shot --content CONTENT --region cn --track TRACK --kart KART --character CHARACTER`.
-Use qualified IDs for a plan. These collections have no equipment or tuning
-tables. Omit the row, parts, level and pet options.
-
-For complex builds pass **only the equipment object** to --race-equipment
-(FILE or piped -, no schema key). See `openkart schema --protocol openkart.race-equipment/1`.
-For example, replace the row and build flags with this input. Pipe the same
-object again for run. Use named fields for parts, progression and each skill.
-Piped input and one-shot files reject positional arrays in place of objects.
-A literal file named - can be read as ./-.
-
-```sh
-printf '%s\n' '{"kartItemId":1603,"colorId":1,"skidMarkId":3,"flyingPetId":130}' |
-  openkart check --one-shot --client "$DATA" --region cn --track village_R01 \
-    --kart cottonXUN_20year --character bazzi --race-equipment - --explain
-```
-
-Supply a matching row for pets or performance. Do not repeat a row, flying
-pet, Xun parts or progression in both JSON and shortcuts. Appearance flags
-override JSON. Xun parts replace the whole field. Top selects the lowest
-rarity number then highest tier in each of four unlocked slots. A tie needs
-explicit SLOT=ID choices. Max uses the pack level budget table and keeps
-inherited skills and research, starting empty on a fresh build. Other
-generations need their own equipment fields. Check validates initialization,
-not desktop visuals. A selected flying pet may be hidden. A still cannot
-confirm moving effects. For regular infinite boost on modern packs use
---speed standard --mode infinite-boost.
-
-Use `openkart run --client DATA --story list` to inspect local story chapters,
-then `openkart run --client DATA --story play` to enter one. A direct room join uses
-`openkart run --client DATA --track TRACK --connect HOST:PORT --invite FILE --pin HEX`;
-include `--rules FILE` when supplied by the room. Keep invite files private.
-Only on request, save a KSV with
-`openkart run --client DATA --track TRACK --record FILE --ghost off --records off`. Inspect it with
-`openkart api replay inspect --file FILE`, and view it with
-`openkart replay play FILE --client DATA`.
-
-### Strict plan with no local files
-
-A race spec wraps an optional inline profile (format openkart.profile/1).
-A profile patch from api tune compile cannot be passed as equipment or a plan.
-This POSIX example keeps the complete plan in memory. Use non-terminal stdin
-up to 1 MiB. Run the last command only when the player asks to launch.
-
-```sh
-spec='{"schema":"openkart.race-spec/1","trackId":"village_R01","kartId":"cottonXUN_20year","kartItemId":1603,"characterId":"bazzi","ghost":"off","profile":{"format":"openkart.profile/1","equipment":{"colorId":1,"skidMarkId":3,"partsBoosterEffect12Id":24,"partsCoating12Id":17,"flyingPetId":130,"xunParts":{"engine":30,"handle":30,"wheel":30,"booster":30},"xunProgression":{"level":5,"research":1,"skills":[{"id":0,"points":0},{"id":0,"points":0},{"id":0,"points":0}]}}}}'
-plan=$(printf '%s\n' "$spec" | openkart api race plan --client "$DATA" --region cn --input -) &&
-  printf '%s\n' "$plan" | openkart api race simulate --client "$DATA" --input - --ticks 400
-```
-
-After both commands succeed, launch in the same shell.
-
-```sh
-printf '%s\n' "$plan" | openkart run --client "$DATA" --plan -
-```
-
-Strict desktop launch accepts --plan and exactly one source (--client or --content). It ignores player
-settings and disables records and ghosts. Use the returned JSON outcome.
-For a file-based caller follow these steps.
-
-1. Point the client at the local Data directory containing `aaa.pk`.
-   Use `openkart api catalog list --client DATA --region cn --kind karts`
-   with an explicit locale. Follow `nextOffset` with the same query and
-   check `catalogRevision` before combining pages. Keep qualified IDs.
-   Use `kartItemIds` to disambiguate model rows.
-2. Build a spec from `openkart schema --protocol openkart.race-spec/1` or
-   decode a shared race with `openkart api share decode --input TOKEN_FILE`.
-   Revalidate locally with
-   `openkart api race plan --client DATA --region cn --input SPEC`.
-3. Keep the entire successful plan and use
-   `openkart api race simulate --client DATA --input PLAN --ticks 300`.
-   Launch with `openkart run --client DATA --plan PLAN`.
-   On `stale_plan`, resolve and plan again. Report `outcome` and warnings.
-   A `tickLimit` result does not establish a finish. For a race screenshot
-   inspect `openkart schema --command api.race.capture`. For a single asset
-   use `openkart schema --command api.render.preview`. Choose a new absolute
-   PNG path and verify the artifact.
-
-## Change settings or a profile
-
-Only proceed on an explicit persistence request. Locate the configuration
-with `openkart config path`. Inspect a saved profile with `openkart profile show`.
-Confirm the exact target before creation, export, overwrite or changing defaults.
-`openkart config set` accepts only the keys in `api.config.patch`; it cannot
-set `client` or `region`. `config init` creates a config. Review any YAML edit
-to an existing config before applying it.
-
-1. Identify the exact file. Read it with
-   `openkart api profile read --profile FILE` or
-   `openkart api config read --config FILE`. Inspect the patch shape with
-   `openkart schema --command api.profile.patch` or
-   `openkart schema --command api.config.patch`. For garage choices,
-   `openkart schema --command api.tune.compile` describes how to turn
-   a profile and exact catalog choices into a patch without writing.
-2. Preview the intended changes, e.g.
-   `openkart api profile patch --profile FILE --input PATCH --dry-run`.
-   Use an absolute target. Review the diff and check that `revision` still
-   matches the source read. For an authorized write use the same input with
-   `openkart api profile patch --profile FILE --input PATCH --if-revision REV`.
-3. Verify `changed`, `committed` and the resulting file. On conflict, lost
-   output or an error with `committed` true, reread before retrying. Offline
-   validation leaves pack compatibility to `openkart check --profile FILE`.
-
-## Replays and integrations
-
-Use `openkart api replay inspect --file FILE` offline before sampling a KSV.
-Rider indices start at zero and times are milliseconds. For desktop viewing
-use `openkart replay play FILE --client DATA`. For hosted control inspect
-`openkart schema --command session`. Events and GPU preview need separate
-transports. See `docs/session.md` and `docs/preview.md` in the matching
-release or checkout. File transactions and stream details are in
-`docs/cli-reference.md`.
