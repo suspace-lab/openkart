@@ -500,12 +500,12 @@ Ex 复用现有行驶倍率。雪人和油迹同时生效时目标为 0.25。倍
 
 ## A10.4.5 Ex 剧情车被封锁导弹或路障导弹波及
 
-**只暂停加速。** 104、117 的副目标状态 `AffectSub` 生效时，Ex 车仍沿路线行驶，导弹本身不改变车速上限，也不再将行驶距离减半。普通加速和加速器提供的加速都暂停，加速器的时间照常流逝。其他道具仍可降低行驶倍率，但倍率向上恢复也要等暂停结束。刹车和外力仍可改变车速。[Ex 坡度](driving-authority.zh-CN.md)只影响沿路线行驶的距离。
+**只暂停加速。** 104、117 的副目标状态 `AffectSub` 生效时，Ex 车仍沿路线行驶，导弹本身不改变车速上限，也不再将行驶距离减半。普通加速、起步加速和加速器提供的加速都暂停，加速器的时间照常流逝。其他道具仍可降低行驶倍率，但倍率向上恢复也要等暂停结束。刹车和外力仍可改变车速。[Ex 坡度](driving-authority.zh-CN.md)只影响沿路线行驶的距离。
 
 - **入口。** [剧情分发](../crates/race-host/src/story/items/motion.rs)把副目标的编号、事件和按比赛时间计算的效果期限传给车队。[SpeedSource::from_item](../crates/rules/src/scenario_ai/mod.rs)仅对 Ex 的 104、117 副目标选择 `PauseAcceleration`。主目标和气球减伤仍走受击动作。普通剧情车、玩家和直连房间的反应保持原样。
-- **叠加和恢复。** [Actor::update_speed_effects](../crates/rules/src/scenario_ai/actor.rs)先移除到期记录，再计算本步加速度。按道具编号和事件编号去重，任一暂停记录仍在就保持加速度为零。特殊盾的 `clear-item` 清除对应编号的记录。最后一条到期或解除时，行驶和倍率恢复都从当前值继续，不补算暂停期间的加速。
+- **叠加和恢复。** [Actor::update_speed_effects](../crates/rules/src/scenario_ai/actor.rs)先移除到期记录，再计算本步加速度。按道具编号和事件编号去重，任一暂停记录仍在就保持加速度为零。特殊盾的 `clear-item` 清除对应编号的记录。最后一条到期或解除时，行驶和倍率恢复都从当前值继续，不补算暂停期间的加速。能否立即提速取决于[当前驾驶状态和上限](driving-authority.zh-CN.md)。
 - **P3563 静态依据。** 见 A10.4.3 的状态 11。进入和最后一次退出分别在 `0xA956F9`、`0xA9666F` 调用 `0xA971D0`，对 `GoAiKart +0x634` 写 0 和 1。普通加速、加速器、倍率回升分别在 `0xB63DE7`、`0xB63F10`、`0xB63CFC` 乘该系数。
-- **回归。** [车队测试](../crates/rules/src/scenario_ai/context_tests.rs)覆盖两种导弹交错到期、重复事件、按编号解除、雪人倍率恢复及普通关差异。[剧情测试](../crates/race-host/src/story/items/motion.rs) `npc_ex_lockdown_coasts_until_special_shield_releases_it` 在 P3563 的 `chapter_tomb:10:0` 定向触发两种导弹，检查首辆 Ex 车移动、加速器和特殊盾解除。测试验证 OpenKart 的实际驾驶路径，尚未与原版实机逐帧比对。
+- **回归。** [车队测试](../crates/rules/src/scenario_ai/context_tests.rs)覆盖两种导弹交错到期、重复事件、按编号解除、雪人倍率恢复及普通关差异。[剧情测试](../crates/race-host/src/story/items/motion.rs) `npc_ex_lockdown_coasts_until_special_shield_releases_it` 在 P3563 的 `chapter_tomb:10:0` 定向触发两种导弹，检查首辆 Ex 车移动、加速器和特殊盾解除。分别在开跑后 504 和 1512 毫秒施加波及。较早时解除后按加速器倍率继续提速，较晚时车速已达 81，超过加速器上限 67.5，解除后保持车速。测试验证 OpenKart 的实际驾驶路径，尚未与原版实机逐帧比对。
 
 ## A10.4.6 普通剧情车的区域飞碟和导弹波及
 

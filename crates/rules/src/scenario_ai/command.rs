@@ -193,7 +193,7 @@ impl ScenarioFleet {
                 // kart node. They can overlap a speed factor without losing the stun.
                 if matches!(item, 111 | 137) {
                     a.stun_until = a.stun_until.max(until);
-                    a.boost = None;
+                    a.cancel_boost();
                     a.pull = None;
                     let now = at.max(a.last.unwrap_or_default());
                     a.update_speed_effects(0., now);
@@ -237,7 +237,7 @@ impl ScenarioFleet {
                 if effect.until < effect.at {
                     return Err("Invalid scenario affect clock");
                 }
-                a.boost = None;
+                a.cancel_boost();
                 a.pull = None;
                 a.effect = Some(effect);
                 Ok(ScenarioReply::Empty)

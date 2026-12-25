@@ -51,6 +51,7 @@ impl ScenarioObservation {
             speed: 0.,
             state: ScenarioState {
                 extended: None,
+                boosting: false,
                 contact: None,
                 affect_basis: None,
             },
@@ -179,6 +180,7 @@ mod pose_wire_tests {
 #[derive(Clone, PartialEq)]
 pub(super) struct ScenarioState {
     pub(super) extended: Option<State>,
+    pub(super) boosting: bool,
     pub(super) contact: Option<super::Contact>,
     pub(super) affect_basis: Option<Option<[f64; 16]>>,
 }
@@ -223,7 +225,7 @@ impl Serialize for ScenarioState {
             fields.serialize_entry("status", &state.status)?;
             fields.serialize_entry("surfaceDeadline", &state.surface_deadline)?;
             fields.serialize_entry("surfaceFactor", &state.surface_factor)?;
-            fields.serialize_entry("boosting", &false)?;
+            fields.serialize_entry("boosting", &self.boosting)?;
             fields.serialize_entry("slopeAccumulator", &state.slope_accumulator)?;
             fields.serialize_entry("easedFactor", &1.0f64)?;
             fields.serialize_entry("accelerationEasedFactor", &state.acceleration_eased_factor)?;

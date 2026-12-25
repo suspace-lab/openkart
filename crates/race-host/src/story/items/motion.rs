@@ -233,6 +233,10 @@ mod tests {
     const START: u32 = 4512;
 
     fn running_mission(level: &str) -> Result<crate::HeadlessSession, String> {
+        running_mission_at(level, START)
+    }
+
+    fn running_mission_at(level: &str, start: u32) -> Result<crate::HeadlessSession, String> {
         let path = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
         let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
         let mut m = pack.story_mission(level)?;
@@ -250,13 +254,13 @@ mod tests {
         race.attach_story(m)?;
         let mut s = race.start_headless(race.start_slot())?;
         let m = race.story.as_mut().unwrap();
-        for step in 0..=START / 16 {
+        for step in 0..=start / 16 {
             s.advance(f64::from(step * 16), &[])?;
             m.update(&mut s)?;
         }
         assert_eq!(
             (s.last.time_ms as u32, s.last.elapsed_ms as u32),
-            (14512, 1512)
+            (10000 + start, start - 3000)
         );
         Ok(s)
     }
@@ -607,8 +611,13 @@ mod tests {
     fn npc_ex_lockdown_coasts_until_special_shield_releases_it() -> Result<(), String> {
         let items = [Item::LockdownRocket, Item::BlockRocket];
         let mut bank = scripted_items(3, false, &items)?;
-        for item in items {
-            let mut s = running_mission("chapter_tomb:10:0")?;
+        // Sample both sides of the booster cap. This mission has base speed 45 and
+        // acceleration 32, so a full launch reaches 81 before the booster takes over.
+        for (start, item) in [3504, START]
+            .into_iter()
+            .flat_map(|start| items.map(|item| (start, item)))
+        {
+            let mut s = running_mission_at("chapter_tomb:10:0", start)?;
             let now = s.last.elapsed_ms as u32;
             let mut npc = first_npc(&mut s, json!({"op":"observe"}))?;
             assert_eq!(npc["ex"], true);
@@ -661,7 +670,18 @@ mod tests {
                     npc = first_npc(&mut s, json!({"op":"story-tick","time":now+32}))?;
                     assert_eq!(npc["speed"], speed);
                 } else {
-                    assert!(npc["speed"].as_f64().unwrap() > speed);
+                    assert_eq!(npc["state"]["boosting"], true);
+                    let after = npc["speed"].as_f64().unwrap();
+                    if start == START {
+                        assert_eq!(speed, 81.);
+                        assert_eq!(after, speed);
+                    } else {
+                        assert!(speed < 67.5);
+                        assert!(
+                            (after - speed - 32. * 1.3 * 0.016).abs() < 1e-5,
+                            "{speed} -> {after}"
+                        );
+                    }
                 }
             }
         }

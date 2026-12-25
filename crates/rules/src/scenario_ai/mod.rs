@@ -124,6 +124,7 @@ pub struct Actor {
     source: ActorSource,
     shared: PathDriver,
     last: Option<u32>,
+    ex_started_at: Option<u32>,
     boost: Option<u32>,
     boost_ms: u32,
     pull: Option<V>,
@@ -748,6 +749,7 @@ impl ScenarioFleet {
                 source,
                 shared,
                 last: None,
+                ex_started_at: None,
                 boost: None,
                 boost_ms: 3000,
                 pull: None,
@@ -1022,6 +1024,7 @@ impl ScenarioFleet {
                 speed: s.speed,
                 state: ScenarioState {
                     extended: a.ex_observed.clone(),
+                    boosting: a.boost.is_some(),
                     contact: a.contact,
                     affect_basis: a.affect_seen.then_some(a.affect_basis),
                 },

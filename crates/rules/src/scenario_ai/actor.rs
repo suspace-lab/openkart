@@ -10,6 +10,12 @@ impl Actor {
         self.boost = Some(time);
         self.boost_ms = duration;
     }
+    pub(super) fn cancel_boost(&mut self) {
+        self.boost = None;
+        if self.shared.state.status == 3 {
+            self.shared.state.status = 0;
+        }
+    }
     pub(super) fn item_basis(&self, time: u32, current: Option<[f64; 16]>) -> Option<[f64; 16]> {
         let basis = current.or(self.affect_basis);
         if time >= self.shrink_until {
@@ -181,6 +187,12 @@ impl Actor {
             self.last = Some(now);
             return Ok(());
         }
+        if self.source.ex && self.ex_started_at.is_none() {
+            // The first eligible update starts this car's clock, even after a countdown.
+            self.ex_started_at = Some(now);
+            self.last = Some(now);
+            self.shared.state.status = 1;
+        }
         if self.update_affect(now, |scene, node, elapsed| {
             w.kernel.scene_sample_authored_motion(scene, node, elapsed)
         })? {
@@ -218,6 +230,92 @@ impl Actor {
         }
         Ok(())
     }
+
+    fn ex_speed(&self, acceleration: f64, dt: f64) -> f64 {
+        let state = &self.shared.state;
+        let base = f(self.source.speed);
+        let delta = f(f(acceleration) * dt);
+        let (cap, gain) = match (state.status, self.boost.is_some()) {
+            (1, _) => (f(1.8), 2.),
+            (2, true) => (f(1.2), f(1.3)),
+            (_, true) => (1.5, f(1.3)),
+            (_, false) => return f(state.speed + delta).min(base),
+        };
+        // Boost caps stop further acceleration without braking the kart.
+        let limit = f(base * cap);
+        if state.speed >= limit {
+            return state.speed;
+        }
+        f(state.speed + f(delta * gain)).min(limit)
+    }
+
+    fn drive_ex<K: core::Kernel>(
+        &mut self,
+        config: &Configuration,
+        w: &mut Environment<'_, K>,
+        dt: f64,
+        now: u32,
+        speed_delta: f64,
+    ) -> Result<()> {
+        let stop = self.shared.state.force_stop;
+        let distance = if stop {
+            let s = &mut self.shared.state;
+            s.speed = f(s.speed - f(f(self.source.accel) * dt)).max(0.);
+            f(s.speed * dt)
+        } else {
+            if self.shared.state.status == 1
+                && self
+                    .ex_started_at
+                    .is_some_and(|at| now.wrapping_sub(at) >= 2000)
+            {
+                self.shared.state.status = 0;
+            }
+            let hit = w.driving_ray(self.shared.state.position, 1., -12.)?;
+            self.shared.state.grounded = hit.is_some();
+            let rail = route_tag(config, &self.shared, w)?.contains("rail");
+            if self
+                .shared
+                .surface(now, hit.as_ref().map(|h| h.surface), rail, w)?
+            {
+                self.cancel_boost();
+            }
+            let acceleration = self.update_speed_effects(dt, now);
+            self.shared.state.speed = f(self.ex_speed(acceleration, dt) + speed_delta).max(0.);
+            self.shared.state.acceleration_eased_factor = self.item_factor;
+            self.shared.distance(dt, self.ex_contact_factor(now))
+        };
+
+        // Normal updates still sample the route, steering and contacts at zero distance.
+        let advance = !stop || self.shared.state.speed > 0.;
+        if advance {
+            self.shared.state.previous_position = self.previous.ai();
+            if self
+                .shared
+                .move_path(&config.paths[self.shared.path], w, distance, dt, now)?
+            {
+                self.contact = None;
+            }
+        }
+        // A booster is consumed by this step before its deadline is checked.
+        if self.boost.is_some() {
+            self.shared.state.status = 3;
+            self.shared.state.surface_factor = 1.;
+            if !self.boosted(now) {
+                self.cancel_boost();
+            }
+        }
+        self.ex_observed = Some(self.shared.state.clone());
+        if advance {
+            self.tick_contact(now);
+            if let Some(contact) = self.contact {
+                let forward = axis(&self.shared.state.matrix, 1).scale(-1.);
+                self.shared.state.position =
+                    self.shared.state.position.add(contact.ex_push(forward, dt));
+            }
+        }
+        Ok(())
+    }
+
     fn drive<K: core::Kernel>(
         &mut self,
         config: &Configuration,
@@ -227,19 +325,6 @@ impl Actor {
         now: u32,
         pull: Option<V>,
     ) -> Result<()> {
-        let boosted = self.boosted(now);
-        let acceleration = self.update_speed_effects(dt, now);
-        let limit = self.route_limit.unwrap_or(self.source.speed);
-        let maximum = f(limit
-            * if boosted {
-                if self.source.ex {
-                    2.
-                } else {
-                    f(1.5)
-                }
-            } else {
-                1.
-            });
         // Route and spline drivers integrate the longitudinal force only,
         // just like their force-zone reactions. Never replace cruising speed.
         let pull = pull
@@ -250,85 +335,39 @@ impl Actor {
                         * dt,
                 )
             });
-        let base_delta = f(self.source.accel * dt);
         let speed_delta = self.force_zone_speed_delta(dt, now) + pull;
         if self.source.ex {
-            let hit = w.driving_ray(self.shared.state.position, 1., -12.)?;
-            self.shared.state.grounded = hit.is_some();
-            self.shared
-                .surface(now, hit.as_ref().map(|h| h.surface), w)?;
-            let tag = route_tag(config, &self.shared, w)?;
-            if tag.contains("rail") {
-                self.shared.state.surface_factor = 2.;
-            }
-            self.shared.state.speed = if self.shared.state.force_stop {
-                f(self.shared.state.speed - base_delta).max(0.)
-            } else if self.shared.state.speed < maximum {
-                f(self.shared.state.speed
-                    + f(f(acceleration * if boosted { 1.5 } else { 1. }) * dt))
-                .min(maximum)
-            } else {
-                maximum
-            };
-            if speed_delta != 0. {
-                self.shared.state.speed = f(self.shared.state.speed + speed_delta).max(0.);
-            }
-            self.shared.state.acceleration_eased_factor = self.item_factor;
-            let distance = if self.shared.state.force_stop {
-                f(self.shared.state.speed * dt * self.item_factor)
-            } else {
-                self.shared.distance(dt, self.ex_contact_factor(now))
-            };
-            if let Some(observed) = &mut self.ex_observed {
-                observed.grounded = self.shared.state.grounded;
-                observed.status = self.shared.state.status;
-                observed.surface_deadline = self.shared.state.surface_deadline;
-                observed.surface_factor = self.shared.state.surface_factor;
-                observed.slope_accumulator = self.shared.state.slope_accumulator;
-            }
-            if self.shared.state.speed > 0. && dt > 0. {
-                self.shared.state.previous_position = self.previous.ai();
-                let hit_wall =
-                    self.shared
-                        .move_path(&config.paths[self.shared.path], w, distance, dt, now)?;
-                self.ex_observed = Some(self.shared.state.clone());
-                if hit_wall {
-                    self.contact = None;
-                }
-                self.tick_contact(now);
-                if let Some(contact) = self.contact {
-                    let forward = axis(&self.shared.state.matrix, 1).scale(-1.);
-                    self.shared.state.position =
-                        self.shared.state.position.add(contact.ex_push(forward, dt));
-                }
-            }
+            return self.drive_ex(config, w, dt, now, speed_delta);
+        }
+
+        self.update_speed_effects(dt, now);
+        let limit = self.route_limit.unwrap_or(self.source.speed);
+        let maximum = f(limit * if self.boosted(now) { 1.5 } else { 1. });
+        let base_delta = f(self.source.accel * dt);
+        self.tick_contact(now);
+        // GoScenarioAiKart consumes the pending clamp only on overspeed.
+        // A booster stays active and can accelerate again on the next tick.
+        self.shared.state.speed = if self.shared.state.force_stop {
+            f(self.shared.state.speed - f(base_delta * 4.)).max(0.)
+        } else if self.route_limit_changed && self.shared.state.speed > limit {
+            self.route_limit_changed = false;
+            limit
         } else {
-            self.tick_contact(now);
-            // GoScenarioAiKart consumes the pending clamp only on overspeed.
-            // A booster stays active and can accelerate again on the next tick.
-            self.shared.state.speed = if self.shared.state.force_stop {
-                f(self.shared.state.speed - f(base_delta * 4.)).max(0.)
-            } else if self.route_limit_changed && self.shared.state.speed > limit {
-                self.route_limit_changed = false;
-                limit
-            } else {
-                f(self.shared.state.speed + base_delta).min(maximum)
-            };
-            if speed_delta != 0. {
-                self.shared.state.speed = f(self.shared.state.speed + speed_delta).max(0.);
+            f(self.shared.state.speed + base_delta).min(maximum)
+        };
+        if speed_delta != 0. {
+            self.shared.state.speed = f(self.shared.state.speed + speed_delta).max(0.);
+        }
+        if self.shared.state.speed > 0. && dt > 0. {
+            let mut distance = f(self.shared.state.speed * dt);
+            if self.contact.is_some() && !self.shared.state.force_stop {
+                distance = f(distance * 0.5);
             }
-            if self.shared.state.speed > 0. && dt > 0. {
-                let mut distance = f(self.shared.state.speed * dt);
-                if self.contact.is_some() && !self.shared.state.force_stop {
-                    distance = f(distance * 0.5);
-                }
-                self.move_route(w, index, distance, dt, now)?;
-            }
-            if !config.school_team()
-                && route_tag(config, &self.shared, w)? == format!("boostAI{index}")
-            {
-                self.start_boost(now, 3000)
-            }
+            self.move_route(w, index, distance, dt, now)?;
+        }
+        if !config.school_team() && route_tag(config, &self.shared, w)? == format!("boostAI{index}")
+        {
+            self.start_boost(now, 3000)
         }
         Ok(())
     }

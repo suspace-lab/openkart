@@ -536,6 +536,168 @@ fn ex_path_fleet(seed: &mut ScenarioFleet, direction: V) -> ScenarioFleet {
 }
 
 #[test]
+fn ex_start_uses_the_first_eligible_tick_and_ends_before_the_two_second_step() {
+    let mut app = World::new();
+    let mut seed = setup(&mut app);
+    core::in_world(&mut app, || {
+        let mut fleet = ex_path_fleet(&mut seed, V::new(0., -1., 0.));
+        fleet.actors.phase().unwrap()[0].source.start_tick = 100;
+        for (now, status, speed) in [
+            (899, 0, 0.),
+            (900, 1, 0.),
+            (1900, 1, 4.),
+            (2899, 1, 7.996),
+            (2900, 0, 7.998),
+            (2901, 0, 8.),
+        ] {
+            run_hook(&mut fleet, 0, now, 1000, 2).unwrap();
+            let actors = fleet.actors.phase().unwrap();
+            let s = &actors[0].shared.state;
+            assert_eq!(s.status, status, "{now}");
+            assert!((s.speed - speed).abs() < 1e-5, "{now}: {}", s.speed);
+            if now == 900 {
+                assert_eq!(s.path_index, 15);
+                assert!(s.velocity.zero());
+            }
+        }
+    });
+}
+
+#[test]
+fn ex_boost_uses_the_incoming_turn_status_and_expires_after_motion() {
+    let mut app = World::new();
+    let mut seed = setup(&mut app);
+    core::in_world(&mut app, || {
+        let mut fleet = ex_path_fleet(&mut seed, V::new(0., -1., 0.));
+        run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
+        {
+            let mut actors = fleet.actors.phase().unwrap();
+            let s = &mut actors[0].shared.state;
+            s.speed = 17.;
+            s.turning = true;
+            s.turn_started_at = 0;
+        }
+        run_hook(&mut fleet, 0, 1100, 100, 2).unwrap();
+        assert_eq!(fleet.actors.phase().unwrap()[0].shared.state.speed, 18.);
+        run_hook(&mut fleet, 0, 3000, 100, 2).unwrap();
+        {
+            let mut actors = fleet.actors.phase().unwrap();
+            let a = &mut actors[0];
+            assert_eq!(a.shared.state.status, 2);
+            assert_eq!(a.shared.state.speed, 10.);
+            a.start_boost(3000, 2000);
+        }
+        for (now, speed, active) in [
+            (4000, 12., true),
+            (5000, 14.6, true),
+            (5200, 15., false),
+            (5300, 10., false),
+        ] {
+            run_hook(&mut fleet, 0, now, 100, 2).unwrap();
+            let actors = fleet.actors.phase().unwrap();
+            let a = &actors[0];
+            assert!(
+                (a.shared.state.speed - speed).abs() < 1e-5,
+                "{now}: {}",
+                a.shared.state.speed
+            );
+            assert_eq!(a.boost.is_some(), active);
+            assert_eq!(a.shared.state.status, if active { 3 } else { 0 });
+        }
+    });
+}
+
+#[test]
+fn ex_boost_preserves_overspeed_until_normal_driving_resumes() {
+    let mut app = World::new();
+    let mut seed = setup(&mut app);
+    core::in_world(&mut app, || {
+        let mut fleet = ex_path_fleet(&mut seed, V::new(0., -1., 0.));
+        run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
+        {
+            let mut actors = fleet.actors.phase().unwrap();
+            let a = &mut actors[0];
+            a.shared.state.speed = 16.;
+            a.start_boost(100, 1000);
+        }
+        for (now, speed) in [(200, 16.4), (1200, 16.4), (1300, 10.)] {
+            run_hook(&mut fleet, 0, now, 100, 2).unwrap();
+            assert_eq!(
+                fleet.actors.phase().unwrap()[0].shared.state.speed,
+                f(speed)
+            );
+        }
+    });
+}
+
+#[test]
+fn ex_surface_cancels_boost_only_on_activation_before_accelerating() {
+    let mut app = World::new();
+    let mut seed = setup(&mut app);
+    core::in_world(&mut app, || {
+        for (tag, status, factor) in [("JM100", 14, 1.5), ("BS1.5", 13, 1.5), ("DJ", 15, 2.)] {
+            let mut fleet = ex_path_fleet(&mut seed, V::new(0., -1., 0.));
+            run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
+            std::sync::Arc::make_mut(&mut fleet.config).road_surfaces[0] = tag.into();
+            fleet.actors.phase().unwrap()[0].start_boost(100, 3000);
+            run_hook(&mut fleet, 0, 200, 100, 2).unwrap();
+            {
+                let mut actors = fleet.actors.phase().unwrap();
+                let a = &mut actors[0];
+                assert_eq!(a.boost, None);
+                assert_eq!(a.shared.state.status, status);
+                assert_eq!(a.shared.state.surface_factor, factor);
+                assert_eq!(a.shared.state.speed, f(0.2));
+                a.start_boost(200, 3000);
+            }
+            run_hook(&mut fleet, 0, 300, 100, 2).unwrap();
+            let actors = fleet.actors.phase().unwrap();
+            assert_eq!(actors[0].boost, Some(200));
+            assert_eq!(actors[0].shared.state.surface_factor, 1.);
+            drop(actors);
+            fleet.reset().unwrap();
+        }
+    });
+}
+
+#[test]
+fn ex_coasting_at_zero_speed_still_advances_downhill_and_zero_dt_clears_velocity() {
+    let mut app = World::new();
+    let mut seed = setup(&mut app);
+    core::in_world(&mut app, || {
+        let downhill = V::new(0., -0.8, -0.6);
+        let mut fleet = ex_path_fleet(&mut seed, downhill);
+        run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
+        {
+            let mut actors = fleet.actors.phase().unwrap();
+            let a = &mut actors[0];
+            a.shared.state.direction = downhill;
+            a.apply_speed_effect(
+                SpeedSource::PauseAcceleration {
+                    item: 104,
+                    event: 1,
+                },
+                100,
+                500,
+            );
+        }
+        run_hook(&mut fleet, 0, 200, 100, 2).unwrap();
+        let position = {
+            let actors = fleet.actors.phase().unwrap();
+            let s = &actors[0].shared.state;
+            assert_eq!(s.speed, 0.);
+            assert!((s.position.length() - 0.36).abs() < 1e-5);
+            assert!((s.velocity.length() - 3.6).abs() < 1e-5);
+            s.position
+        };
+        run_hook(&mut fleet, 0, 200, 100, 2).unwrap();
+        let actors = fleet.actors.phase().unwrap();
+        assert_eq!(actors[0].shared.state.position, position);
+        assert!(actors[0].shared.state.velocity.zero());
+    });
+}
+
+#[test]
 fn ex_uses_the_previous_route_slope_until_forced_to_stop() {
     let mut app = World::new();
     let mut seed = setup(&mut app);
@@ -543,7 +705,12 @@ fn ex_uses_the_previous_route_slope_until_forced_to_stop() {
         let uphill = V::new(0., -0.8, 0.6);
         let mut fleet = ex_path_fleet(&mut seed, uphill);
         run_hook(&mut fleet, 0, 100, 100, 2).unwrap();
-        fleet.actors.phase().unwrap()[0].shared.state.speed = 10.;
+        {
+            let mut actors = fleet.actors.phase().unwrap();
+            let s = &mut actors[0].shared.state;
+            s.status = 0; // Isolate the slope at cruising speed.
+            s.speed = 10.;
+        }
         run_hook(&mut fleet, 0, 200, 100, 2).unwrap();
         {
             let mut actors = fleet.actors.phase().unwrap();
@@ -562,6 +729,13 @@ fn ex_uses_the_previous_route_slope_until_forced_to_stop() {
             s.force_stop = true;
             s.slope_accumulator
         };
+        {
+            let mut actors = fleet.actors.phase().unwrap();
+            let a = &mut actors[0];
+            a.apply_speed_effect(SpeedSource::Contact, 300, 800);
+            a.update_speed_effects(0., 300);
+            assert_eq!(a.item_factor, 0.5);
+        }
         run_hook(&mut fleet, 0, 400, 100, 2).unwrap();
         let actors = fleet.actors.phase().unwrap();
         let s = &actors[0].shared.state;
@@ -587,19 +761,19 @@ fn ex_path_observation_precedes_scenario_contact_offset() {
         }
         run_hook(&mut fleet, 0, 350, 100, 2).unwrap();
         let row = &json!(fleet.observe().unwrap())[0];
-        assert_eq!(row["speed"], 0.75);
+        assert_eq!(row["speed"], 1.);
         assert_eq!(row["boostAt"], 100);
         assert_eq!(row["contactAt"], 100);
-        assert_eq!(row["position"], json!(V::new(3.75, -0.1875, 0.)));
+        assert_eq!(row["position"], json!(V::new(3.75, -0.25, 0.)));
         let state = &row["state"];
-        assert_eq!(state["position"], json!(V::new(0., -0.1875, 0.)));
+        assert_eq!(state["position"], json!(V::new(0., -0.25, 0.)));
         assert_eq!(state["pathIndex"], 15);
         assert_eq!(state["cornerFactor"], f(0.7));
         assert_eq!(state["contacting"], true);
         assert_eq!(state["contactDirection"], json!(V::new(1., 0., 0.)));
         assert_eq!(state["contactDeadline"], 1100);
         assert_eq!(state["contactStrength"], 150.);
-        assert_eq!(state["boosting"], false);
+        assert_eq!(state["boosting"], true);
         assert_eq!(state["suppressTurnStatus"], false);
         assert_eq!(state["lateral"], 0.);
         assert_eq!(state["easedFactor"], 1.);
@@ -610,7 +784,7 @@ fn ex_path_observation_precedes_scenario_contact_offset() {
             let mut actors = fleet.actors.phase().unwrap();
             let a = &mut actors[0];
             a.contact = None;
-            a.shared.state.position = V::new(0., -0.1875, 0.);
+            a.shared.state.position = V::new(0., -0.25, 0.);
             a.shared.state.turning = true;
             a.shared.state.turn_started_at = 100;
             a.shared.state.left = true;

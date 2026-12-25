@@ -294,10 +294,12 @@ impl Driver {
         &mut self,
         now: u32,
         surface: Option<&str>,
+        rail: bool,
         world: &mut Environment<'_, impl core::Kernel>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let s = &mut self.state;
-        if s.grounded && s.surface_deadline == 0 {
+        let available = s.surface_deadline == 0;
+        if s.grounded && available {
             if let Some(tag) = surface.filter(|v| !v.is_empty()) {
                 if s.status != 14 && tag.len() >= 5 && tag.starts_with("JM") {
                     s.status = 14;
@@ -320,7 +322,10 @@ impl Driver {
                 }
             }
         }
-        if s.surface_deadline == 0 && s.surface_factor != 1. {
+        let activated = available && s.surface_deadline != 0;
+        if rail {
+            s.surface_factor = 2.;
+        } else if s.surface_deadline == 0 {
             s.surface_factor = 1.;
         }
         let remaining = s.surface_deadline.wrapping_sub(now) as i32;
@@ -336,7 +341,7 @@ impl Driver {
             s.status = 0;
             s.surface_factor = 1.;
         }
-        Ok(())
+        Ok(activated)
     }
     pub(crate) fn move_path(
         &mut self,
@@ -368,7 +373,7 @@ impl Driver {
             false,
             world.ground(position)?,
         );
-        let velocity = if state.previous_position.zero() || distance == 0. || dt == 0. {
+        let velocity = if position == state.previous_position || distance == 0. || dt == 0. {
             V::default()
         } else {
             position
