@@ -1,9 +1,9 @@
 单局比赛
 
 run / session / share make 使用 --one-shot，另选 --client DIR 或 --content DIR。
-单局跳过配置、档案、记忆选择、幽灵和个人纪录。
+单局跳过配置、默认档案、记忆选择、幽灵和个人纪录。可显式传 --profile FILE，桌面比赛可用 --record FILE 录制。
 单局不接受 --config。用 run --dry-run 预检完整参数，确认后只删除 --dry-run 启动。
-有装备表时用 --kart-item-id ROW 指定车型行，--parts top、--level max 和 --flying-pet ID 只影响本局。满级不自动加点。
+改装自动匹配唯一车型行，多行时用 --kart-item-id ROW 指定，--parts top、--level max 和 --flying-pet ID 只影响本局。满级不自动加点。
 --race-equipment FILE 或 - 接收装备对象，字段见 schema --protocol openkart.race-equipment/1。
 严格桌面启动用 run --plan FILE 或 --plan -，另选 --client DIR 或 --content DIR，传入完整 api race plan 结果。
 

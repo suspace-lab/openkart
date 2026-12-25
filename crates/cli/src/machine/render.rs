@@ -8,14 +8,19 @@ pub enum Render {
     Preview {
         #[command(flatten)]
         pack: catalog::Pack,
+        /// Asset type to preview.
         #[arg(long,value_parser=["kart","character","track"])]
         kind: String,
+        /// Exact catalog asset ID.
         #[arg(long)]
         id: String,
+        /// Numeric equipment row for the selected kart (kart previews only).
         #[arg(long)]
         kart_item_id: Option<u16>,
+        /// Image width and height in pixels.
         #[arg(long,value_parser=crate::session::size,value_name="WxH")]
         size: [u32; 2],
+        /// Absolute path for a new transparent PNG.
         #[arg(long)]
         output: PathBuf,
     },

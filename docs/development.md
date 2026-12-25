@@ -109,6 +109,34 @@ Set only the pack variables for the scans you want to run. Sweep reports are
 written to the system temporary directory by default and can be redirected
 with the report environment variables documented in the scan guides.
 
+## CLI development with clap
+
+Use the [clap derive API](https://docs.rs/clap/latest/clap/_derive/) in
+`crates/cli` as the source for public command names, help and parser rules.
+
+1. Give each public subcommand, option and positional argument an English
+   `///` summary. Put the purpose in the first paragraph. State units, file
+   format, input source and write effects where they matter. Document shared
+   arguments once on their `Args` type. Check the help on each flattened command.
+2. Express static constraints with typed fields, `ValueEnum`, `value_parser`,
+   `requires`, `conflicts_with` and argument groups. Keep pack capabilities,
+   saved settings and other runtime checks in the implementation. Test valid
+   inputs and rejected combinations. Verify the matching schema, including
+   conditional defaults and dependencies that clap cannot expose directly.
+3. Use the shared command tree for discovery. Public leaf summaries appear in
+   `openkart schema` and the generated Skill index. Argument help appears in
+   `openkart schema --command PATH`. Never maintain a second list of leaves.
+4. Route new command groups in `crates/cli/src/skills.rs`. In the corresponding
+   workflow under `crates/cli/skills/openkart/references/`, add a complete
+   inline command example or an exact `openkart schema --command PATH` lookup.
+   Explain when to use it and when to stop. Keep flag inventories out of
+   `SKILL.md`. The installer generates `references/index.md` from the binary.
+5. Run `cargo test --locked -p openkart-cli`. The suite checks clap assertions,
+   command and argument help, per-command workflow coverage, example parsing
+   and installed pages. Inspect the affected command's `--help` and
+   `openkart skills get --topic index`. Exercise the changed workflow with
+   local fixtures and document any device or pack requirements.
+
 ## Before pushing
 
 1. Give each race rule one owner. Add a participant, control source or

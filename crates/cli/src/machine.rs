@@ -71,7 +71,10 @@ pub enum Machine {
 pub enum ContentCommand {
     /// Check every loose file and exact leaf dependency.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
-    Validate { dir: PathBuf },
+    Validate {
+        /// Root of the loose content collection.
+        dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -163,8 +166,10 @@ pub enum ConfigApi {
     /// Apply a single openkart.config-patch/1 transaction.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Patch {
+        /// Absolute path to the existing YAML file.
         #[arg(long = "config", value_name = "ABS")]
         config_path: PathBuf,
+        /// openkart.config-patch/1 JSON file or - for standard input.
         #[arg(long)]
         input: PathBuf,
         #[command(flatten)]
@@ -220,6 +225,7 @@ pub enum ProfileApi {
     /// Create a profile from JSON. Partial profiles are valid.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Create {
+        /// Absolute path for the new profile JSON file.
         #[arg(long, value_name = "FILE")]
         profile: PathBuf,
         #[command(flatten)]
@@ -228,6 +234,7 @@ pub enum ProfileApi {
     /// Apply a typed set/unset patch to one profile offline.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Patch {
+        /// Absolute path to the existing profile JSON file.
         #[arg(long, value_name = "FILE")]
         profile: PathBuf,
         /// openkart.profile-patch/1 JSON file or - for standard input.
@@ -301,8 +308,7 @@ impl Failure {
 fn leaves(cmd: &clap::Command, path: &str, output: &mut Vec<Value>) {
     if !cmd.has_subcommands() {
         let protocol = matches!(path, "schema" | "content.validate") || path.starts_with("api.");
-        let mut entry =
-            json!({"path":path,"protocol":if protocol {"openkart.cli/1"}else{"legacy"}});
+        let mut entry = json!({"path":path,"summary":cmd.get_about().map(ToString::to_string),"protocol":if protocol {"openkart.cli/1"}else{"legacy"}});
         if path == "session" {
             entry["eventSchema"] = json!(crate::session::SCHEMA);
         }
@@ -321,11 +327,16 @@ fn leaves(cmd: &clap::Command, path: &str, output: &mut Vec<Value>) {
     }
 }
 
-fn schema(name: Option<&str>) -> Result<Value, Failure> {
+pub(super) fn command_tree() -> (clap::Command, Vec<Value>) {
     let mut root = Cli::command();
     root.build();
     let mut commands = Vec::new();
     leaves(&root, "", &mut commands);
+    (root, commands)
+}
+
+fn schema(name: Option<&str>) -> Result<Value, Failure> {
+    let (root, commands) = command_tree();
     let Some(path) = name else {
         return Ok(
             json!({"schema":"openkart.cli/1","version":env!("CARGO_PKG_VERSION"),
@@ -398,6 +409,9 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         };
         let mut field = json!({"name":name,"type":kind,"required":arg.is_required_set(),
             "repeatable":matches!(arg.get_action(),clap::ArgAction::Append)});
+        if let Some(help) = arg.get_help() {
+            field["description"] = json!(help.to_string());
+        }
         if let Some(index) = arg.get_index() {
             field["position"] = json!(index);
         }
@@ -511,12 +525,12 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         args.push(field);
     }
     let mut result = json!({"schema":"openkart.cli-command/1","command":path.split('.').collect::<Vec<_>>(),
-        "protocol":entry["protocol"],"flags":args});
+        "protocol":entry["protocol"],"summary":entry["summary"],"flags":args});
     if matches!(path, "run" | "session" | "share.make") {
         result["oneShot"] = json!({"flag":"--one-shot","interactive":false,"records":"off","ghost":"off",
-            "config":false,"profile":false,"rememberedChoices":false});
+            "config":false,"profile":"explicitOnly","rememberedChoices":false});
         result["equipment"] = json!({"protocol":"openkart.race-equipment/1","row":"kartItemId",
-            "rowRequiredFor":["--parts","--level","--flying-pet"],"parts":"top or SLOT=ID,...","level":"max or number"});
+            "rowInference":"uniqueOnly","inferRowFor":["--parts","--level","--flying-pet"],"parts":"top or SLOT=ID,...","level":"max or number"});
     }
     if path == "run" {
         result["dryRun"] = json!({"flag":"--dry-run", "records":"off", "writes":[],

@@ -219,7 +219,12 @@ The installer writes `openkart/SKILL.md` and topic pages under
 the skill. The entry points to the relevant pages for each task.
 
 - `openkart skills get --stub` prints the exact entry file.
-- `openkart skills get --topic race` prints just the race page. Topics are
+- `openkart skills get --topic index` generates a Markdown index of all public
+  command paths, workflow topics and summaries from this build. The installed
+  copy is `references/index.md`. Use a dotted path with `openkart schema --command run`
+  or `openkart schema --command api.catalog.list` to read the command's
+  `summary` and each parameter's `description` alongside its constraints.
+- `openkart skills get --topic race` prints just the race page. Workflow topics are
   `catalog`, `race`, `tuning`, `profile`, `replay`, `multiplayer`, `advanced` and
   `troubleshooting`.
 - `openkart skills get` still prints the complete guide for older entries.
@@ -480,7 +485,9 @@ the same as `openkart run [OPTIONS]` for live races.
 Use `openkart run --dry-run` with the **complete** intended arguments, including
 `--local-player` or `--headless --ticks N` when applicable. Inspect the JSON
 `race` and `execution` fields. Only remove `--dry-run` to start the same setup.
-Repeat piped inputs. The command validates CPU initialization and local driver
+For desktop previews, `execution.desktop` reports the resolved width, height,
+fullscreen and vsync settings and the active controls profile. For headless
+runs the field is null. Repeat piped inputs. The command validates CPU initialization and local driver
 admission without advancing ticks, creating a window or exporting a recording.
 It cannot verify GPU rendering, keyboard input or output file permissions.
 `desktopVerified` is false. `officialPb` reports rule eligibility, whereas
@@ -501,7 +508,7 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | --- | --- | --- | --- |
 | `--region <REGION>` | Pack resource locale | Config `region`, then `auto` | Selects localized HUD assets, countdown, and display names. Classic speed grades use `kr-retro` for Korean locale and `cn-retro` otherwise. Modern grades use `cn`. |
 | `--client <PATH>` | Local `Data` directory | Config `client` | Directory containing `aaa.pk` and its archives. Reads in place, read-only. |
-| `--one-shot` | flag | off | Requires `--client` or `--content`. Skips YAML, profile files, saved choices, ghosts and PBs. Excludes recording and screenshots. |
+| `--one-shot` | flag | off | Requires `--client` or `--content`. Skips YAML, the default profile, saved choices, ghosts and PBs. Explicit `--profile` and live `--record` are allowed. Screenshots are excluded. |
 | `--track <ID_OR_NAME>` | Asset ID (case-insensitive), localized display name or keyword | Config `defaults.track`, else first local track | Track selector. |
 | `--kart <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.kart`, else first local kart | Kart selector. |
 | `--character <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.character`, else first local character | Character selector. |
@@ -514,7 +521,7 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--pin HEX` | certificate fingerprint | none | Verify this value with the host over a trusted channel. |
 | `--rules FILE` | room rules | default room | Supply the same rules as the host, including optional teams, contact and items. |
 | `--ghost <VALUE>` | `off`, `best`, or a KSV path | Config `defaults.ghost`, else `off` | Selects playback. `off` still permits eligible local PB reads and writes. `best` requires local access. An explicit KSV challenge reads only the supplied replay and never saves a PB. |
-| `--record FILE` | New KSV | off | Save the first completed live episode independently of PB eligibility. See [recording](viewers.md#recording). |
+| `--record FILE` | New KSV | off | Preview and launch reject an existing target. Save the first completed live episode independently of PB eligibility. See [recording](viewers.md#recording). |
 | `--records` | `local` or `off` | Offline desktop runs and observer sessions use `local`. Control, headless and screenshot use `off`. Direct rooms always disable local records. | `off` skips all local PB access and rejects `--ghost best`. Scripts and captures can explicitly opt into read-only `local` access. |
 | `--records-dir <DIR>` | Directory | `OPENKART_GHOST_DIR`, then the user ghost directory | Explicit storage root. Does not enable records by itself. |
 | `--controls <PROFILE>` | Named profile from `controls.profiles` | Config `controls.active`, else `default` | Select a control profile for this run. |
@@ -530,7 +537,7 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--no-loadout-defaults` | flag | off | Skip both YAML loadout layers. |
 | `--share <TOKEN>` | URL-safe Base64 JSON | none | Replay shared settings using your own client. Replaces the profile and ignores YAML loadouts. |
 | `--race-equipment` | File or `-` for piped JSON (1 MiB) | none | Supply a bare [equipment object](race-equipment.md). Use named fields for stdin and one-shot files. Avoid repeating fields supplied by shortcuts. |
-| `--kart-item-id <ID>` | Catalog row number | Equipment `kartItemId` | Selects the vehicle row for this race. Requires a kart equipment catalog. Supply the row for parts, level and flying pet shortcuts. |
+| `--kart-item-id <ID>` | Catalog row number | Equipment `kartItemId` | Selects the vehicle row for this race. Requires a kart equipment catalog. Parts, level and flying pet shortcuts infer a missing row only when the model has one match. Choose an explicit row if multiple IDs are listed. |
 | `--parts <VALUE>` | `top` or a list such as `engine=30,wheel=30` | none | Replace the entire Xun parts set using local catalog values. |
 | `--level <VALUE>` | Integer or `max` | none | Set Xun level while preserving research and skill allocations. |
 | `--flying-pet <ID>` | Flying pet item ID | none | Look up the ID with `api catalog list --kind equipment --category flyingPet` and the same client and region. |

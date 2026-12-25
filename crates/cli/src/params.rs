@@ -163,7 +163,7 @@ pub(super) fn prepare(
         };
         session.resolve_appearance(pack, &mut args.appearance, grade)?;
     }
-    if args.screenshot.is_none() {
+    if args.screenshot.is_none() && !session.isolated {
         session.finish_and_print(args.bypass_param_confirm, std::env::args_os(), io::stderr())?;
     }
     Ok(prepared)
@@ -454,13 +454,15 @@ impl<R: BufRead> Session<R> {
                 }
             }
         };
-        self.resolved
-            .insert(format!("--{flag}"), selected.id.clone());
-        eprintln!(
-            "--{flag} {query:?} -> {}  {}",
-            selected.id,
-            selected.name.as_deref().unwrap_or("")
-        );
+        if !self.isolated {
+            self.resolved
+                .insert(format!("--{flag}"), selected.id.clone());
+            eprintln!(
+                "--{flag} {query:?} -> {}  {}",
+                selected.id,
+                selected.name.as_deref().unwrap_or("")
+            );
+        }
         Ok(Some(selected.id.clone()))
     }
 

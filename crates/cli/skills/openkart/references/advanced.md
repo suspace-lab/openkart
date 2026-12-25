@@ -37,3 +37,7 @@ printf '%s\n' "$plan" | openkart run --client "$DATA" --plan -
    报告 outcome 和警告。tickLimit 只表示到了模拟步数上限。
 4. 比赛截图查 `openkart schema --command api.race.capture`，单资源预览查
    `openkart schema --command api.render.preview`。用新的 PNG 绝对路径并核对实际文件。
+
+### 获取或安装 Skill
+
+用 `openkart skills get --topic index` 查看本机提供的全部命令。仅在明确要求安装时用 `openkart skills install --project --harness deepseek` 等对应命令。DeepSeek 项目安装在 Git 根目录执行，不覆盖已有修改。
