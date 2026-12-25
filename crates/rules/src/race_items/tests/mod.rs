@@ -8,6 +8,7 @@ mod inventory;
 mod projectiles;
 mod protection;
 mod rockets;
+mod slot_lock;
 mod story_npc;
 mod traps;
 

@@ -20,6 +20,8 @@ mod mine;
 pub use mine::MineMotion;
 pub mod recovery;
 mod rocket;
+mod slot_lock;
+use slot_lock::SlotLocks;
 mod story_ai;
 pub use story_ai::StoryAi;
 mod talisman;
@@ -588,7 +590,8 @@ pub struct Inventory {
     /// Ordinary Shield, Angel and equipment responses never grant this state.
     pub special_shield_until: u64,
     pub hit_until: u64,
-    locked_until: u64,
+    #[serde(skip_serializing_if = "SlotLocks::empty")]
+    slot_locks: SlotLocks,
     // Ex contact immunity expires on the item clock, before the next hit roll.
     #[serde(skip_serializing_if = "Option::is_none")]
     contact_until: Option<u32>,
@@ -646,10 +649,11 @@ impl Inventory {
             .flatten()
             .map(Item::name)
     }
-    fn locked(&self, step: u64) -> bool {
-        self.locked_until > step
-            || self.talisman_until.is_some_and(|t| t > step)
-            || self.hit_until > step
+    fn action_locked(&self, step: u64) -> bool {
+        self.talisman_until.is_some_and(|t| t > step) || self.hit_until > step
+    }
+    fn blocks_use(&self, step: u64, item: Item) -> bool {
+        self.action_locked(step) || self.slot_locks.blocks(item)
     }
     fn hud(&self, step: u64, now: u32) -> ([f64; 3], [bool; 3], Option<u8>) {
         let mut slots = [self.slot, self.reserve[0], self.reserve[1]]
@@ -664,7 +668,8 @@ impl Inventory {
                 *icon = -1.;
             }
         }
-        (slots, slots.map(|s| s >= 0. && self.locked(step)), notice)
+        let disabled = self.action_locked(step) || self.slot_locks.active();
+        (slots, slots.map(|s| s >= 0. && disabled), notice)
     }
 }
 
@@ -1072,8 +1077,15 @@ impl ItemState {
         // A driver may have escaped early, or the millisecond deadline may
         // fall inside this step. Release before processing input or new hits.
         for cast in &self.casts {
-            if cast.is_anchored_hit() && cast.end <= now {
-                self.cars[cast.target].hit_until = 0;
+            if !cast.hit || cast.end > now {
+                continue;
+            }
+            let car = &mut self.cars[cast.target];
+            if cast.is_anchored_hit() {
+                car.hit_until = 0;
+            }
+            if !car.slot_locks.empty() {
+                car.slot_locks.finish_cast(cast, bank, now);
             }
         }
         // Several desktop revisions can fall in one 16 ms interval. Continue its
@@ -1098,6 +1110,7 @@ impl ItemState {
         let mut contacted = [false; 8];
         let mut new_front = [false; 8];
         for (i, c) in self.cars.iter_mut().enumerate() {
+            c.slot_locks.expire_deferred(now);
             self.capacity[i] = field[i].parameters.capacity.min(3) as u8;
             self.allies[i] = field.iter().enumerate().fold(0, |mask, (j, p)| {
                 let allied = i == j || (p.team.is_some() && p.team == field[i].team);
@@ -1164,7 +1177,9 @@ impl ItemState {
             let Some(item) = direct.map(|l| l.item).or(held).or(self.cars[i].slot) else {
                 continue;
             };
-            if direct.is_none() && (!car.active || car.cancel || self.cars[i].locked(step)) {
+            if direct.is_none()
+                && (!car.active || car.cancel || self.cars[i].blocks_use(step, item))
+            {
                 continue;
             }
             // Even a zero-delay pickup into an empty queue needs a fresh press.
@@ -1703,20 +1718,29 @@ impl ItemState {
                 _ => None,
             };
             if let Some(phase) = after {
-                self.phase(c, phase, d.life(phase));
+                // Lock expiry is measured from the actual end of the hit, including
+                // steering escapes. Do not add a tick of rounding at the transition.
+                if item.locks_slots() && phase == "post" {
+                    self.phase_at(c, phase, c.end, c.lock_post_ms(d));
+                } else {
+                    self.phase(c, phase, d.life(phase));
+                }
                 c.impact_anchor = None;
             }
         }
     }
     fn phase(&mut self, c: &mut Cast, phase: &'static str, life: u32) {
+        self.phase_at(c, phase, self.now, life);
+    }
+    fn phase_at(&mut self, c: &mut Cast, phase: &'static str, at: u32, life: u32) {
         c.phase = phase;
-        c.impact = self.now;
-        c.end = self.now + life;
+        c.impact = at;
+        c.end = at + life;
         if life > 0 {
             // Two bombs can reach Set on the same tick at different locations.
             let item = Item::parse(&c.name).unwrap();
             let cast = (phase == "set" && item.bomb()).then_some(c.id);
-            self.signal_at(item, phase, c.owner, c.target, self.now, cast);
+            self.signal_at(item, phase, c.owner, c.target, at, cast);
             if cast.is_some() {
                 self.history.events.last_mut().unwrap().anchor = Some(c.from);
             }
@@ -2139,17 +2163,10 @@ impl ItemState {
         if item == Item::Talisman {
             self.cars[j].talisman = Some(Talisman::new(c.id, self.rng));
             self.cars[j].talisman_until = Some(self.step + steps(life) + steps(d.life("post")));
-        } else if matches!(
-            item,
-            Item::InfectedWaterFly
-                | Item::InfectedBomb
-                | Item::PumpkinBomb
-                | Item::SlotLock
-                | Item::TimeInfectedBomb
-        ) {
-            self.cars[j].locked_until = self.cars[j]
-                .locked_until
-                .max(self.step + steps(life + d.life("post")));
+        } else if item.locks_slots() {
+            self.cars[j]
+                .slot_locks
+                .enter(item, self.now, life + d.life("post"));
         }
         if target.parameters.contact_drag(item) {
             self.cars[j].contact_until = Some(c.end);

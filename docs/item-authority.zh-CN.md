@@ -39,6 +39,7 @@
 | 护盾、赛车与宠物抵抗、气球 | `blocked`、`consume_shield`、`rocket_impact` | 防御优先级、随机数消耗和气球冷却会影响后续结果 |
 | 命中与物理反应 | `hit`、`apply_hit` 产生动作，[item_motion](../crates/race-host/src/item_motion.rs) 转为 `ItemReaction` | [剧情 NPC](../crates/race-host/src/story/items/motion.rs) 接收车队命令 |
 | 受击结束和道具解锁 | `Cast::is_anchored_hit`、`ItemState::tick_items` | 房间和剧情各自读取物理反馈，核心在处理输入前统一清理。见[受击生命周期](#受击生命周期) |
+| 锁槽与天使例外 | [SlotLocks](../crates/rules/src/race_items/slot_lock.rs) 登记锁定、处理叠加与解除，`Inventory::blocks_use` 判断本次使用 | 房间和剧情共用。HUD 的禁用贴图与解锁提示单独处理，见 A11.1.1 |
 | 受击恢复与落地加速 | [race_items::recovery](../crates/rules/src/race_items/recovery.rs) 的 `hit_recovery_profile` 和 `landing_boost` | [装车](../crates/race-host/src/host/bootstrap.rs)时选定车辆恢复档位。`item_motion` 在 `hit` 阶段取得时长和门槛，[车辆模拟](../crates/simulation/src/race_driver/recovery.rs)按受击车辆判定并维护落地时间窗口 |
 | 槽位显示、事件与快照 | `Inventory::hud`、[ItemState::presentation](../crates/rules/src/race_items/view.rs)、`ItemEvent` | 普通槽和取得提示按[显示时序](#显示时序)投影。扫描仍读取实际库存 |
 
@@ -58,6 +59,29 @@ A10.2 核对房间和剧情玩家。一次攻击能否命中、车辆是否接�
 | 剧情 NPC | 车队自行执行动作。玩家的 `Observe` 结果不用于 NPC，也不提前结束爆炸源 |
 
 这些是当前实现的回归基准。物理层拒绝后应否改变道具限制仍需原版依据。测试入口见[路线、落点与恢复回归](#路线落点与恢复回归)。
+
+## A11.1.1 道具锁、感染与天使例外
+
+**从成功命中时起算。** [比赛核心](../crates/rules/src/race_items/mod.rs)在 `apply_hit` 登记，`tick_items` 在当步输入前处理到期。以下为 P3563 的正常时长，来自 `item/*/item.bml`。南瓜水炸弹取 `infectedBomb` 的第二组状态。其他包仍由[装配层](../crates/race-host/src/item_tables/definition.rs)读各自的时长。
+
+| 来源 | 受击阶段 | 后续阶段 | 登记时长 | P3563 登记 / 解除调用 |
+| --- | ---: | ---: | ---: | --- |
+| 感染水炸弹（27）、南瓜水炸弹（44） | 2000 ms | PostAffect 5000 ms | 7000 ms | `0xAE0632` / `0xAE0BFF` |
+| 定时感染水炸弹（28） | 2000 ms | PostAffect 5000 ms | 7000 ms | `0xB092DD` / `0xB0963F`、`0xB09848` |
+| 感染水苍蝇（119） | 1000 ms | AfterBoost 2000 ms | 3000 ms | `0x79638B` / `0x797241` |
+| 道具锁（110） | 1000 ms | Postaffect 2000 ms | 3000 ms | `0xA9FD7C` / `0xAA0213` |
+
+**使用判定。** `GoItemSlot` 的两条取用路径（`0xAFDA05`、`0xAFDB2C`）先读锁定标记，再查 `+0x7D` 和首槽编号 11。最后一次登记来自道具锁时允许使用天使，来自感染类时禁止。每次登记都写这个标记，即使更早的锁保留了更晚的期限。较短的一条结束后，不回退到上一条的标记。使用天使不会清除锁，也不绕过受击、符咒、库存等待或取消输入。
+
+**提前结束和重叠。** [锁槽规则](../crates/rules/src/race_items/slot_lock.rs)沿用比赛已有的命中记录，检查点一并保存各车的计数、期限和例外标记。
+
+- `0xAFDD50` 把每次登记时长限制在 2000 到 7000 ms，保留最晚的绝对截止时间。各次命中的后续阶段独立结束。受击因水系挣脱提前结束时，从实际结束时间进入完整后续阶段。例子是感染水炸弹在命中后 1008 ms 挣脱，单独命中时在 6008 ms 解锁。剧情玩家首次提交动作被拒绝、姿态被移除时，沿用 A10.2 的完整锁定时长，不视为挣脱。提前进入依据见 `0xADFE9E`、`0xB08A10`、`0x795566`，阶段时间更新见 `0xAB93CA`。
+- 道具锁按接收者另行计数（`0xA9FC64`、`0xAA012A`）。多次重叠时，每次登记，最后一次才通知公共锁解除。核心用 `live` 记录未结束的命中，用 `grouped` 记录合并通知后公共计数仍非零的情况。已经解锁的尾部事件仍会结清，不会单独解除新锁。
+- 公共解除路径（`0xAFDDE2` 至 `0xAFDE62`）在计数归零或当前时间与登记截止时间的绝对差**小于 50 ms** 时解锁。否则等待后续解除通知，或在严格超过最长截止时间后兜底解除（`0xAFE6B0`）。分界使用毫秒，避免每阶段分别向上取整。
+
+**显示边界。** `0xAE012C` 等路径的减 2000 ms 触发 `0xF8B6F0` 显示状态切换，闪烁处理见 `0xF89788`。旧 `PostLockWindows` 的减法不能用作库存使用期限。A11.1.1 未改动 HUD 的禁用图标、天使例外显示和解锁提示，留待 A11.1.2。
+
+**验证。** [规则用例](../crates/rules/src/race_items/tests/slot_lock.rs)覆盖房间和剧情入口、五种正常命中、按键与递补、重叠顺序、49/50 ms 边界、提前挣脱、重复道具锁、兜底解除和状态重放。原版依据为与本地 P3563 客户端源哈希一致的静态快照，未做原版实机逐帧比对。
 
 ## 库存时序
 

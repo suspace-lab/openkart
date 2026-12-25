@@ -225,7 +225,7 @@ mod slot_timing {
     {
         let (mut rules, cars, mut game) = setup();
         game.cars[0].scan_until = 100;
-        game.cars[1].locked_until = 100;
+        game.cars[1].slot_locks.enter(Item::SlotLock, 0, 3000);
         rules.cube_ms = 96;
         tick(true, &mut game, &rules, &cars, 0)?;
         rules.draws = Draws::list(&["cloud".into()]);
