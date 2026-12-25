@@ -220,7 +220,7 @@ fn next_multiplayer_frame(
 fn rule_sideband_omits_unchanged_frames_and_emits_every_change_and_one_shot() {
     let _guard = crate::race_frame::test_probe::exclusive();
     let (mut world, race, handle, entity) =
-        rule_fixture("license-lifecycle", r#"{"examId":"00","timeLimit":600000}"#);
+        rule_fixture("license-lifecycle", r#"{"timeLimit":600000}"#);
     crate::race_frame::test_probe::RULE_SERIALIZATIONS.store(0, Ordering::Relaxed);
     crate::race_frame::test_probe::RULE_VALUE_BUILDS.store(0, Ordering::Relaxed);
     let mut request = 0u32;
@@ -337,7 +337,7 @@ fn rule_sideband_omits_unchanged_frames_and_emits_every_change_and_one_shot() {
 fn rule_sideband_reset_and_discontinuity_force_fresh_emission() {
     let _guard = crate::race_frame::test_probe::exclusive();
     let (mut world, race, _handle, entity) =
-        rule_fixture("license-lifecycle", r#"{"examId":"00","timeLimit":600000}"#);
+        rule_fixture("license-lifecycle", r#"{"timeLimit":600000}"#);
     crate::race_frame::test_probe::RULE_SERIALIZATIONS.store(0, Ordering::Relaxed);
     crate::race_frame::test_probe::RULE_VALUE_BUILDS.store(0, Ordering::Relaxed);
     let mut request = 0u32;
@@ -438,7 +438,7 @@ fn rule_sideband_reset_and_discontinuity_force_fresh_emission() {
 fn rule_sideband_cache_matches_direct_observation_wire_without_rebuild() {
     let _guard = crate::race_frame::test_probe::exclusive();
     let (mut world, race, handle, entity) =
-        rule_fixture("license-lifecycle", r#"{"examId":"00","timeLimit":600000}"#);
+        rule_fixture("license-lifecycle", r#"{"timeLimit":600000}"#);
     crate::race_frame::test_probe::RULE_SERIALIZATIONS.store(0, Ordering::Relaxed);
     crate::race_frame::test_probe::RULE_VALUE_BUILDS.store(0, Ordering::Relaxed);
     let mut request = 0u32;
@@ -633,8 +633,7 @@ fn multiplayer_sideband_emits_exact_payload_for_actions_result_mode_and_reset() 
 fn failed_view_preserves_committed_frame_and_single_delivery_ack() {
     use crate::{engine_frame, engine_schedule, race_frame};
     let _guard = race_frame::test_probe::exclusive();
-    let (mut world, race, ..) =
-        rule_fixture("license-lifecycle", r#"{"examId":"00","timeLimit":600000}"#);
+    let (mut world, race, ..) = rule_fixture("license-lifecycle", r#"{"timeLimit":600000}"#);
     rule_frame(&mut world, race, 1, 1016.);
     let rev = engine_frame::revision(&world, 7, race).unwrap();
     world.init_resource::<crate::views::Handles>();
@@ -659,8 +658,7 @@ fn failed_view_preserves_committed_frame_and_single_delivery_ack() {
 fn scripted_verdict_and_restart_are_published_on_the_race_field() {
     use super::super::grid::RaceField;
     let _guard = crate::race_frame::test_probe::exclusive();
-    let (mut world, race, _, _) =
-        rule_fixture("license-lifecycle", r#"{"examId":"00","timeLimit":1}"#);
+    let (mut world, race, _, _) = rule_fixture("license-lifecycle", r#"{"timeLimit":1}"#);
     // The clock is already beyond the lesson deadline. No finish gate exists
     // in this fixture. A rule can end without inventing a crossing or rank.
     rule_frame(&mut world, race, 1, 1_000.);
