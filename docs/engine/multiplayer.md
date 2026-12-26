@@ -224,7 +224,7 @@ their competition identity. Earlier files remain in their own directories.
 
 Compute `rules_digest = SHA256("openkart.match/1\0" || JSON(rules))` with
 one trailing zero byte in the prefix. The [test vector](../../crates/direct/src/agreement_tests.rs)
-has digest `ff266dbbd386dc242873d31d4fb458746d42cd35a31919459f517d1196a8b29c`.
+has digest `0d5a4408a52fe7f5411dfdd600f19ada90c6a8490a7b35a6da01251e2ab4d6ba`.
 Keep IDs as unsigned 64-bit integers throughout parsing and encoding.
 The Python round trip uses race ID 9007199254740993 and participant ID
 18446744073709551615. A JSON parser that converts numbers to binary64
@@ -288,8 +288,10 @@ journal. The WAL can complete an intact pending result after restart. It cannot
 restore a live race or its connections. Its SHA-256 detects corruption. Anyone
 able to rewrite the whole journal can also replace the checksum.
 
-M4 adds dynamic tracks and optional interactions. The `rules.contact = 2`
-policy tests oriented boxes at the end of each step. Only closing contacts
+M4 adds dynamic tracks and optional interactions. The `rules.contact = 3`
+policy tests oriented boxes at the end of each step. For nonclassic physics,
+even a separating overlap clears the drift tail. Use a matching older build
+for revision 2 recordings and settlement journals. Only closing contacts
 produce impulses and events. The grid accumulates linear and angular velocity
 changes in slot order, leaving positions unchanged. A reset takes priority. Each pair emits
 at most one contact per step. Item boxes resolve by box index, distance at the

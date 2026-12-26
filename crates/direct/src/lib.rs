@@ -133,6 +133,13 @@ impl Agreement {
         if self.rules.physics != openkart_race_host::match_rules::PHYSICS_REVISION {
             return Err("Incompatible rules.physics".into());
         }
+        if self
+            .rules
+            .contact
+            .is_some_and(|revision| revision != openkart_race_host::match_rules::CONTACT_REVISION)
+        {
+            return Err("Incompatible rules.contact".into());
+        }
         if let Some(team) = &self.rules.teams {
             if team.revision != openkart_race_host::match_rules::TEAM_REVISION
                 || team.points != openkart_race_host::match_rules::TEAM_POINTS

@@ -644,7 +644,7 @@ fn content_agreement_and_lazy_media() -> Result<(), String> {
     let mut pair = original.authority(roster(2), POLICY, LIMITS)?;
     let no_contact = pair.manifest().clone();
     pair.enable_car_contact()?;
-    assert_eq!(pair.manifest().rules.contact, Some(2));
+    assert_eq!(pair.manifest().rules.contact, Some(3));
     assert_ne!(pair.manifest().rules.digest(), no_contact.rules.digest());
     assert!(pair
         .manifest()

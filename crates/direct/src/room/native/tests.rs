@@ -1379,7 +1379,7 @@ fn check_room_on(
         let agreed = &one.manifest().unwrap().rules;
         assert_eq!(agreed.items.as_ref().unwrap().seed, 1459);
         assert_eq!(agreed.teams.as_ref().unwrap().ids, [1, 2]);
-        assert_eq!(agreed.contact, Some(2));
+        assert_eq!(agreed.contact, Some(3));
         // At the grid tie the stalled driver may have taken the leading
         // place's EMP. Use it, then take the respawning box in last place.
         if start.status.item == Some(Prize::Emp) {

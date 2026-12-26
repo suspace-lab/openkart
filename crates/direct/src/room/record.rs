@@ -418,6 +418,14 @@ fn recording_checks_rules_independently_of_file_checksum() -> Outcome<()> {
         .to_string()
         .contains("rules.physics"));
     record.agreement = Agreement::from(&m);
+    record.agreement.rules.contact = Some(2);
+    record.agreement.rules_digest = record.agreement.rules.digest();
+    assert!(read(&record)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("rules.contact"));
+    record.agreement = Agreement::from(&m);
     record.agreement.rules.items.as_mut().unwrap().seed = 1;
     assert!(read(&record)
         .err()

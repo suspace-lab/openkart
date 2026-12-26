@@ -640,7 +640,7 @@ fn typed_rules_are_order_independent_and_survive_rematch() -> Result<(), String>
         assert_eq!(a.manifest(), b.manifest());
         let mut expected = a.manifest().clone();
         assert_eq!(expected.rules.items.as_ref().unwrap().seed, 0);
-        assert_eq!(expected.rules.contact, Some(2));
+        assert_eq!(expected.rules.contact, Some(3));
         assert_eq!(expected.rules.teams.is_some(), teams);
         let go = start(&mut a)?;
         for now in 3..=go + LIMITS.grace_steps as u64 + 1 {
