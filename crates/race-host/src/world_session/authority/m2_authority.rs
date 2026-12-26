@@ -641,13 +641,14 @@ fn grid_slipstream_in_speed_and_item_rooms_with_and_without_teams() -> Result<()
         assert_eq!(start.phase, 2);
         let forward = start.forward;
         let speed = forward.map(|x| x * 35.);
-        let step = |a: &mut Authority, tick: u64, gap: f64| -> Result<(), String> {
+        // First sample at 210, second at 211. Strictly over 2500 ms
+        // requires 157 steps. A 2000 ms burst includes step 125.
+        let first = 211 + 157;
+        let expiry = first + 126;
+        let second = expiry + 188 + 157;
+        let batch = |tick| {
             let mut inputs = Vec::new();
             for i in 0..3 {
-                let position = std::array::from_fn(|k| {
-                    start.position[k] + forward[k] * if i == 1 { gap } else { 0. }
-                });
-                a.world.grid.contact_fixture(i, position, speed)?;
                 let edges = [InputEdge {
                     action: action::FORWARD,
                     down: true,
@@ -664,14 +665,35 @@ fn grid_slipstream_in_speed_and_item_rooms_with_and_without_teams() -> Result<()
                     if tick == 210 { &edges } else { &[] },
                 )?);
             }
+            Ok::<_, String>(inputs)
+        };
+        let step = |a: &mut Authority, tick: u64, gap: f64| -> Result<(), String> {
+            let inputs = batch(tick)?;
+            for i in 0..3 {
+                let position = std::array::from_fn(|k| {
+                    start.position[k] + forward[k] * if i == 1 { gap } else { 0. }
+                });
+                a.world.grid.contact_fixture(i, position, speed)?;
+            }
+            // Cross both edges speculatively, then commit only the first step.
+            // Neither the timer nor the trail may leak from the forecast.
+            let predicted = if [first - 1, first, expiry - 1, expiry, second].contains(&tick) {
+                let before = a.frames().to_vec();
+                let ahead = (tick..=tick + 4)
+                    .map(batch)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let (frames, _) = a.forecast(&ahead, ParticipantId(1))?;
+                assert_eq!(a.frames(), before);
+                Some(frames[0])
+            } else {
+                None
+            };
             a.advance(RACE, 2 + tick, &inputs)?;
+            if let Some(predicted) = predicted {
+                assert_eq!(a.frames()[0], predicted, "tick={tick} gap={gap}");
+            }
             Ok(())
         };
-        // First sample at 210, second at 211. Strictly over 2500 ms
-        // requires 157 steps. A 2000 ms burst includes step 125.
-        let first = 211 + 157;
-        let expiry = first + 126;
-        let second = expiry + 188 + 157;
         for tick in 210..=second {
             if tick == first {
                 let saved = a.checkpoint()?;
@@ -691,6 +713,19 @@ fn grid_slipstream_in_speed_and_item_rooms_with_and_without_teams() -> Result<()
             for i in 0..3 {
                 let boosted = i != 1 && ((first..expiry).contains(&tick) || tick == second);
                 let scale = a.world.grid.draft_scale_fixture(i)?;
+                let draft = a.frames()[i].draft;
+                assert_eq!(f64::from(draft.scale), scale);
+                assert_eq!(
+                    draft.hud_active,
+                    i != 1 && (first + 1..=expiry).contains(&tick)
+                );
+                assert_eq!(
+                    draft.charging,
+                    i != 1
+                        && ((211..=first).contains(&tick)
+                            || (expiry + 188..=second).contains(&tick)),
+                    "tick={tick} slot={i}"
+                );
                 assert_eq!(
                     scale,
                     if boosted {
@@ -704,6 +739,8 @@ fn grid_slipstream_in_speed_and_item_rooms_with_and_without_teams() -> Result<()
         }
         assert!(a.world.request_reset(ParticipantId(1))?);
         assert_eq!(a.world.grid.draft_scale_fixture(0)?, 1.);
+        assert!(a.frames()[0].draft.is_idle());
+        assert_eq!(a.frames()[2].draft.scale, peer_scale);
         assert_eq!(a.world.grid.draft_scale_fixture(2)?, f64::from(peer_scale));
     }
     Ok(())

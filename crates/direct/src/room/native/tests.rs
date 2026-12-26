@@ -1704,3 +1704,95 @@ fn content_mini_boost_prediction_and_cold_baseline() -> Outcome<()> {
     }
     Ok(())
 }
+
+#[test]
+fn draft_prediction_rebases_and_cold_views_need_no_trail_history() -> Outcome<()> {
+    let race = RaceId(31);
+    let idle = RolloutFrame {
+        phase: 2,
+        ..Default::default()
+    };
+    let mut burst = idle;
+    burst.draft = DraftOutput {
+        scale: 1.15,
+        charging: true,
+        hud_active: false,
+    };
+    burst.speed_kmh = 140.;
+    let mut snap = NetworkSnapshot {
+        owner: 2,
+        end: 368,
+        cursor: 0,
+        held: 0,
+        frames: vec![burst, idle],
+        cars: vec![Remote([0; 3], [0; 3], 0, false); 2],
+        world: None,
+        ahead: None,
+        state: State::from(&idle),
+        history: vec![],
+    };
+    let (tx, rx) = watch::channel(None);
+    let mut sink = FrameSink::new(tx, 2, None, None);
+    let shown = || {
+        rx.borrow()
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .frames
+            .clone()
+    };
+    sink.baseline(&snap, 2)?;
+    let mut predicted = burst;
+    predicted.draft = DraftOutput {
+        scale: 1.1,
+        charging: false,
+        hud_active: true,
+    };
+    sink.forecast(2, 372, &[predicted]);
+    sink.flush()?;
+    assert_eq!(shown()[0].draft, burst.draft);
+    assert_eq!(shown()[1].draft, predicted.draft);
+    assert_eq!(shown()[1].speed_kmh, predicted.speed_kmh);
+    // Loss of the accepted input stream cancels an outstanding guess even
+    // before another baseline arrives.
+    sink.clear_forecast();
+    sink.flush()?;
+    assert_eq!(shown(), snap.frames);
+    sink.forecast(2, 372, &[predicted]);
+    snap.end = 371;
+    sink.baseline(&snap, 2)?;
+    sink.flush()?;
+    assert_eq!(shown(), snap.frames);
+
+    // A late join during a burst and the expiry step need distinct feedback.
+    for scale in [1.1, 1.] {
+        snap.frames[1] = predicted;
+        snap.frames[1].draft.scale = scale;
+        for seat in [0, 2] {
+            snap.owner = seat.into();
+            snap.state = State::from(&snap.frames[usize::from(seat.max(1) - 1)]);
+            let bytes = encode(race, &Reliable::Baseline(Box::new(snap.clone())))?;
+            let Reliable::Baseline(decoded) = decode(race, &bytes)? else {
+                unreachable!()
+            };
+            let (tx, rx) = watch::channel(None);
+            let mut cold = FrameSink::new(tx, 2, None, None);
+            cold.baseline(&decoded, seat)?;
+            cold.flush()?;
+            assert_eq!(
+                rx.borrow().as_ref().unwrap().as_ref().unwrap().frames,
+                snap.frames
+            );
+        }
+    }
+    snap.state.draft = Default::default();
+    assert!(sink.baseline(&snap, 2).is_err());
+    snap.state = State::from(&snap.frames[1]);
+    snap.frames[0].draft.scale = 0.;
+    assert!(sink.baseline(&snap, 2).is_err());
+    snap.frames[0] = burst;
+    snap.frames[0].draft.hud_active = true;
+    assert!(sink.baseline(&snap, 2).is_err());
+    Ok(())
+}

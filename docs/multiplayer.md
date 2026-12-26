@@ -308,18 +308,29 @@ seed and ordered box digest. The standalone client uses version 3
 datagrams, prediction and replay for a static individual race without
 interactions or draft capability. Multiplayer rooms with a shared draft-capable
 kart use full-grid baselines because local inputs cannot reconstruct other
-cars' trails. Native
-windows request full ordered frames even in a default room. Use matching
-builds for native windows and for optional rules. In these cases drivers
-and spectators receive full
-ordered display baselines on the first step, every third step, on admission and
-at settlement. They include DNF flags, ranks, scores,
-contacts, inventories, cooldowns, protection, live item stages, flight transforms
+cars' trails. Native windows request full ordered frames even in a default
+room. Use matching builds for native windows and for optional rules. In these
+cases drivers and spectators receive full ordered display baselines on the
+first step, every third step, on admission and at settlement. They include
+DNF flags, ranks, scores, contacts, inventories, cooldowns, protection, live item stages, flight transforms
 and recent sounds. Drivers also get input acknowledgments, their own held
 controls and route samples. Drivers using grid prediction can receive the
 whole grid's accepted commands. Spectators receive no input tape, held mask,
 acknowledgments or prediction commands. Physical checkpoints stay on the host.
 Default extended bots replace display state from baselines.
+
+Individual and team races in both speed and item rooms use the same slipstream
+output. The focus state and each native vehicle frame carry the force multiplier,
+charging flag and burst indicator. Idle frames omit the field. On the trigger
+step the multiplier rises before the indicator lights. At expiry the multiplier
+returns to one while the indicator stays on for that step.
+
+Drivers predicting from the start replay accepted inputs for the full grid.
+Only the local car uses provisional speed and slipstream feedback. A new
+baseline replaces that forecast. A gap in accepted inputs or a mismatch in
+committed draft outputs disables prediction for the rest of the connection.
+Rejoining drivers and spectators use the latest baseline directly. No trail
+samples or timers cross the network.
 
 Gate, contact and item events precede each baseline in that order. IDs combine
 the zero-based step and the within-step index in two 32-bit halves. A per-race

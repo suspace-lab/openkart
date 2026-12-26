@@ -406,6 +406,7 @@ impl StaticGrid {
         if reset {
             if let Some(car) = field.progress.drafts.get_mut(index) {
                 *car = draft::Car::default();
+                field.progress.frames[index].draft = Default::default();
                 kernel.physics_for(binding, |phase| {
                     phase.set_draft_scale(1.);
                     Ok(())
@@ -775,7 +776,7 @@ impl RaceField {
                 samples[1] += 1;
             }
         }
-        let draft_scales = if self.progress.drafts.is_empty() {
+        let drafts = if self.progress.drafts.is_empty() {
             None
         } else {
             let drivers = std::iter::once((primary, &*first))
@@ -813,14 +814,15 @@ impl RaceField {
             .zip(&mut self.staging)
             .enumerate()
         {
-            if let Some(scales) = &draft_scales {
+            if let Some(outputs) = &drafts {
                 kernel.physics_for(binding, |phase| {
-                    phase.set_draft_scale(scales[i]);
+                    phase.set_draft_scale(outputs[i].scale);
                     Ok(())
                 })?;
             }
             if !active[i] {
                 *output = *prior;
+                output.draft = Default::default();
                 continue;
             }
             *output = kernel.with_vehicle(binding, |k| {
@@ -880,6 +882,9 @@ impl RaceField {
                 }
                 Ok(frame)
             })?;
+            if let Some(outputs) = &drafts {
+                output.draft = outputs[i];
+            }
             if prior.finish_ms.is_none() {
                 let driver = life.driver.as_ref().ok_or("Missing grid car")?;
                 finish::collect(

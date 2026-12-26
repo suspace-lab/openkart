@@ -1,7 +1,7 @@
 //! Freeze every trail before stepping any car. Timers and samples belong to
 //! the same committed grid progress as the vehicle checkpoint.
 use super::*;
-use openkart_rules::slipstream::{Follower, Slipstream, Trail};
+use openkart_rules::slipstream::{Follower, Output, Slipstream, Trail};
 use openkart_simulation::peer_driving;
 
 #[derive(Clone, Default)]
@@ -15,9 +15,9 @@ pub(super) fn advance(
     kernel: &mut core::KernelParams<'_, '_>,
     drivers: impl Iterator<Item = (core::VehicleBinding, bool)>,
     now: u32,
-) -> core::Result<[f32; 8]> {
+) -> core::Result<[Output; 8]> {
     let mut followers = [None; 8];
-    let mut scales = [1.; 8];
+    let mut outputs = [Output::default(); 8];
     for (i, (binding, eligible)) in drivers.enumerate() {
         let car = &mut cars[i];
         if !eligible {
@@ -57,7 +57,7 @@ pub(super) fn advance(
         let (before, rest) = cars.split_at_mut(i);
         let (own, after) = rest.split_first_mut().unwrap();
         let others = before.iter().chain(after.iter()).map(|car| &car.trail);
-        scales[i] = own.timer.advance(now, driver, others).scale;
+        outputs[i] = own.timer.advance(now, driver, others);
     }
-    Ok(scales)
+    Ok(outputs)
 }

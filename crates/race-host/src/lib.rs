@@ -79,7 +79,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub use openkart_rules::TICK_MS;
+pub use openkart_rules::{slipstream::Output as DraftOutput, TICK_MS};
 const MAX_STOCK_BYTES: u64 = 4 * 1024 * 1024;
 const P872_BASELINE_WARNING: &str = "This legacy pack is using local body settings and the shared speed baseline; exact stock values may differ. Ghosts and best records are disabled. Supply matching authorized JSON with --legacy-stock.";
 

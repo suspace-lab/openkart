@@ -75,11 +75,24 @@ pub struct Follower {
 
 /// The physics multiplier changes on this step. The HUD reads the burst
 /// state on entry, including the first step beyond its deadline.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Output {
     pub scale: f32,
     pub charging: bool,
     pub hud_active: bool,
+}
+
+impl Output {
+    pub fn is_idle(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.scale.is_finite()
+            && self.scale > 0.
+            && !(self.charging && self.hud_active)
+            && (self.scale == 1. || self.charging || self.hud_active)
+    }
 }
 
 impl Default for Output {

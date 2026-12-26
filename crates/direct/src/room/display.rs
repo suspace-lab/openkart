@@ -164,6 +164,9 @@ impl Display {
         if self.grid.take().is_some() {
             eprintln!("using authoritative display: {reason}");
         }
+        if let Some(output) = &mut self.output {
+            output.clear_forecast();
+        }
         self.guesses.clear();
         self.steering = None;
     }
@@ -196,6 +199,10 @@ impl Display {
                 || s.frames
                     .get(i)
                     .is_some_and(|frame| frame.small_boost_ready != a.frames()[i].small_boost_ready)
+                || s.frames
+                    .iter()
+                    .zip(a.frames())
+                    .any(|(remote, local)| remote.draft != local.draft)
                 || s.world.as_ref() != Some(&World::capture(a))
             {
                 self.disable("baseline mismatch or late join");

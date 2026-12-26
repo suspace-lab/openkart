@@ -428,6 +428,7 @@ impl FrameSink {
             || s.cars.len() != self.count
             || s.owner != u64::from(seat)
             || s.frames.iter().any(|f| !finite(f))
+            || s.frames[usize::from(seat.max(1) - 1)].draft != s.state.draft
         {
             return Err("invalid native presentation baseline".into());
         }
@@ -481,6 +482,10 @@ impl FrameSink {
         self.forecast = None;
         self.changed = true;
         Ok(())
+    }
+    pub fn clear_forecast(&mut self) {
+        self.changed |= self.forecast.take().is_some();
+        self.smoothing = Default::default();
     }
     pub fn forecast(&mut self, seat: u8, end: u32, frames: &[RolloutFrame]) {
         let Some(mut frame) = frames.last().copied() else {
@@ -536,6 +541,7 @@ impl FrameSink {
                 owner.rider = guess.rider;
                 owner.booster_state = guess.booster_state;
                 owner.small_boost_ready = guess.small_boost_ready;
+                owner.draft = guess.draft;
                 owner.camera_mode = guess.camera_mode;
                 owner.pose_clock = guess.pose_clock;
                 owner.drift_surface = guess.drift_surface;

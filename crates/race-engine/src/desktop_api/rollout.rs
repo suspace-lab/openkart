@@ -4,6 +4,7 @@ use super::HeadlessRaceHost;
 use crate::{race_lifecycle as life, race_protocol::InputFrame, RuntimeError};
 pub use life::orchestrator::RiderPose;
 pub use life::practice::RolloutCheckpoint;
+use openkart_rules::slipstream::Output as DraftOutput;
 use openkart_simulation::app_runtime::{
     physics::PhysicsRead, DriftPose, DriftSurface, DriftTimeline,
 };
@@ -67,6 +68,9 @@ pub struct RolloutFrame {
     /// frames omit the flag, as do new frames when the cue is inactive.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub small_boost_ready: bool,
+    /// Same-step force and feedback. Trails and timers stay in the grid checkpoint.
+    #[serde(default, skip_serializing_if = "DraftOutput::is_idle")]
+    pub draft: DraftOutput,
     #[serde(skip)]
     pub drift_surface: Option<DriftSurface>,
     pub position: [f64; 3],
@@ -216,6 +220,7 @@ impl RolloutFrame {
 
     pub fn valid_presentation(&self) -> bool {
         self.slot_count <= 3
+            && self.draft.is_valid()
             && [
                 self.best_lap_ms,
                 self.local_distance,
@@ -269,6 +274,7 @@ impl RolloutFrame {
         let (drifting, crashes) = physics.driving_events();
         Self {
             pose_clock: None,
+            draft: DraftOutput::default(),
             small_boost_ready: physics.driving_feedback().small_boost_ready,
             drift_surface: physics.drift_surface(),
             position: vector(0),

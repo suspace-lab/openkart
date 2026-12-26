@@ -5,7 +5,7 @@ use openkart_race_host::{
     authority::{Authority, Manifest, Results},
     host::inputs::*,
     session::Action,
-    GateEvent, InputEdge, RolloutFrame,
+    DraftOutput, GateEvent, InputEdge, RolloutFrame,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -382,6 +382,8 @@ pub struct State {
     pub velocity: [f64; 3],
     pub gauge: f64,
     pub drifting: bool,
+    #[serde(default, skip_serializing_if = "DraftOutput::is_idle")]
+    pub draft: DraftOutput,
     pub booster: u32,
     pub lap: u32,
     pub section: u32,
@@ -395,6 +397,7 @@ impl From<&RolloutFrame> for State {
             velocity: f.velocity,
             gauge: f.gauge_ratio,
             drifting: f.drifting,
+            draft: f.draft,
             booster: f.booster_state,
             lap: f.lap,
             section: f.section,
