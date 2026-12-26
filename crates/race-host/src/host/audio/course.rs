@@ -221,13 +221,15 @@ impl AudioEngine {
     pub(crate) fn update_course(
         &mut self,
         renderer: &mut BevyRenderer,
-        obs: &FrameObservation,
+        time_ms: f64,
+        listener_position: [f64; 3],
+        phase: u32,
         reset: bool,
     ) -> Result<(), String> {
         let (Some(output), Some(course)) = (&self.output, &mut self.course) else {
             return Ok(());
         };
-        if reset || obs.phase >= 4 {
+        if reset || phase >= 4 {
             course.stop_sources();
             course
                 .binding
@@ -236,7 +238,7 @@ impl AudioEngine {
             course.resume = false;
             return Ok(());
         }
-        course.frame(renderer, &output.mixer, obs.time_ms, obs.position, 1.0)
+        course.frame(renderer, &output.mixer, time_ms, listener_position, 1.0)
     }
 
     pub(crate) fn release_course(&mut self, renderer: &mut BevyRenderer) -> Result<(), String> {

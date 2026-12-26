@@ -8,7 +8,6 @@
 //! when running headless or without an available output device.
 
 use crate::assets::{parse_pack_document, Client};
-use crate::host::session::FrameObservation;
 use crate::options::AudioConfig;
 use openkart_race_hud::finish::{FinishOutcome, ResultMusic, ResultMusicBank};
 use rand::Rng;
@@ -412,6 +411,38 @@ impl AudioEngine {
     pub(crate) fn play_pet_cues(&mut self, cues: &[u32]) {
         if let Some(output) = &mut self.output {
             output.play_pet_cues(cues, self.config.fx_gain());
+        }
+    }
+
+    pub(crate) fn load_observed_motors<'a>(
+        &mut self,
+        client: &mut Client<'_>,
+        peer_engines: impl IntoIterator<Item = &'a str>,
+    ) {
+        let Some(output) = &mut self.output else {
+            return;
+        };
+        let entries = match client.entries_with_prefix("sound_/fx/kart") {
+            Ok(entries) => entries,
+            Err(error) => {
+                output
+                    .bank
+                    .issues
+                    .push(format!("Observed motor sounds: {error}"));
+                return;
+            }
+        };
+        let mut clips = BTreeMap::new();
+        for (index, engine) in peer_engines.into_iter().enumerate() {
+            let Some(path) = find_engine_motor(&entries, engine) else {
+                continue;
+            };
+            let clip = clips
+                .entry(path)
+                .or_insert_with_key(|path| load_clip(client, path, &mut output.bank.issues));
+            if let Some(clip) = clip {
+                output.observed_motors.insert(index + 1, clip.clone());
+            }
         }
     }
 
@@ -1084,6 +1115,8 @@ struct AudioOutput {
     bgm: Option<Player>,
     playing_result_music: bool,
     motor: Option<Player>,
+    observed_motors: BTreeMap<usize, SamplesBuffer>,
+    observed_motor_slot: Option<usize>,
     drift: Option<Player>,
     road: Option<Player>,
     road_name: Option<String>,
@@ -1119,6 +1152,8 @@ impl AudioOutput {
             bgm,
             playing_result_music: false,
             motor,
+            observed_motors: BTreeMap::new(),
+            observed_motor_slot: None,
             drift: None,
             road: None,
             road_name: None,
@@ -1196,11 +1231,20 @@ impl AudioOutput {
     fn update_frame(&mut self, frame: &AudioFrame, config: &AudioConfig) {
         self.one_shots.retain(|player| !player.empty());
         self.countdown_one_shots.retain(|player| !player.empty());
+        let observed = frame.spectating.then_some(frame.focus);
+        if self.observed_motor_slot != observed {
+            stop_player(&mut self.motor);
+            self.observed_motor_slot = observed;
+            // Clear the previous car's sustained boost and pending state transitions.
+            stop_player(&mut self.boost);
+            self.boost_state = 0;
+        }
         if self.motor.is_none() {
-            self.motor = self
-                .bank
-                .clip(ClipKind::Motor)
-                .map(|clip| new_loop_player(&self.mixer, clip));
+            let clip = match observed {
+                Some(seat) if seat > 0 => self.observed_motors.get(&seat),
+                _ => self.bank.clip(ClipKind::Motor),
+            };
+            self.motor = clip.map(|clip| new_loop_player(&self.mixer, clip));
         }
         if let Some(player) = &self.motor {
             let speed = frame.speed.max(0.0);
@@ -3068,6 +3112,41 @@ mod tests {
                 let clip = bank.clip(kind).unwrap();
                 println!("{engine} {kind:?} {:?}", clip.total_duration());
                 assert!(clip.clone().any(|sample| sample.abs() > 0.001));
+            }
+        }
+    }
+
+    #[test]
+    fn observer_motor_changes_to_the_admitted_vehicle_and_back() {
+        let (mixer, mut samples) =
+            rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let clip =
+            |value| SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![value; 128]);
+        let mut bank = AudioBank::default();
+        bank.clips.insert(ClipKind::Motor, clip(0.5));
+        let mut output = AudioOutput::new(mixer, None, bank);
+        output.observed_motors.insert(1, clip(-0.5));
+        let config = AudioConfig::default();
+        for (focus, polarity) in [(0, 1.0), (1, -1.0), (0, 1.0)] {
+            output.update_frame(
+                &AudioFrame {
+                    spectating: true,
+                    focus,
+                    speed: 64.,
+                    ..Default::default()
+                },
+                &config,
+            );
+            // Rodio applies stop and volume every 5 ms. Render a 16 ms tick
+            // at 8 kHz, then check the entire next block for one motor only.
+            samples.by_ref().take(128).for_each(drop);
+            for _ in 0..32 {
+                let value = samples.next().expect("selected motor samples");
+                let expected = polarity * 0.5 * MOTOR_MIX;
+                assert!(
+                    (value - expected).abs() < 1e-5,
+                    "seat {focus} mixed {value}, expected {expected}"
+                );
             }
         }
     }

@@ -162,7 +162,7 @@ impl BevyRenderer {
         view: u32,
         frames: &[crate::RolloutFrame],
         step: u32,
-        observer: Option<(usize, bool)>,
+        observer: Option<openkart_race_hud::presentation::ObserverView>,
     ) -> Result<(), RuntimeError> {
         world_scene::participants_owner::project(
             &mut *self.main_world()?,

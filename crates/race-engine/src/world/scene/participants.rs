@@ -3,6 +3,7 @@
 use super::{error, frame, resolve_camera, ModelRead};
 use crate::RuntimeError;
 use bevy::prelude::*;
+use openkart_race_hud::presentation::ObserverView;
 use openkart_simulation::app_runtime as core;
 /// Resolve the wire tag once, when actors are admitted. A replay stays a
 /// replay even in a view that also has a scripted fleet.
@@ -37,7 +38,7 @@ impl Binding {
 /// the local simulation, replays input or obtains a second race clock.
 pub(crate) struct Projection {
     // Camera selection never reorders vehicles, item ownership or the receipt.
-    pub(super) observer: Option<(usize, bool, crate::RolloutFrame)>,
+    pub(crate) observer: Option<(ObserverView, crate::RolloutFrame)>,
     pub(crate) primary: crate::RolloutFrame,
     pub(crate) finish_at_ms: Option<f64>,
     peers: Vec<[f64; 64]>,
@@ -745,14 +746,13 @@ pub(crate) fn project(
     view: u32,
     frames: &[crate::RolloutFrame],
     step: u32,
-    observer: Option<(usize, bool)>,
+    observer: Option<ObserverView>,
 ) -> Result<(), RuntimeError> {
     let observer = match observer {
-        Some((index, fixed)) => Some((
-            index,
-            fixed,
+        Some(view) => Some((
+            view,
             *frames
-                .get(index)
+                .get(view.seat)
                 .ok_or_else(|| error("Invalid observed driver"))?,
         )),
         None => None,
@@ -824,8 +824,8 @@ pub(crate) fn project(
         .instance
         .projection
         .as_ref()
-        .and_then(|p| p.observer.as_ref().map(|o| o.0));
-    if old_focus != observer.as_ref().map(|o| o.0) {
+        .and_then(|p| p.observer.as_ref().map(|o| o.0.seat));
+    if old_focus != observer.as_ref().map(|o| o.0.seat) {
         model.instance.follow.reset();
         model.instance.race_camera_frame.clear();
     }

@@ -1,6 +1,6 @@
 use crate::{race_lifecycle::INITIAL_EFFECTIVE_TIME_MS, BevyRenderer, RuntimeError};
 use openkart_race_hud::presentation::{
-    native_ui_patch, HudPresentation, HudPresentationNodes, HudTiming, PauseMenuInput,
+    native_ui_patch, HudPresentation, HudPresentationNodes, HudTiming, ObserverView, PauseMenuInput,
 };
 use openkart_race_hud::{
     commands::{overlay_layers, retained_layers, HudLayer},
@@ -253,33 +253,34 @@ pub struct NormalRaceFrame {
 fn projected_display(
     frame: &crate::RolloutFrame,
     finish_at_ms: Option<f64>,
+    observer: Option<ObserverView>,
 ) -> Result<(FrameStage, HudTiming, Option<FinishFrame>), RuntimeError> {
     use openkart_race_hud::{
         orchestrator::RaceResults,
         presentation::{CountdownDisplay, COUNTDOWN_MS},
     };
-    let stage = FrameStage::from_phase(frame.phase)?;
+    let phase = observer.map_or(frame.phase, |view| view.phase(frame.phase));
+    let stage = FrameStage::from_phase(phase)?;
     let timing = HudTiming {
-        phase: frame.phase,
+        phase,
         time_ms: frame.time_ms,
         elapsed_ms: frame.elapsed_ms,
         paused: stage == FrameStage::Paused,
-        resetting: frame
-            .rider
-            .map_or(frame.reset_kart_action, |pose| pose.resetting),
+        resetting: observer.is_none()
+            && frame.rider.map_or(frame.reset_kart_action, |pose| pose.resetting),
         countdown: CountdownDisplay::from_lifecycle(
-            frame.phase,
+            phase,
             frame.countdown_step,
             frame.countdown_start_ms.map_or(0., |t| t + COUNTDOWN_MS),
             frame.time_ms,
         ),
     };
     let finish = matches!(stage, FrameStage::Finish | FrameStage::Results).then(|| FinishFrame {
-        stage: FinishStage::from_race(true, frame.phase),
-        finish_at_ms,
+        stage: FinishStage::from_race(true, phase),
+        finish_at_ms: finish_at_ms.filter(|_| observer.is_none()),
         results: frame
             .finish_ms
-            .filter(|_| stage == FrameStage::Results)
+            .filter(|_| stage == FrameStage::Results && observer.is_none())
             .map(|finish_ms| RaceResults {
                 finish_ms,
                 whole_race_best_ms: finish_ms,
@@ -293,7 +294,7 @@ fn projected_display(
 impl NormalRaceFrame {
     /// HUD timing for another driver on the same accepted local step.
     pub fn driver_hud(frame: &crate::RolloutFrame) -> Result<HudPresentation, RuntimeError> {
-        let (_, timing, finish) = projected_display(frame, None)?;
+        let (_, timing, finish) = projected_display(frame, None, None)?;
         Ok(HudPresentation::new(timing, true, Default::default()).with_finish(finish))
     }
 
@@ -327,7 +328,8 @@ impl NormalRaceFrame {
         };
         let sample = model.instance.projection.as_ref();
         let mut frame = if let Some(p) = sample.filter(|_| historical.is_none()) {
-            let (stage, timing, finish) = projected_display(&p.primary, p.finish_at_ms)?;
+            let observer = p.observer.as_ref().map(|(view, _)| *view);
+            let (stage, timing, finish) = projected_display(&p.primary, p.finish_at_ms, observer)?;
             Self::plan(stage, None, height, capabilities, settings, timing, finish)
         } else {
             Self::from_lifecycle(life, race_time, height, capabilities, settings, historical)?
@@ -990,20 +992,45 @@ mod tests {
             time_ms: 10_350.,
             ..Default::default()
         };
-        let (stage, timing, finish) = super::projected_display(&frame, None).unwrap();
+        let (stage, timing, finish) = super::projected_display(&frame, None, None).unwrap();
         assert_eq!(stage, FrameStage::Ready);
         assert!(timing.countdown.visible);
         assert_eq!(timing.countdown.seconds_remaining, 3);
         assert!(finish.is_none());
         frame.phase = 4;
-        let (_, _, finish) = super::projected_display(&frame, None).unwrap();
+        let (_, _, finish) = super::projected_display(&frame, None, None).unwrap();
         let dnf = finish.unwrap();
         assert!(dnf.lifecycle_complete && dnf.results.is_none() && dnf.record_at_ms.is_none());
         frame.finish_ms = Some(100.);
-        let (_, _, finish) = super::projected_display(&frame, Some(13_100.)).unwrap();
+        let (_, _, finish) = super::projected_display(&frame, Some(13_100.), None).unwrap();
         let result = finish.unwrap();
         assert_eq!(result.results.unwrap().finish_ms, 100.);
         assert!(result.record_at_ms.is_none());
+    }
+
+    #[test]
+    fn observer_keeps_the_live_hud_until_the_field_receipt() {
+        let mut frame = crate::RolloutFrame {
+            phase: 3,
+            time_ms: 1800.,
+            finish_ms: Some(100.),
+            ..Default::default()
+        };
+        let live = super::ObserverView::default();
+        let (stage, _, finish) = super::projected_display(&frame, Some(1700.), Some(live)).unwrap();
+        assert_eq!(stage, FrameStage::Driving);
+        assert!(finish.is_none());
+        frame.phase = 4;
+        frame.finish_ms = None;
+        let (_, timing, finish) = super::projected_display(&frame, None, Some(live)).unwrap();
+        assert_eq!(timing.phase, 2);
+        assert!(finish.is_none());
+        frame.phase = 2;
+        let over = super::ObserverView { settled: true, ..live };
+        let (_, timing, finish) = super::projected_display(&frame, None, Some(over)).unwrap();
+        assert_eq!(timing.phase, 4);
+        let finish = finish.unwrap();
+        assert!(finish.lifecycle_complete && finish.results.is_none() && finish.finish_at_ms.is_none());
     }
 
     #[test]

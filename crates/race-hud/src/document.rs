@@ -25,6 +25,7 @@ fn has_frame(table: &Value, name: &str) -> bool {
     })
 }
 
+pub const FINISH_COUNT_ACTION: &str = "finish카운트";
 pub const LAP_ACTIONS: [&str; 5] = ["finallap", "2lap", "3lap", "4lap", "5lap"];
 
 pub struct HudUiDocument {
@@ -1081,7 +1082,7 @@ pub fn build_solo_hud_document_with_ghost_count(
             node["name"] == "ControlWindow"
                 && xml_attr(node, "name").is_some_and(|name| {
                     matches!(name, "start@zz" | "finish@zz" | "newRecord@zz")
-                        || (room_stage.is_some() && name == "winner@zz")
+                        || (room_stage.is_some() && matches!(name, "winner@zz" | FINISH_COUNT_ACTION))
                         || (art.story_actions && name == "retire@zz")
                         || (art.race_roster && !art.story_actions && name == "raceover@zz")
                         || LAP_ACTIONS.contains(&name.trim_end_matches("@zz"))
@@ -1481,6 +1482,7 @@ pub fn build_solo_hud_document_with_ghost_count(
         .chain(art.story_actions.then_some("retire"))
         .chain((art.race_roster && !art.story_actions).then_some("raceover"))
         .chain(room_stage.is_some().then_some("winner"))
+        .chain(room_stage.is_some().then_some(FINISH_COUNT_ACTION))
         .filter_map(|name| builder.first_named(name).map(|node| (name, node)))
         .filter(|_| modern_layout)
         .collect();

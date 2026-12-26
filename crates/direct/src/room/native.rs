@@ -419,9 +419,9 @@ pub(super) struct FrameSink {
 
 // Ranked gate events use a zero-based step. The authority opens its
 // finish window after accepting that step, before publishing the baseline.
-fn finish_count_second(end: u32, winner: u32) -> Option<u32> {
+fn finish_count_ms(end: u32, winner: u32) -> Option<u32> {
     let elapsed = end.checked_sub(winner.checked_add(1)?)?;
-    (elapsed < LIMITS.finish_steps).then(|| elapsed * TICK.as_millis() as u32 / 1000)
+    (elapsed < LIMITS.finish_steps).then(|| elapsed * TICK.as_millis() as u32)
 }
 
 impl FrameSink {
@@ -485,12 +485,15 @@ impl FrameSink {
         }
         if let Some(world) = &s.world {
             let focus = usize::from(seat.max(1) - 1);
-            if seat != 0 && s.frames[focus].finish_ms.is_none() {
-                status.finish_count_second = world
+            // The observer sees the field deadline even when watching a finisher.
+            if seat == 0 || (!status.dnf[focus] && s.frames[focus].finish_ms.is_none()) {
+                status.finish_count_ms = world
                     .ranked
                     .first()
-                    .filter(|event| event.rank == 1 && usize::from(event.slot) != focus)
-                    .and_then(|event| finish_count_second(s.end, event.step));
+                    .filter(|event| {
+                        event.rank == 1 && (seat == 0 || usize::from(event.slot) != focus)
+                    })
+                    .and_then(|event| finish_count_ms(s.end, event.step));
             }
             if let Some(teams) = &world.teams {
                 status.team = Some(*teams.get(focus).ok_or("missing driver team")?);
@@ -599,6 +602,7 @@ impl FrameSink {
             return Err("final team scores disagree with the receipt".into());
         }
         result.validate_details(frame.frames.len())?;
+        frame.status.finish_count_ms = None;
         frame.status.perfect = result.perfect;
         frame
             .status

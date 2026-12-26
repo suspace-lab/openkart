@@ -227,7 +227,7 @@ fn prepare_kart(
         let projection = if let Some((projection, _)) = cached {
             projection
         } else {
-            let mut camera = if let Some((_, _, target)) = observer {
+            let mut camera = if let Some((_, target)) = observer {
                 let mut values = [0.; 512];
                 let mut bits = [0; 36];
                 project_observation(&mut values, &mut bits, &target);
@@ -282,7 +282,7 @@ fn prepare_kart(
                 get_model_mut(world, view).unwrap().instance.race_camera = camera_owner;
                 result.map_err(error)?
             } else if packet[3] != 0. {
-                if (packet[4] != 0. || observer.is_some_and(|o| o.1))
+                if (packet[4] != 0. || observer.is_some_and(|o| o.0.fixed_camera))
                     && get_model(world, view).unwrap().instance.follow.camera.len() == 53
                 {
                     let previous = &mut get_model_mut(world, view).unwrap().instance.follow.camera;
@@ -1011,13 +1011,20 @@ mod tests {
         );
         // Following a different kart changes only the camera. A locked lens
         // must keep its transform while a newer sample moves the tracked car.
-        assert!(project(&mut world, view, &[frame, peer], 200, Some((2, false))).is_err());
-        project(&mut world, view, &[frame, peer], 200, Some((1, false))).unwrap();
+        let watch = |seat, fixed_camera| {
+            Some(openkart_race_hud::presentation::ObserverView {
+                seat,
+                fixed_camera,
+                settled: false,
+            })
+        };
+        assert!(project(&mut world, view, &[frame, peer], 200, watch(2, false)).is_err());
+        project(&mut world, view, &[frame, peer], 200, watch(1, false)).unwrap();
         let followed = native_prepare(&mut world, view, 3000, &viewport).unwrap();
         assert_ne!(&a[..53], &followed[..53]);
         let mut moved = peer;
         moved.position[0] += 15.;
-        project(&mut world, view, &[frame, moved], 201, Some((1, true))).unwrap();
+        project(&mut world, view, &[frame, moved], 201, watch(1, true)).unwrap();
         let fixed = native_prepare(&mut world, view, 3016, &viewport).unwrap();
         assert_eq!(&followed[..53], &fixed[..53]);
         assert_eq!(

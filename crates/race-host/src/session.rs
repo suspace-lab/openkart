@@ -48,8 +48,8 @@ pub struct ResultDetail {
 pub struct FieldStatus {
     pub perfect: Option<bool>,
     pub details_by_seat: Vec<ResultDetail>,
-    /// Elapsed whole seconds of the room's active finish window.
-    pub finish_count_second: Option<u32>,
+    /// Accepted time since the first finish, shared by HUD and audio.
+    pub finish_count_ms: Option<u32>,
     /// Confirmed drafting state for the listener. Vehicle frames may predict it.
     pub draft: crate::DraftOutput,
     /// Retired drivers at the accepted step, in starting grid order.

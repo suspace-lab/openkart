@@ -94,6 +94,7 @@ pub(crate) struct Results {
     pub podium_positions: [Option<[f64; 2]>; 8],
     pub notice: Option<crate::host::hud::RoomNotice>,
     pub(crate) live_item_leading_team: Option<u8>,
+    pub(crate) finish_count_ms: Option<u32>,
     pub(crate) finish_countdown_seen: bool,
     pub(crate) first_crossing: Option<bool>,
 }
@@ -162,6 +163,17 @@ impl ResultPages {
 
 impl Results {
     pub const SLIDE_MS: f64 = 250.;
+
+    pub(crate) fn observer_view(
+        &self,
+        settled: bool,
+    ) -> openkart_race_hud::presentation::ObserverView {
+        openkart_race_hud::presentation::ObserverView {
+            seat: self.observed_seat.unwrap_or(0),
+            fixed_camera: self.fixed_camera,
+            settled,
+        }
+    }
 
     const HOLD_MS: f64 = 7000.;
     // Direct races use the final receipt as the race-over signal.
@@ -253,8 +265,9 @@ impl Results {
         feed: &crate::session::feed::Subscription,
         names: &[String],
     ) -> Option<FinishOutcome> {
+        self.finish_count_ms = feed.status.finish_count_ms.filter(|_| ranks.is_none());
         if feed.slot.is_some() {
-            self.observe_crossing(frames, feed.status.finish_count_second);
+            self.observe_crossing(frames, self.finish_count_ms);
         }
         let focus = feed.slot.unwrap_or(0);
         let winner = TeamScore::winner(&feed.status.scores);
@@ -266,11 +279,10 @@ impl Results {
         if rows.is_empty() {
             return None;
         }
-        let outcome = rows
-            .iter()
-            .find(|r| r.slot == focus)
-            .unwrap()
-            .outcome(winner);
+        let outcome = feed
+            .slot
+            .and_then(|slot| rows.iter().find(|row| row.slot == slot))
+            .map(|row| row.outcome(winner));
         self.rows = rows;
         self.scores.clone_from(&feed.status.scores);
         self.perfect = feed.status.perfect;
@@ -279,7 +291,7 @@ impl Results {
         self.slot = feed.slot;
         self.age_ms = 0.;
         self.pages = ResultPages::default();
-        Some(outcome)
+        outcome
     }
 }
 

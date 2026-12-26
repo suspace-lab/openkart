@@ -50,9 +50,20 @@ impl Sound {
         match self {
             Self::Loops(a) => a.update(frame),
             Self::Bank(audio) => {
-                audio.update_course(&mut session.engine, obs, frame.reset)?;
+                let phase = if frame.spectating {
+                    frame.phase
+                } else {
+                    obs.phase
+                };
+                audio.update_course(
+                    &mut session.engine,
+                    obs.time_ms,
+                    frame.listener_position,
+                    phase,
+                    frame.reset,
+                )?;
                 audio.update(frame);
-                if obs.phase != 5 {
+                if phase != 5 {
                     audio.play_pet_cues(
                         &world
                             .legacy()?
@@ -60,7 +71,7 @@ impl Sound {
                             .map_err(|err| err.to_string())?,
                     );
                     let map_cues = std::mem::take(&mut session.last.map_audio_cues);
-                    audio.play_map_item_cues(obs.phase, &map_cues);
+                    audio.play_map_item_cues(phase, &map_cues);
                 }
             }
         }

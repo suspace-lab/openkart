@@ -4,6 +4,25 @@ use serde::{Deserialize, Serialize};
 
 pub const COUNTDOWN_MS: f64 = 3000.;
 
+/// Camera selection is independent of the field clock used by both HUD and sound.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ObserverView {
+    pub seat: usize,
+    pub fixed_camera: bool,
+    pub settled: bool,
+}
+
+impl ObserverView {
+    /// Only the final receipt ends spectating, even if the primary driver retires.
+    pub fn phase(self, primary: u32) -> u32 {
+        match primary {
+            _ if self.settled => 4,
+            3 | 4 => 2,
+            _ => primary,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CountdownDisplay {

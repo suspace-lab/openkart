@@ -1139,6 +1139,21 @@ impl Desktop {
         );
         let mut audio = AudioEngine::open(bank, &track_id, self.audio_config.clone());
         if audio.has_output() {
+            if let Some(feed) = self
+                .race
+                .as_ref()
+                .and_then(|race| race.feed.as_ref())
+                .filter(|feed| feed.slot.is_none())
+            {
+                audio.load_observed_motors(
+                    &mut client,
+                    feed.peers.iter().map(|peer| {
+                        peer.display.presentation["engineSound"]
+                            .as_str()
+                            .unwrap_or_default()
+                    }),
+                );
+            }
             if let Some(folder) = boot
                 .pet
                 .as_ref()
@@ -2157,19 +2172,28 @@ impl Desktop {
         } else if self.audio.as_ref().is_some_and(Sound::has_output) {
             let race = self.race.as_ref().expect("race is loaded");
             let mut frame = if let Some(feed) = &race.feed {
-                let mut frame = crate::AudioFrame::from_observation(&obs, race.laps);
-                if self.settlement_complete && !obs.finished {
-                    frame.retire();
-                }
-                frame.focus = feed.slot.unwrap_or(0);
-                frame.slipstream_charging = feed.status.draft.charging;
-                frame.draft_active = feed.status.draft.hud_active;
-                frame.finish_count_second = feed.status.finish_count_second;
-                if world.room().native_pages {
-                    frame.room_first_crossing = world.room().first_crossing;
-                }
-                frame.drifting = feed.drifting;
-                frame.boost_state = obs.booster_state;
+                let room = world.room();
+                let mut frame = if let Some(seat) = feed.slot {
+                    let mut frame = crate::AudioFrame::from_observation(&obs, race.laps);
+                    if self.settlement_complete && !obs.finished {
+                        frame.retire();
+                    }
+                    frame.focus = seat;
+                    frame.slipstream_charging = feed.status.draft.charging;
+                    frame.draft_active = feed.status.draft.hud_active;
+                    frame.room_first_crossing = room.first_crossing.filter(|_| room.native_pages);
+                    frame.drifting = feed.drifting;
+                    frame.boost_state = obs.booster_state;
+                    frame
+                } else {
+                    let view = room.observer_view(self.settlement_complete);
+                    let driver = match world {
+                        Scene::Legacy(scene) => scene.projected_driver(view.seat),
+                        Scene::Content(_) => None,
+                    };
+                    crate::AudioFrame::from_observed_driver(&obs, view, driver)
+                };
+                frame.finish_count_second = feed.status.finish_count_ms.map(|ms| ms / 1000);
                 frame.reset = reset;
                 frame
             } else {
@@ -2185,7 +2209,12 @@ impl Desktop {
                     .and_then(|f| f.items.as_ref())
                     .or_else(|| Some(&race.story.as_ref()?.items.as_ref()?.bank.media))
                 {
-                    frame.read_magnets(&items.view, items.focus);
+                    let focus = if frame.spectating {
+                        frame.focus
+                    } else {
+                        items.focus
+                    };
+                    frame.read_magnets(&items.view, focus);
                 }
                 audio.update(session, world, &obs, &frame)?;
             }
@@ -2193,10 +2222,19 @@ impl Desktop {
             session.last.map_audio_cues.clear();
         }
         let acquired = session.engine.take_presented_acquisition();
+        let watching = self
+            .race
+            .as_ref()
+            .and_then(|race| race.feed.as_ref())
+            .is_some_and(|feed| feed.slot.is_none());
         let continuous = advance_clock
             && self.window.is_some()
             && !capture
-            && !obs.finished
+            && (if watching {
+                !self.settlement_complete
+            } else {
+                !obs.finished
+            })
             && obs.phase != 5
             && self.display.plan().input_active;
         self.pacing

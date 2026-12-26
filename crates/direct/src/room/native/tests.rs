@@ -161,13 +161,13 @@ fn host_invitation_names_follow_grid_order_for_drivers_and_spectators() -> Outco
 
 #[test]
 fn finish_count_follows_accepted_steps_until_the_room_deadline() {
-    assert_eq!(finish_count_second(20, 20), None);
-    assert_eq!(finish_count_second(21, 20), Some(0));
-    assert_eq!(finish_count_second(83, 20), Some(0));
-    assert_eq!(finish_count_second(84, 20), Some(1));
-    assert_eq!(finish_count_second(620, 20), Some(9));
-    assert_eq!(finish_count_second(621, 20), None);
-    assert_eq!(finish_count_second(0, u32::MAX), None);
+    assert_eq!(finish_count_ms(20, 20), None);
+    assert_eq!(finish_count_ms(21, 20), Some(0));
+    assert_eq!(finish_count_ms(83, 20), Some(992));
+    assert_eq!(finish_count_ms(84, 20), Some(1008));
+    assert_eq!(finish_count_ms(620, 20), Some(9584));
+    assert_eq!(finish_count_ms(621, 20), None);
+    assert_eq!(finish_count_ms(0, u32::MAX), None);
 }
 
 #[test]
@@ -436,7 +436,7 @@ fn native_rank_feed_preserves_the_live_grid_retirement_mask() -> Outcome<()> {
     let cars = [true, false, false]
         .map(|dnf| Remote([0; 3], [0; 3], 0, dnf))
         .to_vec();
-    for seat in [0, 3] {
+    for seat in [0, 1, 2, 3] {
         let snap = NetworkSnapshot {
             end: 125,
             owner: u64::from(seat),
@@ -445,7 +445,22 @@ fn native_rank_feed_preserves_the_live_grid_retirement_mask() -> Outcome<()> {
             history: vec![],
             frames: frames.clone(),
             cars: cars.clone(),
-            world: None,
+            world: Some(World {
+                ranked: vec![Event {
+                    id: 1,
+                    step: 62,
+                    slot: 1,
+                    gate: 0,
+                    lap: 1,
+                    time_ms: 1000.,
+                    rank: 1,
+                }],
+                teams: None,
+                team_nitro_pools: None,
+                scores: vec![],
+                items: None,
+                contacts: vec![],
+            }),
             ahead: None,
             state: State::from(&driving),
         };
@@ -460,6 +475,12 @@ fn native_rank_feed_preserves_the_live_grid_retirement_mask() -> Outcome<()> {
             [true, false, false, false, false, false, false, false]
         );
         assert_eq!(shown.frames, frames);
+        // Spectator and active racer see the same clock. Retired and
+        // finished drivers do not, even when the first car is retired.
+        assert_eq!(
+            shown.status.finish_count_ms,
+            matches!(seat, 0 | 3).then_some(992)
+        );
         assert!(shown.receipt.is_none());
     }
     Ok(())
@@ -531,10 +552,7 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
     assert!(sink.baseline(&snap, 2).is_err());
     snap.frames[0] = frame;
     sink.baseline(&snap, 2)?;
-    assert_eq!(
-        sink.accepted.as_ref().unwrap().status.finish_count_second,
-        None
-    );
+    assert_eq!(sink.accepted.as_ref().unwrap().status.finish_count_ms, None);
     snap.world = Some(World {
         ranked: vec![Event {
             id: 1,
@@ -564,7 +582,7 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
     sink.forecast(2, 13, &[predicted]);
     sink.flush()?;
     let shown = client.poll()?.unwrap();
-    assert_eq!(shown.status.finish_count_second, Some(0));
+    assert_eq!(shown.status.finish_count_ms, Some(0));
     assert_eq!(shown.frames[0], frame);
     assert_eq!(shown.frames[1].position, predicted.position);
     assert_eq!(shown.frames[1].time_ms, frame.time_ms);
@@ -594,6 +612,7 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
     drop(sink);
     let last = client.poll()?.unwrap();
     assert_eq!(last.frames[1], frame);
+    assert_eq!(last.status.finish_count_ms, None);
     assert_eq!(last.status.details_by_seat, result.details_by_seat);
     assert_eq!(last.receipt, Some(result));
     assert!(client.poll()?.is_none());

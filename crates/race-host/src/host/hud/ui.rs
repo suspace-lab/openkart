@@ -5,7 +5,7 @@ pub(super) mod team_boost;
 use super::*;
 use openkart_race_hud::assets::{resolve, Requirement};
 use openkart_race_hud::document::{
-    build_solo_hud_document_with_ghost_count, RoomHudStage, VehicleHudArt,
+    build_solo_hud_document_with_ghost_count, RoomHudStage, VehicleHudArt, FINISH_COUNT_ACTION,
 };
 #[derive(Clone, Copy)]
 pub(super) struct DashboardClock {
@@ -1126,6 +1126,21 @@ impl HudNodeValues {
     }
 }
 
+// Independent of lap banners. Reconstruct the origin from the accepted
+// frame so a late join or coalesced update samples the current digit.
+fn patch_finish_count(
+    id: u32,
+    time: f64,
+    elapsed: Option<u32>,
+    pending: &mut HashMap<(u32, &'static str), String>,
+) {
+    pending.insert((id, "visible"), elapsed.is_some().to_string());
+    if let Some(ms) = elapsed {
+        let start = (time - f64::from(ms)).max(0.);
+        pending.insert((id, "nativeControlStartMs"), start.to_string());
+    }
+}
+
 impl UiHud {
     pub(super) fn update_lap_action(
         &mut self,
@@ -1263,6 +1278,9 @@ impl UiHud {
 
         for patch in plan.patches {
             pending.insert((patch.node, patch.attribute_name()), patch.value);
+        }
+        if let Some(&id) = self.lap_action_nodes.get(FINISH_COUNT_ACTION) {
+            patch_finish_count(id, time, room.finish_count_ms, pending);
         }
         for &(seat, id) in &self.observer_nodes {
             pending.insert(
@@ -2417,6 +2435,43 @@ fn p3563_direct_hud_loads_each_authored_room_stage() -> Result<(), String> {
         observer.stage_path,
         "stage_/observerGame/stage_window@zz.bml"
     );
+    let check_count = |doc: &openkart_race_hud::document::HudUiDocument| -> Result<(), String> {
+        use openkart_native_ui::{
+            tree::Node,
+            tree_animation::{control_sample, panel_text},
+        };
+
+        let id = doc.lap_action_nodes[FINISH_COUNT_ACTION];
+        let rows = doc.source["nodes"].as_array().unwrap();
+        let window = rows.iter().find(|row| row["id"] == id).unwrap();
+        let child = rows
+            .iter()
+            .find(|row| row["id"] == window["children"][0])
+            .unwrap();
+        assert_eq!(row_attr(child, "texture"), Some("digit_count@zz"));
+        assert_eq!(row_attr(child, "panelAnimPack"), Some("count"));
+        assert_eq!(row_attr(child, "windowSize"), Some("120 84"));
+        assert_eq!(row_attr(child, "adjust"), Some("0 -80"));
+        let digits = Node::parse(child)?;
+        let control = Node::parse(window)?;
+        // Atlas cells 9 through 0 contain the images 10 through 1.
+        for (ms, key) in [(9_584, "0"), (992, "9"), (1_008, "8"), (0, "9")] {
+            let now = 40_000. + f64::from(ms);
+            let mut attrs = HashMap::new();
+            patch_finish_count(id, now, Some(ms), &mut attrs);
+            assert_eq!(attrs[&(id, "visible")], "true");
+            let active = control.patch(&json!({"attrsPatch": {
+                "nativeControlStartMs": attrs[&(id, "nativeControlStartMs")]
+            }}))?;
+            let (elapsed, _) = control_sample(&active, now)?.unwrap();
+            assert_eq!(elapsed, f64::from(ms));
+            assert_eq!(panel_text(&digits, Some(elapsed))?, key);
+            patch_finish_count(id, now, None, &mut attrs);
+            assert_eq!(attrs[&(id, "visible")], "false");
+        }
+        Ok(())
+    };
+    check_count(&observer)?;
     assert!(observer.minimap_node.is_some() && observer.has_rank_rows);
     assert!(observer.pack_nodes.speed_hand.is_none());
     assert!(observer.pack_nodes.speed_text.is_none());
@@ -2470,6 +2525,7 @@ fn p3563_direct_hud_loads_each_authored_room_stage() -> Result<(), String> {
         assert!(has("final.window") && has("room.notice.leave"), "{mode:?}");
         assert!(doc.minimap_node.is_some() && doc.has_rank_rows, "{mode:?}");
         assert!(doc.lap_action_nodes.contains_key("winner"), "{mode:?}");
+        check_count(&doc)?;
     }
     Ok(())
 }

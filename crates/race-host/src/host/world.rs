@@ -1214,7 +1214,7 @@ impl WorldScene {
                 self.hud
                     .room
                     .observed_seat
-                    .map(|i| (i, self.hud.room.fixed_camera)),
+                    .map(|_| self.hud.room.observer_view(receipt.is_some())),
             )
             .map_err(msg)?;
         if let Some(ranks) = receipt {
@@ -1225,6 +1225,10 @@ impl WorldScene {
         projection.extend_from_slice(frames);
         self.projected_dnf = dnf;
         Ok(())
+    }
+
+    pub(crate) fn projected_driver(&self, row: usize) -> Option<&crate::RolloutFrame> {
+        self.projection.as_ref()?.get(row)
     }
 
     pub(crate) fn set_rank_teams(&mut self, teams: [u8; 8]) {

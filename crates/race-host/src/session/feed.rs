@@ -96,7 +96,7 @@ pub(crate) struct Subscription {
 }
 
 impl Race {
-    /// A spectator follows the first car and never submits input.
+    /// A spectator starts at the first car and never submits input.
     pub fn follow_field(
         &mut self,
         count: usize,
@@ -410,7 +410,8 @@ impl Subscription {
             bank.spectator = self.slot.is_none();
             bank.accept_view(view, now);
         }
-        // Keep the camera actor first only at the presentation boundary.
+        // Keep the mounted primary actor first. Spectator camera selection
+        // does not change this roster or the server's seat numbering.
         update.frames[..=focus].rotate_right(1);
         self.drifting = update.frames[0].drifting;
         Ok(Some(update))
