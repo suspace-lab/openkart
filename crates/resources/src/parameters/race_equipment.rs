@@ -822,6 +822,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn classic_progression_group_304_composes_all_ten_tiers() {
+        let stock = json!({
+            "transAccelFactor": 1.75,
+            "startBoosterTimeSpeed": 1200.,
+            "startBoosterTimeItem": 900.,
+            "boostAccelFactorOnlyItem": 1.5,
+            "boostAccelFactor": 1.75,
+            "itemBoosterTime": 3000.,
+            "driftMaxGauge": 3500.,
+        });
+        let tiers = [
+            (0.0001, 5., 0.001),
+            (0.0003, 10., 0.003),
+            (0.0006, 15., 0.005),
+            (0.001, 20., 0.009),
+            (0.0014, 30., 0.013),
+            (0.0019, 40., 0.019),
+            (0.0025, 50., 0.025),
+            (0.0032, 65., 0.033),
+            (0.004, 80., 0.041),
+            (0.005, 100., 0.05),
+        ];
+        let mut actual = Vec::new();
+        let mut expected = Vec::new();
+        for (index, (trans, time, item_boost)) in tiers.into_iter().enumerate() {
+            let tier = index as u8 + 1;
+            let build = RaceEquipment {
+                classic_progression: Some(ClassicProgression {
+                    level: 5,
+                    points: [0, 0, 0, tier],
+                }),
+                ..Default::default()
+            };
+            for mode in [
+                EquipmentRaceMode::TimeAttack,
+                EquipmentRaceMode::InfiniteBoost,
+            ] {
+                actual.push(
+                    prepare_speed_equipment(
+                        stock.clone(),
+                        &json!([]),
+                        Some(&build),
+                        RaceStockSource::Stock,
+                        mode,
+                    )
+                    .unwrap(),
+                );
+                let mut spec = stock.clone();
+                spec["transAccelFactor"] = rounded(1.75 + rounded(trans)).into();
+                spec["startBoosterTimeSpeed"] = (1200. + time).into();
+                spec["startBoosterTimeItem"] = (900. + time).into();
+                spec["boostAccelFactorOnlyItem"] = rounded(1.5 + rounded(item_boost)).into();
+                if matches!(mode, EquipmentRaceMode::InfiniteBoost) {
+                    spec["driftMaxGauge"] = 1.0.into();
+                }
+                expected.push(spec);
+            }
+        }
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn classic_progression_group_304_accepts_sparse_specs() {
+        let stock = json!({"transAccelFactor": 1.75, "startBoosterTimeSpeed": 1200.});
+        let build = RaceEquipment {
+            classic_progression: Some(ClassicProgression {
+                level: 5,
+                points: [0, 0, 0, 10],
+            }),
+            ..Default::default()
+        };
+        let mut expected = stock.clone();
+        expected["transAccelFactor"] = rounded(1.75 + rounded(0.005)).into();
+        expected["startBoosterTimeSpeed"] = 1300.0.into();
+        assert_eq!(
+            compose_race_equipment(&stock, &json!([]), &build).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
     fn opening_tunes_use_allocated_skill_groups_in_slot_order() {
         let skill = |id: &str, group: &str| {
             json!({"name":"Skill","attributes":[

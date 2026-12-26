@@ -160,12 +160,14 @@ pub(super) fn apply_progression(input: &Value) -> Result<Value> {
             }
         }
     } else {
+        const START_BOOSTER_TIME: [f64; 11] =
+            [0., 5., 10., 15., 20., 30., 40., 50., 65., 80., 100.];
         let points = p["points"].as_array().unwrap();
         for (field, slot, values) in [
             (
                 "dragFactor",
                 0,
-                vec![
+                [
                     0., -0.0001, -0.0002, -0.0003, -0.0004, -0.0005, -0.0006, -0.0007, -0.0008,
                     -0.001, -0.0012,
                 ],
@@ -173,12 +175,12 @@ pub(super) fn apply_progression(input: &Value) -> Result<Value> {
             (
                 "forwardAccel",
                 0,
-                vec![0., 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 1., 1.5],
+                [0., 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 1., 1.5],
             ),
             (
                 "cornerDrawFactor",
                 1,
-                vec![
+                [
                     0., 0.0001, 0.0002, 0.0003, 0.0004, 0.0005, 0.0006, 0.0007, 0.0008, 0.0009,
                     0.001,
                 ],
@@ -186,33 +188,42 @@ pub(super) fn apply_progression(input: &Value) -> Result<Value> {
             (
                 "steerConstraint",
                 1,
-                vec![
+                [
                     0., 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.11, 0.15, 0.2,
                 ],
             ),
             (
                 "driftEscapeForce",
                 2,
-                vec![0., 1., 3., 6., 10., 15., 20., 26., 33., 40., 50.],
+                [0., 1., 3., 6., 10., 15., 20., 26., 33., 40., 50.],
             ),
             (
                 "transAccelFactor",
                 3,
-                vec![
+                [
                     0., 0.0001, 0.0003, 0.0006, 0.001, 0.0014, 0.0019, 0.0025, 0.0032, 0.004, 0.005,
                 ],
             ),
-            (
-                "startBoosterTimeSpeed",
-                3,
-                vec![0., 5., 10., 15., 20., 30., 40., 50., 65., 80., 100.],
-            ),
+            ("startBoosterTimeSpeed", 3, START_BOOSTER_TIME),
         ] {
             add(
                 &mut out,
                 field,
                 values[points[slot].as_u64().ok_or("invalid point")? as usize],
             )?
+        }
+        let tier = points[3].as_u64().ok_or("invalid point")? as usize;
+        let item_boost = [
+            0., 0.001, 0.003, 0.005, 0.009, 0.013, 0.019, 0.025, 0.033, 0.041, 0.05,
+        ];
+        for (field, delta) in [
+            ("startBoosterTimeItem", START_BOOSTER_TIME[tier]),
+            ("boostAccelFactorOnlyItem", item_boost[tier]),
+        ] {
+            // Older sparse specs may omit either item-mode base value.
+            if out.get(field).is_some() {
+                add(&mut out, field, delta)?;
+            }
         }
     }
     Ok(out)
