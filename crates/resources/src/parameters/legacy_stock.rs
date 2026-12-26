@@ -214,11 +214,7 @@ fn legacy_stock() -> Result<&'static LegacyStockFile> {
 
 /// The P1141 CN pack includes older karts with its own S-series stock.
 /// Keep these rows out of the general Classic lookup used by other packs.
-pub fn p1141_stock(
-    id: u16,
-    model: &str,
-    selector: u8,
-) -> Result<Option<(super::Era, Map<String, Value>)>> {
+pub fn p1141_stock(id: u16, model: &str, selector: u8) -> Result<StockRow> {
     use super::Era;
     let tables = legacy_stock()?;
     let index = usize::from(selector);
@@ -226,27 +222,21 @@ pub fn p1141_stock(
         return Ok(Some((Era::Classic, fields)));
     }
     static EARLY: OnceLock<Result<LegacyStockTable>> = OnceLock::new();
-    let early = EARLY
-        .get_or_init(|| {
-            let table: LegacyStockTable =
-                serde_json::from_str(include_str!("p1141_early_stock.json"))
-                    .map_err(|error| error.to_string())?;
-            table.validate()?;
-            Ok(table)
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
-    Ok(early
-        .fields_for(id, model, index)
-        .map(|fields| (Era::Origin, fields)))
+    Ok(
+        embedded_table(&EARLY, include_str!("p1141_early_stock.json"))?
+            .fields_for(id, model, index)
+            .map(|fields| (Era::Origin, fields)),
+    )
 }
 
-fn p2626_stock() -> Result<&'static LegacyStockTable> {
-    // Values follow the stock configuration for this release.
-    P2626_STOCK
+fn embedded_table(
+    cache: &'static OnceLock<Result<LegacyStockTable>>,
+    data: &'static str,
+) -> Result<&'static LegacyStockTable> {
+    cache
         .get_or_init(|| {
-            let table: LegacyStockTable = serde_json::from_str(include_str!("p2626_stock.json"))
-                .map_err(|error| error.to_string())?;
+            let table: LegacyStockTable =
+                serde_json::from_str(data).map_err(|error| error.to_string())?;
             table.validate()?;
             Ok(table)
         })
@@ -254,8 +244,35 @@ fn p2626_stock() -> Result<&'static LegacyStockTable> {
         .map_err(Clone::clone)
 }
 
+pub type StockRow = Option<(super::Era, Map<String, Value>)>;
+
+pub fn p1243_stock(id: u16, model: &str, selector: u8) -> Result<StockRow> {
+    static STOCK: OnceLock<Result<LegacyStockTable>> = OnceLock::new();
+    Ok(embedded_table(&STOCK, include_str!("p1243_stock.json"))?
+        .fields_for(id, model, usize::from(selector))
+        .map(|fields| (super::Era::Peak, fields)))
+}
+
+/// Keep pack-specific S grades separate from the generic driving-era lookup.
+pub fn p1616_stock(id: u16, model: &str, selector: u8) -> Result<StockRow> {
+    use super::Era;
+    if let Some(fields) = stock_fields(Era::Wide, id, model, selector)? {
+        return Ok(Some((Era::Wide, fields)));
+    }
+    static EARLY: OnceLock<Result<LegacyStockTable>> = OnceLock::new();
+    Ok(
+        embedded_table(&EARLY, include_str!("p1616_early_stock.json"))?
+            .fields_for(id, model, usize::from(selector))
+            .map(|fields| (Era::Peak, fields)),
+    )
+}
+
+fn p2626_stock() -> Result<&'static LegacyStockTable> {
+    embedded_table(&P2626_STOCK, include_str!("p2626_stock.json"))
+}
+
 /// Resolve one legacy TA stock row. `selector` is the zero-based S1/S2/S3
-/// index for P1141, P1616, and P2626; P872 uses its 1..=4 license selector.
+/// index for P1141, P1243, P1616, and P2626; P872 uses its 1..=4 license selector.
 pub fn legacy_time_attack_fields(
     profile: &str,
     id: u16,
@@ -266,7 +283,8 @@ pub fn legacy_time_attack_fields(
     let era = match profile {
         "p872" => Era::Origin,
         "p1141" => return Ok(p1141_stock(id, internal_id, selector)?.map(|(_, fields)| fields)),
-        "p1616" => Era::Wide,
+        "p1243" => return Ok(p1243_stock(id, internal_id, selector)?.map(|(_, fields)| fields)),
+        "p1616" => return Ok(p1616_stock(id, internal_id, selector)?.map(|(_, fields)| fields)),
         "p2626" => Era::Dual,
         _ => return Err(format!("unknown legacy stock profile {profile:?}")),
     };
@@ -344,7 +362,9 @@ mod tests {
         use super::super::Era;
         for (id, model, force) in [
             (5, "burst5", 2500.),
+            (10, "saber5", 2490.),
             (15, "cotton5", 2490.),
+            (25, "marathon5", 2510.),
             (20, "solid5", 2495.),
         ] {
             let (policy, fields) = p1141_stock(id, model, 1).unwrap().unwrap();
@@ -352,9 +372,19 @@ mod tests {
             assert_eq!(fields["forwardAccel"], force);
             assert_eq!(fields.len(), 30);
             assert!(stock_fields(Era::Classic, id, model, 1).unwrap().is_none());
-            assert!(legacy_time_attack_fields("p1616", id, model, 1)
-                .unwrap()
-                .is_none());
+            for (profile, count) in [("p1243", 29), ("p1616", 32)] {
+                let row = legacy_time_attack_fields(profile, id, model, 1)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(row.len(), count);
+                assert_eq!(row["forwardAccel"], force);
+                assert!(legacy_time_attack_fields(profile, id, model, 3)
+                    .unwrap()
+                    .is_none());
+                assert!(legacy_time_attack_fields(profile, id, "other", 1)
+                    .unwrap()
+                    .is_none());
+            }
             assert!(p1141_stock(id, model, 3).unwrap().is_none());
         }
         assert!(p1141_stock(5, "solid5", 1).unwrap().is_none());

@@ -49,6 +49,9 @@ pub fn audit(data: &Path, region: Region) -> Result<Value, String> {
                     let mut v = summary.clone();
                     v["mission"] = format!("{ch}:{id}:{difficulty}").into();
                     v["kind"] = mode["name"].clone();
+                    if let Some(speed) = game_speed(&doc) {
+                        v["gameSpeed"] = speed.into();
+                    }
                     let get = |k: &str| attr(level, k).or_else(|| attr(mode, k));
                     for k in [
                         "track",

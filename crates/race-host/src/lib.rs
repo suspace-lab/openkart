@@ -1248,14 +1248,7 @@ impl Race {
             let (id, name) = item_identity
                 .as_ref()
                 .ok_or("missing legacy kart registration")?;
-            use openkart_resources::parameters::legacy_stock;
-            let (policy, fields) = if profile.era == Era::Classic {
-                legacy_stock::p1141_stock(*id, name, channel)?
-            } else {
-                legacy_stock::stock_fields(profile.era, *id, name, channel)?
-                    .map(|fields| (profile.era, fields))
-            }
-            .ok_or_else(|| {
+            let (policy, fields) = (profile.stock)(*id, name, channel)?.ok_or_else(|| {
                 format!(
                     "no {} time-attack stock for kart item {id} ({name}) at {}",
                     profile.records,

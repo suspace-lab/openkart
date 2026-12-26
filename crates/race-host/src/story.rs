@@ -93,6 +93,30 @@ fn definition_kind(step: &Value) -> Option<&'static str> {
     }
 }
 
+fn game_speed(doc: &Value) -> Option<&str> {
+    rows(doc, "BaseParam")
+        .next()
+        .and_then(|row| attr(row, "gameSpeed"))
+        .filter(|s| !s.is_empty())
+}
+
+// gameSpeed is a protocol channel, distinct from the license-era levelSpec.
+fn story_speed(raw: &str, legacy_series: bool) -> Result<crate::SpeedGrade, String> {
+    let selector = raw
+        .parse::<u8>()
+        .map_err(|_| format!("invalid gameSpeed {raw:?}"))?;
+    crate::SpeedGrade::ALL
+        .into_iter()
+        .find(|grade| {
+            if legacy_series {
+                grade.historical_s_selector() == Some(selector)
+            } else {
+                grade.available_in(true) && grade.speed_type() == selector
+            }
+        })
+        .ok_or_else(|| format!("unsupported gameSpeed {raw:?}"))
+}
+
 fn mission_mode(doc: &Value) -> Result<&Value, String> {
     doc["children"]
         .as_array()
@@ -869,15 +893,10 @@ impl RacePack {
                 None
             },
         };
-        let speed = rows(&drive, "BaseParam")
-            .next()
-            .and_then(|v| attr(v, "gameSpeed"))
-            .and_then(|n| n.parse::<u8>().ok())
-            .and_then(|id| {
-                crate::SpeedGrade::available_for_pack(true)
-                    .into_iter()
-                    .find(|g| g.speed_type() == id)
-            });
+        let speed = game_speed(&drive)
+            .map(|raw| story_speed(raw, c.legacy_time_attack().is_some()))
+            .transpose()
+            .map_err(|e| format!("{chapter}:{step}:{level}: {e}"))?;
         let actors: Vec<_> = rows(row, "AiKart")
             .map(|r| {
                 let field = |key: &str| attr(r, key).and_then(|s| s.parse::<u32>().ok());
@@ -1013,6 +1032,18 @@ fn recording_objective(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn story_channels_do_not_alias_license_grades() {
+        use crate::SpeedGrade::*;
+        for (raw, grade) in [("0", S1), ("1", S2), ("2", S3)] {
+            assert_eq!(story_speed(raw, true), Ok(grade));
+            assert_eq!(story_speed(raw, false), Ok(grade));
+        }
+        assert!(story_speed("3", true).is_err());
+        assert!(story_speed("bad", true).is_err());
+        assert_eq!(story_speed("7", false), Ok(Standard));
+    }
 
     #[test]
     fn only_shadow_ignores_the_configured_start_offset() {

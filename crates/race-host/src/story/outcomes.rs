@@ -1,4 +1,5 @@
-//! Pack-backed integration checks. Only the input observations are scripted.
+//! Pack-backed integration checks. Button retries drive physics directly.
+//! The other outcome probes script input observations.
 //! The session, level data, opponents, item updates and verdict are production code.
 use super::*;
 use crate::{
@@ -821,6 +822,118 @@ fn story_classic_layout_keeps_recorded_opponents_outside_p872() -> Result<(), St
             assert!(ghost.drivers().eq(original.drivers()), "{version} {id}");
             assert_eq!(ghost.story_opponent_uniform(), None, "{version} {id}");
         }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+fn drive_attempt(m: &mut Mission, s: &mut HeadlessSession, drive: bool) -> Result<(), String> {
+    use crate::{action, session::Action, InputEdge};
+    let mut pilot = pilot::Pilot::default();
+    let mut held = Action::default();
+    let mut edges = Vec::with_capacity(10);
+    let (mut next, mut boost) = (0, 0);
+    for tick in 0..10_000 {
+        let now = s.last.elapsed_ms as u32;
+        edges.clear();
+        // Tap the accelerator near GO, then hold it and steer every 32 ms.
+        // Only ordinary control edges enter the session, including on retry.
+        if drive && tick >= 160 && now >= next {
+            let buttons = if now == 0 {
+                Action {
+                    forward: tick % 2 == 0,
+                    ..Default::default()
+                }
+            } else {
+                let points = s
+                    .engine
+                    .sample_ahead(s.session, pilot::Pilot::lookahead(s.last.speed_kmh))
+                    .map_err(|e| e.to_string())?;
+                next = now + 32;
+                Action {
+                    forward: true,
+                    brake: false,
+                    ..pilot.buttons(&s.last, points, 300.)?
+                }
+            };
+            let mut buffer = [InputEdge::default(); 8];
+            edges.extend_from_slice(buttons.edges(held, &mut buffer));
+            held = buttons;
+        }
+        if drive && now > 0 && now >= boost {
+            for down in [true, false] {
+                edges.push(InputEdge {
+                    action: action::BOOST,
+                    down,
+                });
+            }
+            boost = now + 1000;
+        }
+        s.advance(f64::from(tick * TICK_MS), &edges)?;
+        if m.update(s)? || s.last.finished {
+            return Ok(());
+        }
+    }
+    Err(format!("no verdict for {}", m.report.mission))
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires the P3563 CN client pack"]
+fn story_p3563_button_retries() -> Result<(), String> {
+    let root = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    for (id, kind, win, loss) in [
+        ("chapter_olympos:3:0", "TimeAttack", "finishLine", "timeout"),
+        (
+            "chapter_nemoBlock:18:0",
+            "CheckpointTimeAttack",
+            "finishLine",
+            "timeout",
+        ),
+        ("chapter_boomhill:7:0", "KnockOut", "survived", "eliminated"),
+        ("chapter_NewMoonhill:16:0", "Escape", "escaped", "caught"),
+        (
+            "chapter_NewChina:17:0",
+            "Tracing",
+            "overtook",
+            "lostContact",
+        ),
+    ] {
+        let mut race = load(pack, &catalog, id, None)?;
+        assert!(!race.recording_allowed);
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        assert!(m.items.is_none());
+        assert_eq!(m.report.kind, kind);
+        let initial = serde_json::to_value(&m.report).unwrap();
+        let mut first = None;
+        for (attempt, drive) in [true, false, true].into_iter().enumerate() {
+            if attempt > 0 {
+                let generation = s.last.revision.generation;
+                m.restart()?;
+                s.restart(0.)?;
+                assert_eq!(s.last.revision.generation, generation + 1);
+                assert!(s.story_routes.is_empty());
+                assert_eq!(serde_json::to_value(&m.report).unwrap(), initial);
+            }
+            drive_attempt(m, &mut s, drive)?;
+            let reason = if drive { win } else { loss };
+            assert_eq!(m.report.reason, Some(reason), "{id} attempt {attempt}");
+            assert_eq!(m.report.passed, Some(drive));
+            let time = m.report.finish_ms.unwrap();
+            assert!(time > 0);
+            eprintln!("{id} {kind} {reason} {time} ms");
+            if drive {
+                let report = serde_json::to_value(&m.report).unwrap();
+                assert_eq!(first.get_or_insert_with(|| report.clone()), &report, "{id}");
+            }
+        }
+        s.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
     }
     Ok(())
 }

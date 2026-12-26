@@ -6,6 +6,7 @@ use crate::{
 use openkart_archive::{
     decode_pack_index, pack_mounts, pack_region, rho5_part_name, PackMount, Rho5Archive, RhoArchive,
 };
+use openkart_resources::parameters::legacy_stock;
 use openkart_resources::{
     binary_xml, parse_decimal_number, text_archive_xml, text_xml_root, Reader,
 };
@@ -193,6 +194,7 @@ pub(crate) fn is_complete_data_pack(name: &str, part_ids: &[u32]) -> bool {
 enum PackIndex {
     P872Cn,
     P1141Cn,
+    P1243Cn,
     P1616Cn,
     P2626Cn,
     P3563Cn,
@@ -203,6 +205,7 @@ enum PackIndex {
 pub(crate) struct LegacyTimeAttack {
     pub(crate) records: &'static str,
     pub(crate) era: crate::Era,
+    pub(crate) stock: fn(u16, &str, u8) -> Result<legacy_stock::StockRow, String>,
 }
 
 impl PackIndex {
@@ -213,6 +216,9 @@ impl PackIndex {
             }
             ("217dcaa43cad4f03acfa9eafcd48f0b22a957f884d5c27e307e21880dc2fbd65", "cn") => {
                 Self::P1141Cn
+            }
+            ("9ddd7a52f913b79608c35a65fd16187372e978cb37d7111ca1fbcea6d4d6a48d", "cn") => {
+                Self::P1243Cn
             }
             ("a6cbe7df36ca99713ac140218d54b092d9270c1e4e1c478930c3912a3f831622", "cn") => {
                 Self::P1616Cn
@@ -438,10 +444,17 @@ impl<'a> Client<'a> {
         match (self.index, self.region()) {
             (PackIndex::P1141Cn, "cn") => Some(LegacyTimeAttack {
                 records: "p1141-cn",
+                stock: legacy_stock::p1141_stock,
                 era: crate::Era::Classic,
+            }),
+            (PackIndex::P1243Cn, "cn") => Some(LegacyTimeAttack {
+                records: "p1243-cn",
+                stock: legacy_stock::p1243_stock,
+                era: crate::Era::Peak,
             }),
             (PackIndex::P1616Cn, "cn") => Some(LegacyTimeAttack {
                 records: "p1616-cn",
+                stock: legacy_stock::p1616_stock,
                 era: crate::Era::Wide,
             }),
             _ => None,
@@ -2009,6 +2022,14 @@ mod tests {
             .modern_layout()
             .unwrap_err()
             .contains("mixes classic and modern"));
+    }
+
+    #[test]
+    fn p1243_requires_the_exact_cn_index() {
+        let digest = "9ddd7a52f913b79608c35a65fd16187372e978cb37d7111ca1fbcea6d4d6a48d";
+        assert_eq!(PackIndex::identify(digest, "cn"), PackIndex::P1243Cn);
+        assert_eq!(PackIndex::identify(digest, "kr"), PackIndex::Other);
+        assert_eq!(PackIndex::identify(&digest[1..], "cn"), PackIndex::Other);
     }
 
     #[test]
