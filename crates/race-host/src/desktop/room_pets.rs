@@ -12,7 +12,8 @@ use crate::{
     Region,
 };
 
-const BOXES: [[f64; 3]; 1] = [[142.5, 27., -539.]];
+// Seat 1 reaches this box early enough for the 500 ms pickup delay to end before its shot.
+const BOXES: [[f64; 3]; 1] = [[142.5, 27., -527.5]];
 
 pub(super) struct Feed {
     pub(super) manifest: Manifest,
@@ -297,6 +298,14 @@ fn check_pets(
     let mut updates = Vec::new();
     let mut previous = [Action::default(); 2];
     for tick in 1..=if pair.is_some() { 276 } else { 555 } {
+        if tick == 284 {
+            let view = grid.items().unwrap().presentation();
+            assert_eq!(
+                (view.slots[0].0[0], view.slots[0].1[0]),
+                (f64::from(crate::items::Item::Rocket.slot_id()), false),
+                "seat 1 must have a usable rocket before pressing the item key"
+            );
+        }
         let inputs = manifest
             .roster
             .entries()
