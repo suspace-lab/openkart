@@ -19,7 +19,7 @@ enum okrl_operation {
 };
 /* STEP takes a positive repeat and one byte per row. RESET_AT takes a row
  * index. Other operations ignore arg and input. SAVE and RESTORE require
- * a single row. See docs/rl-env.md for JSON, key bits and column definitions.
+ * a single row. See docs/integration/rl-env.md for JSON, key bits and column definitions.
  * Use non-overlapping buffers. len is a float count, rows * (policy ? 86 : 55).
  * Raw output is [rows,55]. Policy output concatenates next, final and tail. */
 int32_t okrl_v1_call(uint64_t handle, uint32_t operation, uint32_t arg,

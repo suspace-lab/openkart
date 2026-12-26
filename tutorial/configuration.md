@@ -2,10 +2,23 @@
 
 **English** | [简体中文](configuration.zh-CN.md)
 
-OpenKart keeps persistent settings in one small YAML file,
-`~/.openkart/config.yaml`. Everything you change for a single run stays on the
-command line. This guide documents every config section, every accepted speed
-grade and mode, the complete key-name reference, and copy-pasteable templates.
+## One race or every race?
+
+To try WASD once, preview `openkart run --dry-run --controls wasd`.
+Check `execution.desktop.controls`, then remove `--dry-run` to play.
+This leaves your default controls intact.
+
+To make WASD the default in an existing YAML file, preview the edit first.
+
+```sh
+openkart config path
+openkart config set --set 'controls.active="wasd"' --dry-run --json
+```
+
+Check the target and `changes`. To save, replace `--dry-run` with
+`--if-revision REV`, substituting the preview's `revision` for REV.
+Verify the result with `openkart config show`. See [controls](#controls) for
+key bindings and [player profiles](player-profiles.md) for kart and driver choices.
 
 ## Where the config file lives
 
@@ -50,7 +63,7 @@ Values are always resolved as **CLI flags > config file > built-in defaults**.
 
 | Setting | CLI flag | YAML key | Built-in default |
 | --- | --- | --- | --- |
-| Client pack | `--client <PATH>` | `client` | none |
+| Resource pack | `--client` or `--content` | `client` or `content` | none |
 | Region | `--region <REGION>` | `region` | `auto` | Accepts `auto`, `cn`, `kr`, `tw`, `en`, and `zz` (case-insensitive). Selects the resource locale for HUD, countdown, and display names; missing explicit variants fall back to shared (`@zz`) and unlocalized files. Classic grades use `kr-retro` for Korean locale and `cn-retro` otherwise; modern grades use `cn`. |
 | Track | `--track <ID_OR_NAME>` | `defaults.track` | first local track |
 | Kart | `--kart <ID_OR_NAME>` | `defaults.kart` | first local kart |
@@ -68,9 +81,12 @@ the file does not exist yet, the built-in default applies.
 
 ## Complete config schema
 
-Every section and key is optional except that runs need a client pack from
-either `client` or `--client`. Missing keys keep their built-in defaults. This
-is the complete annotated shape:
+A race needs one resource directory. This example uses Data. For a static
+collection on Unix, replace the top-level `client` with `content`. Choose
+one source. You can also supply the directory on the command line.
+Isolated runs with `--one-shot` skip YAML and require an explicit directory.
+Omitted settings use built-in defaults. When creating a file through
+`api config create`, also supply `region`. Use `auto` when unsure.
 
 ```yaml
 client: /path/to/Data
@@ -127,6 +143,7 @@ controls:
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `client` | path string | none | Path to your local `Data` directory containing `aaa.pk` and its archives. Relative paths are resolved against the config file's directory. Overridden by `--client <PATH>`. |
+| `content` | path string | none | Static collection directory on Unix. Use `--content <PATH>` for one run. |
 
 ### `profile`
 
@@ -144,7 +161,7 @@ Set `profile: player.json` at the top level, relative to this YAML file. With a 
 | `defaults.ghost` | enum or path | `off` | `off`, `best` (local best ghost store), or a path ending in `.ksv` for explicit ghost playback. See [ghosts](#ghosts). |
 
 `loadout.default` and `loadout.byKart` use the same fields as
-[`--race-equipment`](../docs/race-equipment.md). Per-race precedence is CLI
+[`--race-equipment`](../docs/gameplay/race-equipment.md). Per-race precedence is CLI
 cosmetic flags, `--race-equipment` JSON, the selected profile, a matching `byKart` entry, then
 `loadout.default`. Kart keys match the selected model ID case-insensitively. A
 loadout `kartItemId` can choose the model when `--kart` is omitted; when
@@ -154,7 +171,7 @@ loadout `kartItemId` can choose the model when `--kart` is omitted; when
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `loadout.default` | equipment object | empty | Baseline selection for any chosen kart. Fields and types are listed in the [equipment reference](../docs/race-equipment.md). |
+| `loadout.default` | equipment object | empty | Baseline selection for any chosen kart. Fields and types are listed in the [equipment reference](../docs/gameplay/race-equipment.md). |
 | `loadout.byKart` | model ID to equipment object map | empty | Per-model overrides. Supplied fields replace the same field from `loadout.default`; omitted fields keep the baseline. Model keys match case-insensitively, and duplicate keys that differ only by case are rejected. |
 
 ### `video`
@@ -545,4 +562,4 @@ openkart run --controls left_handed
 - If a selector matches no local asset, see
   [Troubleshooting missing assets](getting-started.md#6-troubleshooting-missing-assets).
 
-For every flag and exit code, see the [CLI reference](../docs/cli-reference.md).
+For every flag and exit code, see the [CLI reference](../docs/cli/reference.md).

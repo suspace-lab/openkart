@@ -34,7 +34,7 @@ fn rollout(data: &Path) -> Result<(), String> {
 `RaceOptions::new(1)` selects one lap, standard speed, automatic era selection, time attack, and
 `GhostMode::Off`. `RaceMode::InfiniteBoost` is the other supported training
 mode. `Env::reset` reuses the loaded session. For fixed-thread batches, use
-`VecEnv`; see the [full RL environment guide](../../docs/rl-env.md) for the
+`VecEnv`; see the [full RL environment guide](../../docs/integration/rl-env.md) for the
 48-column observation layout, action semantics, episode status, thread model,
 determinism limits, and benchmark procedure.
 
@@ -47,5 +47,5 @@ cargo check -p openkart-rl --examples
 ```
 
 For static-course snapshots, cached neutral starts and the optional
-[C and NumPy interfaces](../../docs/rl-env.md#python-and-c), see the guide.
+[C and NumPy interfaces](../../docs/integration/rl-env.md#python-and-c), see the guide.
 Build the binding with `cargo build --release -p openkart-rl-ffi`.

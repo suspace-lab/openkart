@@ -3,35 +3,38 @@ name: openkart
 description: 用本机 OpenKart CLI 查赛道、选车换角色、改装配件、同屏双人、无限加速、试跑、开一局、看 KSV 回放、分享比赛、调画面和按键、进房间或改存档。Use for OpenKart race setup, launch, tuning, replays and profiles.
 ---
 
-# 用 OpenKart 帮玩家操作
+# 操作 OpenKart
 
-有终端且用户要操作时，实际执行命令，根据输出继续。只问用法就解释。
-没有终端就说明无法代跑，给出下一条命令。用玩家的语言回答。
+玩家只问用法就解释。要操作时用 `openkart --version` 确认程序，全程用同一份。
+先读最相关的一页，跨任务时跟随链接。没有终端时说明未执行，给出下一步命令。
 
-用 `openkart --version` 确认程序，全程用同一份。只读所需主题。
-找不到入口用 `openkart skills get --topic index` 查命令和对应主题。缺文件时用 `openkart skills get --topic race`，把 race 换成主题名。全文见 `openkart skills get`。
+| 玩家想做什么 | 读哪一页 | 何时完成 |
+| --- | --- | --- |
+| 查名字、ID、支持的时代或导出目录 | [目录](references/catalog.md) | 返回查询结果，不开局 |
+| 检查、开局、同屏、无窗口、分享、故事、画面或按键 | [比赛](references/race.md) | 区分预检、启动和完赛 |
+| 满级、顶配、换装 | [改装](references/tuning.md) | 只配车就预检，明确要求比赛才启动 |
+| 保存设置、创建或切换档案 | [存档](references/profile.md) | 只看差异就停在预览，提交后回读 |
+| 播放、采样、录制或挑战幽灵 | [录像](references/replay.md) | 按请求核对时间、车手或导出结果 |
+| 加入直连房间 | [联机](references/multiplayer.md) | 核实邀请和指纹后再连接 |
+| 严格计划、截图、托管、安装 | [高级操作](references/advanced.md) | 只做请求的步骤 |
+| 命令失败 | [排错](references/troubleshooting.md) | 有新信息才重试 |
+
+缺页时用 `openkart skills get --topic race`，把 race 换成文件名（不含 .md）。
+找不到入口用 `openkart skills get --topic index`。查单条命令的参数用
+`openkart schema --command run`。只有需要全文时才用 `openkart skills get`。
 
 ## 普通比赛
 
-1. 用玩家的资源路径。没给就用 `openkart config show` 查看 `client`、`content` 和 `region`。
-   仍缺路径才问。Data 目录用 --client DATA，Unix 静态包用 --content CONTENT。地区未知用 auto。
-2. 按 [比赛](references/race.md) 执行 **run --dry-run --one-shot**，带齐本轮选项。
-   赛道、车和角色直接传玩家给的名字或 ID。CLI 会解析名字和检查兼容性。遇到多个候选让玩家选。
-3. 核对 race 和 execution。只配车、只检查或结果不符就停。改参数要重新预检。
-   “跑某图”和“试跑”都要求启动。要求启动且预检通过，**原命令只删除 --dry-run**。按实际结果报告，只能模拟时给出拟执行命令。别代驾。
+1. 从 [比赛](references/race.md) 选择预检入口。继承设置用 --config 或默认配置，独立单局用 --one-shot。两者互斥。
+   独立单局缺路径时用 `openkart config show` 查看 `client`、`content` 和 `region`。
+2. 用 run --dry-run 带齐执行选项。名字或 ID 直接传给 CLI。多项匹配让玩家选。
+   不确定参数就查 `openkart schema --command run` 的 flags、conflictsWith 和 localPlayer。要求冲突就停。
+3. 核对 race 和 execution 的最终值、sources 的来源、scope 的实际范围。仅检查、失败或不符就停。改参数后重新预检。
+   “跑某图”和“试跑”都要求启动。预检通过且允许启动时，**原命令只删除 --dry-run**。只能模拟时给拟执行命令，不代驾。
 
-“其他不变”保留比赛选择，只覆盖明确变更。换车别带旧行号和配件。
-每轮重新确定是否启动、无窗口、同屏、录制或保存。要求互斥时先问，别擅自舍弃一项。
-默认不写文件。单局跳过 YAML、默认档案和个人纪录。OPENKART_GHOST_DIR 不能关闭纪录。
-路径和搜索词作为独立参数，含空格时加引号。替换示例占位符，别公开路径、分享码或邀请。
-
-## 按需查阅
-
-- 查询和批量导出资源目录用 [目录](references/catalog.md)，返回结果就停。
-- 改车用 [改装](references/tuning.md)，录制和播放用 [录像](references/replay.md)。
-- 改默认设置或档案用 [存档](references/profile.md)，写入前预览，写后回读。
-- 分享码、画面、按键、操控时代、幽灵挑战和故事见 [比赛](references/race.md)，进房见 [联机](references/multiplayer.md)。
-- 计划、模拟 API、截图和托管见 [高级操作](references/advanced.md)。失败见 [排错](references/troubleshooting.md)。
+“其他不变”保留比赛选择。换车别沿用旧行号和配件。每轮重新确定启动方式、录制和写入授权。
+--one-shot 跳过 YAML、默认档案和个人纪录。OPENKART_GHOST_DIR 只能改目录。
+替换占位符，路径和名字作为独立参数传入，带空格时加引号。不要公开本地路径、邀请或收到的分享码。
 
 ## 找不到程序时
 

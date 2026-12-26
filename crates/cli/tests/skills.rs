@@ -385,7 +385,10 @@ fn ordinary_race_examples_are_reversible_previews() {
             continue;
         }
         if let Some(live) = argv.strip_prefix(&["--dry-run"]) {
-            assert!(live.contains(&"--one-shot"), "unisolated preview: {live:?}");
+            assert!(
+                live.contains(&"--one-shot") ^ live.windows(2).any(|p| p == ["--config", "YAML"]),
+                "expected one explicit settings source: {live:?}"
+            );
             // Every preview must be a complete, parseable launch after removing one flag.
             openkart_cli::Cli::try_parse_from(
                 ["openkart", "run"].into_iter().chain(live.iter().copied()),
@@ -403,6 +406,8 @@ fn ordinary_race_examples_are_reversible_previews() {
         );
     }
     for option in [
+        "--config",
+        "--one-shot",
         "--headless",
         "--local-player",
         "--record",

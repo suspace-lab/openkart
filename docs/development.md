@@ -76,8 +76,8 @@ and `crates/race-engine/tests/fixtures/`. Their filenames use neutral profile na
 that convention when adding fixtures, and update `include_str!` / path
 references in the same change when a fixture is renamed.
 
-See [downstream compatibility checks](p00-checks.md) for isolated CPU builds,
-external callers and PGO. Use the [desktop retest guide](desktop-timing.md)
+See [downstream compatibility checks](testing/compatibility.md) for isolated CPU builds,
+external callers and PGO. Use the [desktop retest guide](desktop/desktop-timing.md)
 to compare rendering costs.
 
 The renderer also has an optional `diagnostics` feature for trace spans:
@@ -94,7 +94,7 @@ one or more of `OPENKART_TEST_P3563_DATA`, `OPENKART_TEST_P872_DATA`,
 `OPENKART_TEST_P1616_DATA`, and `OPENKART_TEST_P2626_DATA` to the matching
 local `Data` directories. The tuning scan requires `OPENKART_TEST_P3563_DATA`.
 The detailed commands, report paths, and optional scan filters are in the
-[equipment and tuning reference](race-equipment.md) and [track sweep guide](track-sweep.md);
+[equipment and tuning reference](gameplay/race-equipment.md) and [track sweep guide](testing/track-sweep.md);
 the vehicle sweep command and report settings are in the equipment reference.
 
 These scans are ignored tests when they require a pack. Without a configured
@@ -131,7 +131,12 @@ Use the [clap derive API](https://docs.rs/clap/latest/clap/_derive/) in
    inline command example or an exact `openkart schema --command PATH` lookup.
    Explain when to use it and when to stop. Keep flag inventories out of
    `SKILL.md`. The installer generates `references/index.md` from the binary.
-5. Run `cargo test --locked -p openkart-cli`. The suite checks clap assertions,
+5. Regenerate [the CLI command reference](cli/commands.md) with
+   `cargo run --locked -p openkart-cli --example cli-docs`. Commit the result
+   with the parser changes. The generator uses clap-markdown as a development
+   dependency. CI passes `-- --check` to compare without writing. Put examples,
+   runtime decisions and side effects in the [CLI guide](cli/reference.md).
+6. Run `cargo test --locked -p openkart-cli`. The suite checks clap assertions,
    command and argument help, per-command workflow coverage, example parsing
    and installed pages. Inspect the affected command's `--help` and
    `openkart skills get --topic index`. Exercise the changed workflow with
@@ -153,7 +158,7 @@ Use the [clap derive API](https://docs.rs/clap/latest/clap/_derive/) in
    credentials, local paths and debugging output outside this repository.
    A regression comparison establishes compatibility with a revision only.
 4. Review the entire diff, including untracked files. Check formatting, run
-   the affected suites and [compatibility checks](p00-checks.md), then check
+   the affected suites and [compatibility checks](testing/compatibility.md), then check
    links, examples and the help text of the binary being shipped. Report
    skipped or unverified scenarios separately. Before a push, check the
    staged files, commit identities, remote and destination branch.
@@ -162,7 +167,7 @@ When the [workspace graph](architecture.md#workspace-layering) changes, compare
 its edges with `cargo metadata --locked --no-deps --format-version 1`.
 Count direct workspace dependencies, excluding dev dependencies.
 `tools/check-docs.py` checks the package list but cannot detect a missing
-edge. Follow the [compatibility checks](p00-checks.md) for downstream callers
+edge. Follow the [compatibility checks](testing/compatibility.md) for downstream callers
 and inspect CPU packages separately before combining desktop features.
 
 The solo comparison runs one headless lap in the CN region. Choose a course
@@ -331,7 +336,7 @@ The test job builds the synthetic preview producer and each platform's
 receiver. Linux uses Xvfb and software Vulkan. Windows checks DX12 texture
 exchange. Both jobs expect six releases. macOS compiles the Metal receiver.
 All three run `cargo test --workspace`, including the Python session handshake.
-See the [hardware validation matrix](v5-alpha.md#platform-checks--验证矩阵)
+See the [hardware validation matrix](archive/v5-alpha.md#platform-checks--验证矩阵)
 for checks outside CI.
 
 The Ubuntu cleanliness job checks Python syntax for the examples and RL
@@ -426,7 +431,7 @@ cargo build --release --locked -p openkart-rl-ffi --target x86_64-unknown-linux-
 │   ├── rl-ffi/              C and Python training interfaces
 │   └── cli/                 `openkart` binary and config management
 ├── tutorial/                user-facing guides (English + 简体中文)
-├── docs/                    architecture, CLI reference, development
+├── docs/                    task index, reference, design and testing
 └── tools/audit-cleanliness.py
 ```
 
@@ -435,8 +440,17 @@ cargo build --release --locked -p openkart-rl-ffi --target x86_64-unknown-linux-
 - User-facing guides are bilingual pairs: `tutorial/<name>.md` and
   `tutorial/<name>.zh-CN.md`, each with the top language switcher
   `English | 简体中文`. Update both languages together.
-- Developer references in `docs/` are English; keep terminology and config/CLI
-  examples in sync with `tutorial/configuration.md`.
+- Start at the [documentation index](README.md). Reserve the top level for
+  the index, architecture, roadmap and development guide. Put command
+  behavior in `cli/`, external contracts in `integration/`, and content
+  specifications in `content-v1/`. Use `gameplay/` for player-facing rules,
+  `engine/` for implementation and `desktop/` for presentation.
+- Put validation procedures in `testing/` and retired designs and migration
+  records in `archive/`. Link new pages from both indexes or a reachable
+  topic page. Run `python3 tools/check-docs.py target/debug/openkart` to
+  catch broken links and unreachable pages.
+- Write developer references in English. Use the `.zh-CN.md` suffix for
+  Chinese pages. Keep configuration examples aligned with the tutorial.
 - Commands in docs use placeholder selectors (`YOUR_TRACK`, `YOUR_KART`,
   `YOUR_CHARACTER`, `your_track_id`, and so on). Do not paste real third-party
   asset names or tables into examples or fixtures.

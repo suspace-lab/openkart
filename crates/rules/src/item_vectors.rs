@@ -1,4 +1,4 @@
-//! Synthetic item cases and archived classification. See docs/item-authority.zh-CN.md.
+//! Synthetic item cases and archived classification. See docs/engine/item-authority.zh-CN.md.
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet};

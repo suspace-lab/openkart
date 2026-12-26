@@ -1,5 +1,6 @@
-"""Check local links and the documented race entry points against a built CLI."""
+"""Check guide links and generated command coverage against a built CLI."""
 
+import json
 import re
 import subprocess
 import sys
@@ -11,12 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 GUIDES = (
     "README",
     "tutorial/getting-started",
+    "tutorial/configuration",
+    "tutorial/player-profiles",
     "crates/direct/README",
-    "docs/multiplayer",
-    "docs/roadmap",
-    "docs/public-api",
 )
-REFERENCES = ("docs/architecture.md", "docs/cli-reference.md", "docs/development.md")
 ROOM_FLAGS = ("--local-player", "--connect", "--invite", "--pin", "--rules")
 
 
@@ -27,18 +26,37 @@ def anchors(page):
             yield re.sub(r"[^\w -]", "", title).replace(" ", "-")
 
 
-def check_links(page):
+def local_links(page):
     body = page.read_text(encoding="utf-8")
     for _, raw in re.findall(r"\[([^\]]*)\]\(([^\s)]+)\)", body):
         link = urlsplit(raw)
         if link.scheme or link.netloc:
             continue
         target = page.parent / unquote(link.path) if link.path else page
-        fragment = unquote(link.fragment)
+        yield target.resolve(), unquote(link.fragment), raw
+
+
+def check_links(page):
+    for target, fragment, raw in local_links(page):
         if not target.exists() or (
             fragment and target.suffix == ".md" and fragment not in anchors(target)
         ):
             yield f"{page.relative_to(ROOT)} links to a missing target {raw}"
+
+
+def check_navigation(pages):
+    remaining = set(pages)
+    pending = [ROOT / "docs/README.md", ROOT / "docs/README.zh-CN.md"]
+    for index in pending:
+        if index not in remaining:
+            yield f"Missing documentation index: {index.relative_to(ROOT)}"
+    while pending:
+        page = pending.pop()
+        if page in remaining:
+            remaining.remove(page)
+            pending.extend(target for target, _, _ in local_links(page))
+    for page in sorted(remaining):
+        yield f"Unreachable from the documentation index: {page.relative_to(ROOT)}"
 
 
 def check_options(binary):
@@ -55,12 +73,22 @@ def check_options(binary):
             if (flag in options) != (flag in allowed):
                 yield f"Check {flag} visibility in {' '.join(command)} --help"
 
-    reference = (ROOT / "docs/cli-reference.md").read_text(encoding="utf-8")
-    run_section = reference.split("## `openkart run`", 1)[1].split("\n## ", 1)[0]
-    for flag in ROOM_FLAGS:
-        row = re.compile(rf"^\| `{flag}(?: |`)", re.MULTILINE)
-        if not row.search(run_section) or len(row.findall(reference)) != 1:
-            yield f"Expected one option row under openkart run for {flag}"
+    reference = (ROOT / "docs/cli/commands.md").read_text(encoding="utf-8")
+    sections = reference.split("\n## ")[1:]
+    commands = json.loads(subprocess.check_output([binary, "schema"]))["commands"]
+    expected = {"openkart " + cmd["path"].replace(".", " ") for cmd in commands}
+    names = [section.splitlines()[0].strip("`") for section in sections]
+    if len(names) != len(expected) or set(names) != expected:
+        yield f"Check generated command headings: {expected ^ set(names)}"
+    for name, section in zip(names, sections):
+        if f"**Usage:** `{name} " not in section and f"**Usage:** `{name}`" not in section:
+            yield f"Incorrect usage for {name}"
+        path = ".".join(name.split()[1:])
+        schema = json.loads(subprocess.check_output([binary, "schema", "--command", path]))
+        flags = {flag["name"] for flag in schema["flags"] if flag["name"].startswith("--")}
+        documented = set(re.findall(r"^\* `(--[\w-]+)", section, re.MULTILINE))
+        if flags != documented:
+            yield f"Check generated options for {name}: {flags ^ documented}"
 
 
 def check_workspace():
@@ -93,13 +121,16 @@ def check_workspace():
 
 def main(binary):
     pages = [ROOT / f"{name}{suffix}" for name in GUIDES for suffix in (".md", ".zh-CN.md")]
-    pages.extend(ROOT / name for name in REFERENCES)
+    docs = sorted((ROOT / "docs").rglob("*.md"))
+    pages.extend(docs)
+    pages.extend((ROOT / "crates/cli/skills/openkart").rglob("*.md"))
     errors = [error for page in pages for error in check_links(page)]
+    errors.extend(check_navigation(docs))
     errors.extend(check_options(binary))
     errors.extend(check_workspace())
     if errors:
         raise SystemExit("\n".join(errors))
-    print(f"Checked {len(pages)} guides and {len(ROOM_FLAGS)} race options.")
+    print(f"Checked {len(pages)} guides, command coverage and {len(ROOM_FLAGS)} race options.")
 
 
 if __name__ == "__main__":

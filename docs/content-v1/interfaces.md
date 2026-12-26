@@ -4,7 +4,7 @@
 
 The commands and signatures below are proposed interfaces. Expose a leaf
 in help and schema discovery only when its stage passes. Preserve all
-existing [player commands](../cli-reference.md) and [public APIs](../public-api.md)
+existing [player commands](../cli/reference.md) and [public APIs](../integration/public-api.md)
 when content selection is absent.
 
 ## Tool commands
@@ -68,7 +68,7 @@ record policy, telemetry, share tokens and the [race launcher](../../crates/cli/
   at `simulate`, `capture` and `run --plan`. Plans omit local paths.
 - Equipment, tuning, paint palettes, story scripts, animated actors and
   item tables require data absent from v1. Requests for them fail during
-  preparation. Both [replay viewers](../viewers.md) accept content scenes.
+  preparation. Both [replay viewers](../integration/viewers.md) accept content scenes.
   Overview needs a unique track match. Chase also requires the recorded
   driver and matching competition metadata.
 
@@ -169,7 +169,7 @@ reconnect, rejection cases, independent verification and WAL recovery.
 
 ## Diagnostics
 
-Tool failures use the existing [machine error envelope](../cli-reference.md#offline-machine-protocol).
+Tool failures use the existing [machine error envelope](../cli/reference.md#offline-machine-protocol).
 Emit one JSON object and LF to stderr with empty stdout. `field` is the
 offending flag or `logical/path#/json/pointer` using RFC 6901 escapes,
 a logical path alone for a binary error, or null if no location exists.

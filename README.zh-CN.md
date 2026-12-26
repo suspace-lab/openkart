@@ -8,7 +8,7 @@ OpenKart 是用 Rust 编写的开源跨平台卡丁车竞速引擎和命令行�
 
 仓库不附带比赛资源包。运行比赛时，请用 `--client` 指定你有权使用的本地 `Data` 目录。
 
-从 v4.0 升级时，可先看 [v5.0 Alpha 迁移说明和平台验证情况](docs/v5-alpha.md#从-v40-升级到-v50-alpha)。
+从 v4.0 升级时，可先看 [v5.0 Alpha 迁移说明和平台验证情况](docs/archive/v5-alpha.md#从-v40-升级到-v50-alpha)。
 
 ## 快速开始
 
@@ -59,11 +59,11 @@ openkart run --headless --ticks 300
 
 ## 驾驶时代
 
-平时只需选速度档。默认的 `auto` 让标准、无限和扩展档使用当前包原装参数，S1–S3 保留各车系的巅峰手感，经典档使用初始操控。详见[速度档映射、成绩与高级对照选项](docs/driving-eras.zh-CN.md)。
+平时只需选速度档。默认的 `auto` 让标准、无限和扩展档使用当前包原装参数，S1–S3 保留各车系的巅峰手感，经典档使用初始操控。详见[速度档映射、成绩与高级对照选项](docs/gameplay/driving-eras.zh-CN.md)。
 
 ## 运行功能
 
-- 用 `openkart run --client /path/to/Data --story play` 在终端选章、选关，进入故事比赛。要复查关卡和资源，请看[故事模式设计与实测范围](docs/story-architecture.zh-CN.md)。
+- 用 `openkart run --client /path/to/Data --story play` 在终端选章、选关，进入故事比赛。要复查关卡和资源，请看[故事模式设计与实测范围](docs/engine/story-architecture.zh-CN.md)。
 - 桌面模式通过系统音频输出播放本地资源包中的赛道背景音乐（BGM）和比赛音效。
 - 将 `video.antialiasing` 设为 `smaa` 可启用分三步渲染的 SMAA 抗锯齿，设为 `fxaa` 可启用 FXAA。
 - 用 `--ghost PATH.ksv` 播放幽灵回放。桌面模式下，`--ghost best` 会加载对应的本地最佳记录，并把录制时限内更快的完赛回放保存到 `~/.openkart/ghosts/`。
@@ -71,28 +71,16 @@ openkart run --headless --ticks 300
 
 ## 文档
 
-| 指南 | English | 简体中文 |
-| --- | --- | --- |
-| 入门指南 | [tutorial/getting-started.md](tutorial/getting-started.md) | [tutorial/getting-started.zh-CN.md](tutorial/getting-started.zh-CN.md) |
-| 配置与按键 | [tutorial/configuration.md](tutorial/configuration.md) | [tutorial/configuration.zh-CN.md](tutorial/configuration.zh-CN.md) |
+| 要做什么 | 从这里开始 |
+| --- | --- |
+| 跑第一场比赛 | [入门指南](tutorial/getting-started.zh-CN.md) |
+| 调画面、按键或默认设置 | [配置与按键](tutorial/configuration.zh-CN.md) |
+| 保存车手和改装 | [玩家配置](tutorial/player-profiles.zh-CN.md) |
+| 查某条命令的参数 | [自动生成的命令参考](docs/cli/commands.md)，或运行 `openkart run --help` |
+| 理解比赛结果和存档规则 | [CLI 行为说明](docs/cli/reference.md) |
+| 让 Agent 操作 | [安装 Skill](docs/cli/reference.md#agent-skill)，用 `openkart skills get --topic index` 查主题 |
 
-开发者与技术参考：
-
-- [项目范围与开发计划](docs/roadmap.zh-CN.md)
-- [接入方式与兼容性](docs/public-api.zh-CN.md)
-- [架构说明](docs/architecture.md)：工作区 crate 分层与原生 wgpu 渲染管线。
-- [本机比赛事件、控制与输入接口](docs/session.zh-CN.md)和[共享纹理预览](docs/preview.zh-CN.md)供启动器和仪表盘订阅。
-- [RL 环境](docs/rl-env.md)：`openkart-rl` API、观测列、批处理语义与本地性能复测。
-- [CLI 参考](docs/cli-reference.md)：子命令、参数、退出码与无头 JSON 输出。
-- [玩家配置](tutorial/player-profiles.zh-CN.md) 统一管理角色、车辆、装备和改装，完赛后按 **C** 复制启动命令。
-- [比赛装备](docs/race-equipment.md)：装备配置、外观、性能改装与资源包扫描。
-- [P872 原厂参数输入](docs/p872-stock.md)：可选的本地原厂参数 JSON 格式。
-- [赛道扫描](docs/track-sweep.md)：资源包赛道覆盖范围与复跑方式。
-- [车辆扫描复核](docs/vehicle-sweep-gaps.md)：P3563/P872 诊断数量及基线说明。
-- [参数接线检查](docs/PARAMETER_WIRING_GUARDS.md)：检查单人运行时车辆参数是否接入的三层门槛。
-- [比赛进入](docs/normal-race-entry.md)、[HUD 与结算](docs/normal-race-hud.md)
-  和[经典骑手头像](docs/classic-rider-hud.md)：桌面比赛显示与呈现细节。
-- [开发指南](docs/development.md)：构建、测试、清洁度门禁以及三平台 CI 与发布流程。
+[浏览完整文档](docs/README.zh-CN.md) · [公开接口](docs/integration/public-api.zh-CN.md) · [架构](docs/architecture.md) · [开发指南](docs/development.md) · [路线图](docs/roadmap.zh-CN.md)
 
 ## 安装
 
@@ -109,7 +97,7 @@ openkart run --headless --ticks 300
 
 在终端运行 `openkart skills install`，按编号选择一个或多个工具即可安装技能。仅在当前项目使用时，可在项目根目录加上 `--project`。WorkBuddy 用户请检查「已安装」列表，必要时上传并启用技能。
 
-脚本中建议明确指定目标，例如 `openkart skills install --harness claude`。设置了 `CI` 或重定向标准流时，无参数命令仅写入 `~/.agents/skills`，默认配置的 Codex、Pi 和 DeepSeek Harness 可读取该目录。详见[安装目标与目录](docs/cli-reference.md#agent-skill)。
+脚本中建议明确指定目标，例如 `openkart skills install --harness claude`。设置了 `CI` 或重定向标准流时，无参数命令仅写入 `~/.agents/skills`，默认配置的 Codex、Pi 和 DeepSeek Harness 可读取该目录。详见[安装目标与目录](docs/cli/reference.md#agent-skill)。
 
 安装时会写入入口 `SKILL.md` 和 `references/` 下的分主题文档，复制或上传时请保留整个目录。无需安装也可以用 `openkart skills get --topic race` 只看比赛，或用 `openkart skills get` 查看完整指南。升级程序不会覆盖已安装的文件。旧版单文件技能可先移到技能目录外备份，再重新安装并合并个人修改。
 

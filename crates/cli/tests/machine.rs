@@ -1094,6 +1094,52 @@ fn content_player_uses_the_shared_race_pipeline() {
     .unwrap();
     assert_eq!(checked["race"]["track"], "example.ring/ring");
     assert_eq!(checked["race"]["laps"], 1);
+    let equivalent = |mut actual: Value, expected: &Value| {
+        assert_ne!(actual["sources"], expected["sources"]);
+        actual["sources"] = expected["sources"].clone();
+        assert_eq!(actual, *expected);
+    };
+    let yaml = "content: example\ndefaults:\n  track: example.ring/ring\nvideo:\n  width: 1536\n";
+    fs::write(root.join("week end.yaml"), yaml).unwrap();
+    let inherited = |extra: &[&str]| -> Value {
+        serde_json::from_str(&player(
+            &[
+                &[
+                    "run",
+                    "--dry-run",
+                    "--config",
+                    "week end.yaml",
+                    "--laps",
+                    "5",
+                ][..],
+                extra,
+            ]
+            .concat(),
+            0,
+        ))
+        .unwrap()
+    };
+    let saved = inherited(&[]);
+    assert_eq!(saved["sources"]["config"], "loaded");
+    assert_eq!(saved["sources"]["pack"], "yaml");
+    assert_eq!(saved["sources"]["track"], "yaml");
+    assert_eq!(saved["sources"]["width"], "yaml");
+    assert_eq!(saved["sources"]["height"], "default");
+    assert_eq!(saved["sources"]["laps"], "cli");
+    assert_eq!(saved["race"]["laps"], 5);
+    assert_eq!(saved["execution"]["desktop"]["width"], 1536);
+    let best = inherited(&["--ghost", "best", "--records", "local"]);
+    assert_eq!(best["records"], "off");
+    assert_eq!(best["scope"]["launchRecords"], "readWrite");
+    assert_eq!(best["scope"]["personalBestChecked"], false);
+    let repeated = inherited(&["--width", "1536", "--track", "ring"]);
+    assert_eq!(repeated["sources"]["width"], "cli");
+    assert_eq!(repeated["sources"]["track"], "cli");
+    equivalent(repeated, &saved);
+    assert_eq!(
+        fs::read_to_string(root.join("week end.yaml")).unwrap(),
+        yaml
+    );
     // A fully specified query and an isolated race must work without opening YAML.
     fs::write(root.join("player.yaml"), "[").unwrap();
     // Run the actual examples a skill reader sees, with a broken ambient config.
@@ -1232,6 +1278,17 @@ fn content_player_uses_the_shared_race_pipeline() {
     let duo = check(&["--local-player", "--mode", "time-attack"]);
     assert_eq!(duo["execution"]["localPlayer"], true);
     assert_eq!(duo["desktopVerified"], false);
+    let duo_record = check(&["--local-player", "--record", "duo.ksv"]);
+    let scope = &duo_record["scope"];
+    assert_eq!(scope["localDrivers"], 2);
+    assert_eq!(scope["distinctLoadouts"], 1);
+    assert_eq!(scope["share"]["includesAllDrivers"], false);
+    assert_eq!(scope["recording"]["riders"], 1);
+    assert_eq!(scope["recording"]["saved"], false);
+    assert_eq!(scope["launchRecords"], "off");
+    assert!(!root.join("duo.ksv").exists());
+    assert_eq!(isolated_recording["sources"]["profile"], "cli");
+    assert_eq!(single["sources"]["config"], "skipped");
     assert!(player(
         &[
             "run",
@@ -1264,12 +1321,18 @@ fn content_player_uses_the_shared_race_pipeline() {
         0,
     ))
     .unwrap();
+    assert_eq!(recording["sources"]["config"], "absent");
     assert_eq!(recording["execution"]["recordRequested"], true);
     assert!(!root.join("preview.ksv").exists());
     assert!(!root.join("absent.yaml").exists());
     assert_eq!(single["dryRun"], true);
     assert!(single.get("command").is_none());
-    assert_eq!(check(&["--share", token.trim()]), single);
+    let replayed = check(&["--share", token.trim()]);
+    assert_eq!(replayed["sources"]["track"], "share");
+    assert_eq!(replayed["sources"]["region"], "share");
+    assert_eq!(replayed["sources"]["pack"], "cli");
+    assert_eq!(replayed["sources"]["laps"], "share");
+    equivalent(replayed, &single);
     for flag in [
         ["--parts", "top"],
         ["--level", "max"],
@@ -1295,7 +1358,7 @@ fn content_player_uses_the_shared_race_pipeline() {
     );
     let from_config: Value =
         serde_json::from_str(&player(&["run", "--dry-run", "--config", "init.yaml"], 0)).unwrap();
-    assert_eq!(from_config, checked);
+    equivalent(from_config, &checked);
     let spec = json!({"schema":"openkart.race-spec/1","trackId":"example.ring/ring","kartId":"example.ring/box","characterId":"example.ring/pilot"});
     fs::write(root.join("spec.json"), spec.to_string()).unwrap();
     let plan = player(
@@ -1512,7 +1575,7 @@ fn content_player_uses_the_shared_race_pipeline() {
         0,
     ))
     .unwrap();
-    assert_eq!(shared, checked);
+    equivalent(shared, &checked);
     fs::write(
         root.join("race.yaml"),
         "content: example\ndefaults:\n  mode: infinite-boost\n",

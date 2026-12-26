@@ -1,6 +1,6 @@
 # WinUI 3 and DX12
 
-[Hosted launch](../../../docs/viewers.md) · [Frame contract](../../../docs/preview.md#windows) · [Native receiver](src/main.rs)
+[Hosted launch](../../../docs/integration/viewers.md) · [Frame contract](../../../docs/integration/preview.md#windows) · [Native receiver](src/main.rs)
 
 This integration sketch targets a WinUI 3 desktop owner. It has not been run on Windows.
 

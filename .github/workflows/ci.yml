@@ -97,10 +97,11 @@ jobs:
           OPENKART_GHOST_DIR: ${{ runner.temp }}/openkart-ci-ghosts
         run: cargo test --workspace
 
-      - name: Check race documentation against the CLI
+      - name: Verify generated command reference and documentation links
         if: runner.os == 'Linux'
         run: |
           cargo build --locked -p openkart-cli --bin openkart
+          cargo run --locked -p openkart-cli --example cli-docs -- --check
           python3 tools/check-docs.py target/debug/openkart
 
   cleanliness:

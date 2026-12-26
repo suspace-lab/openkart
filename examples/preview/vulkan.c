@@ -1,4 +1,4 @@
-// Standalone Linux launcher. Build instructions are in docs/preview.md.
+// Standalone Linux launcher. Build instructions are in docs/integration/preview.md.
 #define _GNU_SOURCE
 #include "openkart_preview.h"
 #include <SDL2/SDL.h>

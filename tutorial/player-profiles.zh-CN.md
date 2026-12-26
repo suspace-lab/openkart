@@ -2,18 +2,24 @@
 
 [English](player-profiles.md) | **简体中文**
 
-一份 JSON 就能保存车辆、角色、喷漆、装备和改装。先[配置本地客户端](configuration.zh-CN.md)，再用查询结果替换下面的大写占位符。
+## 新建档案，先试一局
+
+档案保存车、角色、外观和改装。先[设置资源目录](getting-started.zh-CN.md#3-发现本地资源包)。
+查出车和角色的完整 ID，把它们分别填到 KART 和 DRIVER。
 
 ```sh
 openkart list karts
 openkart list characters
-openkart list equipment --category color
-openkart list equipment --category skidMark
 openkart profile init player.json --kart KART --character DRIVER
-openkart profile edit --profile player.json --color PAINT --skid-mark MARK
+openkart profile show player.json
 openkart run --dry-run --profile player.json
-openkart run --profile player.json
 ```
+
+`profile init` 会创建文件，已有档案时跳过这一步。对比 `profile show` 的内容和
+预检返回的 `race.profile`。确认匹配后，运行 `openkart run --profile player.json`。
+这次选择不会切换默认档案。下一步可以[换装](#车辆外观)或[改车](#改装同一个文件)。
+
+## 设为默认档案
 
 在已有配置中切档，先运行 `openkart profile use --profile player.json --dry-run` 预览，去掉 `--dry-run` 后生效。命令会验证档案并写入绝对路径。`openkart profile use --clear` 只解除默认引用。其他键和注释保持原样。无法安全编辑时请手动修改下面的顶层键。YAML 中的相对路径以配置文件所在目录为准。首次创建配置也可以用 `openkart config init --client DATA --profile player.json`。
 
@@ -39,7 +45,7 @@ profile: player.json
 
 - `kart` 和 `character` 接受准确的资源键或显示名。车型对应多行时用 `equipment.kartItemId` 指定。性能改装和宠物可自动匹配唯一车行。
 - 可选整数 `riderColor` 只改变角色颜色，`equipment.colorId` 同时影响车和角色。命令行 `--rider-color` 优先。
-- `equipment` 支持[完整装备字段](../docs/race-equipment.md#loadout-fields)，包括各代改装、宠物、服饰、贴花、车牌、尾灯和特效。名字喷漆 `ridColorId`、必杀技 `specialKitId` 和奖励卡 `rpLucciBonusId` 可保存。单人竞速缺少名字显示、道具赛或奖励结算逻辑，带这些字段会明确报错。
+- `equipment` 支持[完整装备字段](../docs/gameplay/race-equipment.md#loadout-fields)，包括各代改装、宠物、服饰、贴花、车牌、尾灯和特效。名字喷漆 `ridColorId`、必杀技 `specialKitId` 和奖励卡 `rpLucciBonusId` 可保存。单人竞速缺少名字显示、道具赛或奖励结算逻辑，带这些字段会明确报错。
 - `stockExceed: true` 清除下层配置继承来的换型，省略则继承。同一文件中不能同时设置 `equipment.exceed`。
 
 从高到低依次为本次运行的快捷参数、`--race-equipment`、所选 profile、YAML 的 `loadout.byKart` 和 `loadout.default`。每个装备字段整体替换，尾灯与涂装各自的不同代际互斥。换车时保留其他槽位并重新校验兼容性。`--profile FILE` 替换默认文件，`--no-profile` 跳过默认文件，`--no-loadout-defaults` 跳过 YAML 的两层装备。
@@ -56,7 +62,7 @@ openkart run --dry-run --profile player.json --ghost off --track TRACK
 
 `init` 不会覆盖已有文件。修改已有档案请用 `profile edit`。`--set` 接受 JSON 值，复杂对象请按所用终端的规则加引号。`--unset` 恢复继承。编辑通过格式校验后原子写入。`show` 和 `run --dry-run` 省略路径会读取默认配置。`run --dry-run` 启动相同的模拟逻辑，不驾驶也不读取或保存个人成绩，输出合并结果、官方个人最佳成绩资格和运行选项。强化、部件和飞宠均可保存个人最佳成绩和幽灵。比赛摘要中的 `race_metadata` 记录本次配装及性能改装标志 `performanceModified`。
 
-[驾驶时代](../docs/driving-eras.zh-CN.md) 默认由 `auto` 随速度档选择。跨时代对照时可用 `openkart run --dry-run --profile player.json --speed s1 --era modern` 预检。分享码中的 `auto` 会随速度档调整，用 `--era auto` 可取消分享码中固定的时代。
+[驾驶时代](../docs/gameplay/driving-eras.zh-CN.md) 默认由 `auto` 随速度档选择。跨时代对照时可用 `openkart run --dry-run --profile player.json --speed s1 --era modern` 预检。分享码中的 `auto` 会随速度档调整，用 `--era auto` 可取消分享码中固定的时代。
 
 ## 车辆外观
 
@@ -114,7 +120,7 @@ openkart api config read --config "$CFG"
 openkart api config set-profile --config "$CFG" --profile "$PROFILE" --dry-run
 ```
 
-创建不覆盖已有文件。配置输入可用 YAML 或 JSON，须提供非空 `client` 和 `region`，其余部分按需填写。
+创建不覆盖已有文件。配置输入可用 YAML 或 JSON，须提供 `region` 和一个非空路径（`client` 或 `content`）。
 只保存明确给出的设置。读取返回原始字节的 `revision`，不追踪配置内的引用。
 切档时验证档案，仅修改顶层 `profile` 为绝对路径。把预览中的 `revision` 赋给 `REV`，
 将 `--dry-run` 换成 `--if-revision "$REV"` 即可提交。解除引用时把 `--profile "$PROFILE"`
@@ -142,7 +148,7 @@ openkart api profile patch --profile "$PROFILE" --input patch.json --if-revision
 成功时标准输出只有一个 JSON 值，失败时标准错误只有一个 `openkart.error/1` 对象。
 退出码 0 表示成功，1 表示内部错误，2 表示用法错误，3 表示路径缺失或需要管道输入，
 4 表示文档无效，5 表示冲突或目标不安全，6 表示读写失败。
-旧命令保持原有输出。详见[机器协议](../docs/cli-reference.md#offline-machine-protocol)。
+旧命令保持原有输出。详见[机器协议](../docs/cli/reference.md#offline-machine-protocol)。
 
 ## 直接改档与本地目录
 
