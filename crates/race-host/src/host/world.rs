@@ -749,6 +749,46 @@ mod tests {
     use openkart_race_hud::{finish::FinishFrame, orchestrator::RaceResults};
 
     #[test]
+    #[ignore = "requires an isolated desktop GPU process"]
+    fn garage_failed_mount_releases_view_and_target() -> Result<(), String> {
+        let size = [64, 64];
+        let mut gpu = pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(msg)?;
+        let session = gpu.simulation_begin().map_err(msg)?;
+        let mut images = Vec::new();
+        // Abort before commit, as on a missing required texture. Exercise more than
+        // the entire view budget on the same renderer.
+        for _ in 0..65 {
+            let pending = PendingView::new(&mut gpu, size)?;
+            pending
+                .renderer
+                .map_create(pending.view, session, false)
+                .map_err(msg)?;
+            images.push(pending.target);
+        }
+        assert!(gpu.port_images_released(&images).map_err(msg)?);
+        let pending = PendingView::new(&mut gpu, size)?;
+        let view = pending.view;
+        let target = pending.commit();
+        assert!(!gpu.port_images_released(&[target]).map_err(msg)?);
+        gpu.remove_view(view).map_err(msg)?;
+        gpu.port_remove(2, target).map_err(msg)?;
+        gpu.simulation_end(session).map_err(msg)?;
+
+        // A full view table must also roll back the target allocated first.
+        let mut views = Vec::new();
+        for _ in 0..64 {
+            views.push(gpu.create_view().map_err(msg)?);
+        }
+        let free = gpu.port_free_image_slots().map_err(msg)?;
+        assert!(PendingView::new(&mut gpu, size).is_err());
+        assert_eq!(gpu.port_free_image_slots().map_err(msg)?, free);
+        for view in views {
+            gpu.remove_view(view).map_err(msg)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn projected_replay_keeps_running_after_the_camera_driver_finishes() -> Result<(), String> {
         let playback = crate::host::ghost::synthetic_ksv(
             "village_R01",
@@ -1035,6 +1075,49 @@ mod tests {
         let mut finish = NormalRaceFrame::driver_hud(&dnf).unwrap().finish.unwrap();
         apply_settlement(&mut finish, &obs, None);
         assert!(finish.results.is_none());
+    }
+}
+
+// The renderer survives a failed race entry. Keep ownership until WorldScene
+// can take over both handles, including across early returns from asset uploads.
+struct PendingView<'a> {
+    renderer: &'a mut BevyRenderer,
+    target: u32,
+    view: u32,
+    committed: bool,
+}
+
+impl<'a> PendingView<'a> {
+    fn new(renderer: &'a mut BevyRenderer, size: [u32; 2]) -> Result<Self, String> {
+        let target = renderer
+            .port_image(size[0], size[1], &[1001, 1001, 1006, 1006], &[], true)
+            .map_err(msg)?;
+        let view = renderer
+            .create_view()
+            .inspect_err(|_| {
+                let _ = renderer.port_remove(2, target);
+            })
+            .map_err(msg)?;
+        Ok(Self {
+            renderer,
+            target,
+            view,
+            committed: false,
+        })
+    }
+
+    fn commit(mut self) -> u32 {
+        self.committed = true;
+        self.target
+    }
+}
+
+impl Drop for PendingView<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = self.renderer.remove_view(self.view);
+            let _ = self.renderer.port_remove(2, self.target);
+        }
     }
 }
 
@@ -1398,10 +1481,9 @@ impl WorldScene {
         .map_err(msg)?;
 
         let size = renderer.surface_size();
-        let target = renderer
-            .port_image(size[0], size[1], &[1001, 1001, 1006, 1006], &[], true)
-            .map_err(msg)?;
-        let view = renderer.create_view().map_err(msg)?;
+        let pending = PendingView::new(renderer, size)?;
+        let view = pending.view;
+        let renderer = &mut *pending.renderer;
         renderer
             .map_create(view, boot.session, false)
             .map_err(msg)?;
@@ -2424,6 +2506,7 @@ impl WorldScene {
         } else {
             None
         };
+        let target = pending.commit();
         Ok(Self {
             podium,
             split,

@@ -9,6 +9,35 @@ pub(super) struct View {
     buttons: Vec<(Rect, KeyCode)>,
 }
 
+fn buffer_size(size: PhysicalSize<u32>) -> [u32; 2] {
+    clamp_physical_size(size.width, size.height)
+}
+
+fn buffer_pointer(size: PhysicalSize<u32>, [x, y]: [f64; 2]) -> [f64; 2] {
+    let [w, h] = buffer_size(size);
+    [
+        x * f64::from(w) / f64::from(size.width.max(1)),
+        y * f64::from(h) / f64::from(size.height.max(1)),
+    ]
+}
+
+#[test]
+fn garage_buffer_limits_both_axes() {
+    for (physical, expected) in [
+        ([5120, 2880], [4096, 2880]),
+        ([2880, 5120], [2880, 4096]),
+        ([0, 0], [0, 0]),
+        ([1920, 1080], [1920, 1080]),
+    ] {
+        assert_eq!(buffer_size(physical.into()), expected);
+        let center = |[w, h]: [u32; 2]| [f64::from(w) / 2., f64::from(h) / 2.];
+        assert_eq!(
+            buffer_pointer(physical.into(), center(physical)),
+            center(expected)
+        );
+    }
+}
+
 impl View {
     pub fn new(events: &ActiveEventLoop) -> Result<Self, String> {
         let window = Arc::new(
@@ -17,13 +46,17 @@ impl View {
                     Window::default_attributes()
                         .with_title("OpenKart · Garage")
                         .with_inner_size(LogicalSize::new(1120, 720))
-                        .with_min_inner_size(LogicalSize::new(640, 480)),
+                        .with_min_inner_size(LogicalSize::new(640, 480))
+                        .with_max_inner_size(PhysicalSize::new(
+                            MAX_BACKBUFFER_DIM,
+                            MAX_BACKBUFFER_DIM,
+                        )),
                 )
                 .map_err(|e| e.to_string())?,
         );
         let gpu = pollster::block_on(BevyRenderer::create_desktop_with_options(
             window.clone(),
-            window.inner_size().into(),
+            buffer_size(window.inner_size()),
             false,
             true,
         ))
@@ -38,7 +71,8 @@ impl View {
         })
     }
 
-    pub fn hit(&self, [x, y]: [f64; 2]) -> Option<KeyCode> {
+    pub fn hit(&self, pointer: [f64; 2]) -> Option<KeyCode> {
+        let [x, y] = buffer_pointer(self.window.inner_size(), pointer);
         self.buttons
             .iter()
             .find(|([l, t, w, h], _)| x >= *l && x < l + w && y >= *t && y < t + h)
@@ -46,7 +80,7 @@ impl View {
     }
 
     pub fn draw(&mut self, menu: &Menu) -> Result<(), String> {
-        let size: [u32; 2] = self.window.inner_size().into();
+        let size = buffer_size(self.window.inner_size());
         if size.contains(&0) {
             return Ok(());
         }

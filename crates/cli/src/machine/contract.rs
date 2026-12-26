@@ -70,6 +70,7 @@ fn profile(output: bool) -> Value {
     json!({"type":"object","required":required,"additionalProperties":false,"properties":{
         "format":{"const":"openkart.profile/1"},"equipment":equipment(),
         "nickname":{"type":"string","description":"Display name, trimmed to at most 128 UTF-8 bytes with no internal control characters. Omitted or blank uses the race default."},
+        "lastTrack":{"type":"string","description":"Last track selected in the local garage."},
         "kart":{"type":"string"},"character":{"type":"string"},"riderColor":integer(u32::MAX),
         "stockExceed":{"type":"boolean"}}})
 }
@@ -78,6 +79,8 @@ pub(super) fn patch() -> Value {
     let mut fields = profile(false)["properties"].take();
     let props = fields.as_object_mut().unwrap();
     props.remove("format");
+    // Only the garage updates its cursor. Profile edits preserve it.
+    props.remove("lastTrack");
     let equipment = props.remove("equipment").unwrap();
     for (key, shape) in equipment["properties"].as_object().unwrap() {
         props.insert(format!("equipment.{key}"), shape.clone());
@@ -264,6 +267,40 @@ pub(super) fn describe(path: &str, result: &mut Value) {
 mod tests {
     use super::*;
     use crate::{machine::documents, Profile};
+
+    #[test]
+    fn garage_track_is_optional_profile_data_only() {
+        let mut read = json!({});
+        describe("api.profile.read", &mut read);
+        let schema = protocol("openkart.profile/1").unwrap();
+        let saved = json!(Profile {
+            last_track: Some("track".into()),
+            ..Default::default()
+        });
+        for shape in [
+            &schema["definition"],
+            &read["output"]["properties"]["profile"],
+        ] {
+            assert_eq!(shape["properties"]["lastTrack"]["type"], "string");
+            assert!(!shape["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("lastTrack")));
+            assert!(saved
+                .as_object()
+                .unwrap()
+                .keys()
+                .all(|k| shape["properties"].get(k).is_some()));
+        }
+        let patch = patch();
+        assert!(patch["properties"]["set"]["properties"]
+            .get("lastTrack")
+            .is_none());
+        assert!(!patch["properties"]["unset"]["items"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("lastTrack")));
+    }
 
     #[test]
     fn every_published_patch_path_can_be_unset_on_a_partial_profile() {
