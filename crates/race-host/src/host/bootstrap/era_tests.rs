@@ -31,6 +31,180 @@ fn pack() -> PathBuf {
     PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap())
 }
 
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_cn_displaced_registrations_accept_matching_catalog_ids() -> Result<(), String> {
+    let data = pack();
+    let (mut pack, _) = crate::RacePack::discover_for_race(
+        &data,
+        Region::Cn,
+        Some(["village_R01", "tank1", "bazzi"]),
+        &mut |_| {},
+    )?;
+    for (model, id, grade) in [
+        ("bike41", 687, Some(4)),
+        ("blackShark3", 585, None),
+        ("flubber8", 622, Some(4)),
+        ("league3", 861, Some(4)),
+        ("sheffer4", 641, Some(4)),
+        ("sheffer4", 676, Some(4)),
+        ("tank1", 571, Some(3)),
+    ] {
+        let tuning = pack
+            .tuning(model, id)
+            .unwrap_or_else(|e| panic!("{model}/{id}: {e}"));
+        assert_eq!((tuning.kart_item_id, tuning.grade), (id, grade), "{model}");
+        let selection = RaceEquipmentSelection {
+            kart_item_id: Some(id),
+            ..Default::default()
+        };
+        let equipment = crate::host::race_equipment::resolve(
+            pack.prepared.as_mut().unwrap(),
+            model,
+            crate::RaceMode::TimeAttack,
+            selection.clone(),
+        )
+        .unwrap_or_else(|e| panic!("{model}/{id}: {e}"));
+        assert_eq!(
+            (equipment.item_id, equipment.engine_grade),
+            (id, grade),
+            "{model}"
+        );
+        let track = "village_R01";
+        let character = "bazzi";
+        let (race_pack, _) = crate::RacePack::discover_for_race(
+            &data,
+            Region::Cn,
+            Some([track, model, character]),
+            &mut |_| {},
+        )?;
+        let mut race = Race::load_from_pack(
+            race_pack.with_records(crate::Records::Disabled),
+            track,
+            model,
+            character,
+            RaceOptions::new(1),
+            Some(selection),
+            None,
+            &mut |_| {},
+        )
+        .unwrap_or_else(|e| panic!("loading {model}/{id}: {e}"));
+        assert_eq!(race.effective_kart_item_id(), Some(id), "{model}");
+        let client = &mut race.legacy_mut()?.pack.take_client()?;
+        let boot = race
+            .bootstrap(
+                &mut HeadlessRaceHost::new(),
+                client,
+                race.legacy()?.visuals.as_ref().unwrap(),
+                0,
+                true,
+                None,
+                &mut [],
+            )
+            .unwrap_or_else(|e| panic!("assembling {model}/{id}: {e}"));
+        // Black Shark's CN row omits the grade. The model's base row supplies grade 4.
+        assert_eq!(boot.engine_grade, grade.unwrap_or(4), "{model}");
+    }
+    assert!(pack
+        .validate_garage(
+            "tank1",
+            RaceEquipmentSelection {
+                kart_item_id: Some(572),
+                ..Default::default()
+            }
+        )
+        .is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_cn_cosmetics_keep_selected_kart_with_conflicting_registration() -> Result<(), String> {
+    let track = "village_R01";
+    let model = "sheffer4";
+    let character = "bazzi";
+    let (pack, _) = crate::RacePack::discover_for_race(
+        &pack(),
+        Region::Cn,
+        Some([track, model, character]),
+        &mut |_| {},
+    )?;
+    let race = Race::load_from_pack(
+        pack.with_records(crate::Records::Disabled),
+        track,
+        model,
+        character,
+        RaceOptions::new(1),
+        Some(RaceEquipmentSelection {
+            kart_item_id: Some(676),
+            head_band_id: Some(EquipmentItem::Id(7)),
+            ..Default::default()
+        }),
+        None,
+        &mut |_| {},
+    )?;
+    assert_eq!(race.effective_kart_item_id(), Some(676));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_cn_headbands_without_authored_chance_load_decorations() -> Result<(), String> {
+    let mut client = Client::open_race(pack(), Region::Cn)?;
+    for id in [1, 2, 5, 6, 7] {
+        let selection = RaceEquipmentSelection {
+            head_band_id: Some(EquipmentItem::Id(id)),
+            ..Default::default()
+        };
+        let (rider, decorations) =
+            crate::host::cosmetics::resolve_rider(&mut client, "bazzi", &selection)
+                .unwrap_or_else(|e| panic!("headband {id}: {e}"));
+        assert_eq!(rider.gear.headband, 0, "headband {id}");
+        assert_eq!(decorations.len(), 1, "headband {id}");
+        assert_eq!(decorations[0].paths.len(), 4, "headband {id}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+#[cfg(feature = "desktop")]
+fn p3563_cn_pets_with_authored_key_order_load_animations() -> Result<(), String> {
+    let mut client = Client::open_race(pack(), Region::Cn)?;
+    let mut failures = Vec::new();
+    for (id, water_bomb, rocket) in [
+        (56, Some(40), None),
+        (103, None, Some(40)),
+        (158, None, Some(20)),
+    ] {
+        let selection = RaceEquipmentSelection {
+            kart_item_id: Some(1170),
+            pet_id: Some(EquipmentItem::Id(id)),
+            ..Default::default()
+        };
+        let (rider, _) = crate::host::cosmetics::resolve_rider(&mut client, "bazzi", &selection)?;
+        assert_eq!(
+            (rider.gear.pet_water_bomb, rider.gear.pet_rocket),
+            (water_bomb, rocket)
+        );
+        let equipment = crate::host::race_equipment::resolve(
+            &mut client,
+            "dragonSaberX",
+            crate::RaceMode::TimeAttack,
+            selection,
+        )?;
+        if let Err(error) = crate::host::race_pet::OrdinaryPetAssets::prepare(
+            &mut client,
+            &equipment.pet.unwrap(),
+            &mut |_, _| Ok(1),
+        ) {
+            failures.push(format!("pet {id}: {error}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    Ok(())
+}
+
 fn assembled(
     kart: &str,
     era: Era,

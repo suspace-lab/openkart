@@ -177,6 +177,7 @@ fn resolved_assembly(
         Some(resolve_with_tables(
             client,
             &rig.name,
+            RaceMode::TimeAttack,
             selection,
             &inventory.base,
             &inventory.local,

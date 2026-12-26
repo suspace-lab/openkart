@@ -24,6 +24,9 @@ pub struct Track<const N: usize> {
 }
 impl<const N: usize> Track<N> {
     pub fn read(r: &mut Reader) -> Result<Self, &'static str> {
+        Self::read_keys(r, true)
+    }
+    fn read_keys(r: &mut Reader, chronological: bool) -> Result<Self, &'static str> {
         let base = r.row()?;
         let n = r.count(100000)?;
         let mut keys = Vec::with_capacity(n);
@@ -32,7 +35,7 @@ impl<const N: usize> Track<N> {
             if t < 0.
                 || t > u32::MAX as f64
                 || t.fract() != 0.
-                || keys.last().is_some_and(|(p, _)| *p > t)
+                || (chronological && keys.last().is_some_and(|(p, _)| *p > t))
             {
                 return Err("Actor key time/order");
             }
@@ -102,6 +105,14 @@ impl<const N: usize> Track<N> {
         Ok(std::array::from_fn(|k| {
             f(f(va[k] * f(1. - u)) + f(vb[k] * u))
         }))
+    }
+}
+
+impl Track<1> {
+    pub(crate) fn read_pet_face_keys(r: &mut Reader) -> Result<Self, &'static str> {
+        // Pet face controllers can contain descending timestamps. Keep the
+        // authored traversal order for these discrete keys.
+        Self::read_keys(r, false)
     }
 }
 const TRACK_COUNT: usize = 24;

@@ -79,13 +79,12 @@ impl Rider {
                 self.gear.goggles = Some(lens(Default::default(), |key| item.row.attr(key)));
             }
             "headBand" => {
-                self.gear.headband = item
-                    .row
-                    .attr("probability")
-                    .and_then(probability)
-                    .ok_or_else(|| {
-                        format!("missing or invalid headband probability for {}", item.id)
-                    })?
+                // A decoration can have no authored UFO defense chance.
+                self.gear.headband = match item.row.attr("probability") {
+                    Some(raw) => probability(raw)
+                        .ok_or_else(|| format!("invalid headband probability for {}", item.id))?,
+                    None => 0,
+                };
             }
             "balloon" => {
                 let get = |key| {
@@ -338,6 +337,25 @@ mod tests {
             } else {
                 assert_eq!(selected.unwrap().0.gear, gear);
             }
+        }
+    }
+
+    #[test]
+    fn headband_effect_uses_authored_chance_and_rejects_invalid_values() {
+        for (raw, expected) in [
+            ("0", Ok(0)),
+            ("70,90", Ok(70)),
+            ("101", Err("invalid headband probability for 4")),
+        ] {
+            let catalog = EquipmentCatalog::new(
+                json!({"children":[row("headBand", &[("id", "4"), ("name", "band"), ("probability", raw)])]}),
+                Value::Null,
+                Default::default(),
+            );
+            let item = &catalog.items(crate::EquipmentSlot::HeadBand).unwrap()[0];
+            let mut rider = Rider::default();
+            let selected = rider.equip(item).map(|()| rider.gear.headband);
+            assert_eq!(selected.as_ref().copied().map_err(String::as_str), expected);
         }
     }
 }

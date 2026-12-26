@@ -101,7 +101,9 @@ fn pet_model(
     })
 }
 
-fn optional_tables(client: &mut Client<'_>) -> Result<[std::sync::Arc<Value>; 2], String> {
+pub(super) fn optional_tables(
+    client: &mut Client<'_>,
+) -> Result<[std::sync::Arc<Value>; 2], String> {
     Ok([
         client.race_equipment_table(false)?.unwrap_or_default(),
         client.race_equipment_table(true)?.unwrap_or_default(),
@@ -377,6 +379,18 @@ pub(crate) fn validate_kart_id(client: &mut Client<'_>, kart: &str, id: u16) -> 
     kart_identity(&row, kart, id).map(|_| ())
 }
 
+pub(crate) fn selected_kart_identity(
+    client: &mut Client<'_>,
+    kart: &str,
+    id: u16,
+) -> Result<(u16, String), String> {
+    let [base, local] = optional_tables(client)?;
+    let registered = crate::assets::registered_kart([base.as_ref(), local.as_ref()], kart)
+        .map(|(id, _, grade)| (id, grade));
+    let selected = select_kart(&base, &local, kart, id, registered)?;
+    Ok((selected.id, selected.name.to_owned()))
+}
+
 fn kart_identity<'a>(row: &ItemRow<'a>, kart: &str, id: u16) -> Result<&'a str, String> {
     row.attr("name")
         .map(str::trim)
@@ -384,9 +398,68 @@ fn kart_identity<'a>(row: &ItemRow<'a>, kart: &str, id: u16) -> Result<&'a str, 
         .ok_or_else(|| format!("kart item {id} does not resolve to model {kart}"))
 }
 
+pub(super) struct SelectedKart<'a> {
+    pub id: u16,
+    pub name: &'a str,
+    pub row: ItemRow<'a>,
+    pub registered_grade: Option<u16>,
+}
+
+pub(super) fn select_kart<'a>(
+    base: &'a Value,
+    local: &'a Value,
+    kart: &str,
+    id: u16,
+    registered: Option<(u16, u16)>,
+) -> Result<SelectedKart<'a>, String> {
+    let row = equipment_row(base, local, "kart", id)?;
+    let name = kart_identity(&row, kart, id)?;
+    let mut selected = SelectedKart {
+        id,
+        name,
+        row,
+        registered_grade: None,
+    };
+    if let Some((canonical, grade)) = registered {
+        if canonical == id {
+            selected.registered_grade = Some(grade);
+        } else {
+            let row = equipment_row(base, local, "kart", canonical)?;
+            // A regional overlay can reuse the preferred base ID for a different model.
+            // In that case the validated selection owns both identity and equipment fields.
+            if let Ok(name) = kart_identity(&row, kart, canonical) {
+                selected = SelectedKart {
+                    id: canonical,
+                    name,
+                    row,
+                    registered_grade: Some(grade),
+                };
+            }
+        }
+    }
+    Ok(selected)
+}
+
+fn plant_effect_matches_mode(node: &Value, mode: crate::RaceMode) -> bool {
+    use crate::RaceMode;
+
+    let game_type = match mode {
+        // Retain the existing Infinite Boost policy until its gameType is known.
+        RaceMode::TimeAttack | RaceMode::InfiniteBoost => "TimeAttack",
+        RaceMode::SpeedSolo => "SpeedIndi",
+        RaceMode::SpeedTeam => "SpeedTeam",
+        RaceMode::ItemSolo => "ItemIndi",
+        RaceMode::ItemTeam => "ItemTeam",
+    };
+    table_attr(node, "gameType")
+        .filter(|modes| !modes.trim().is_empty())
+        .is_none_or(|modes| modes.split(';').any(|token| token.trim() == game_type))
+}
+
 fn plant_parts(
     client: &mut Client<'_>,
     kart: &str,
+    mode: crate::RaceMode,
     parts: &PerformancePartSelection,
 ) -> Result<(serde_json::Map<String, Value>, Option<String>), String> {
     let locale = client.pack_region();
@@ -439,12 +512,8 @@ fn plant_parts(
                     part.id
                 ));
             }
-            if let Some(modes) =
-                table_attr(node, "gameType").filter(|modes| !modes.trim().is_empty())
-            {
-                if !modes.split(';').any(|mode| mode.trim() == "TimeAttack") {
-                    continue;
-                }
+            if !plant_effect_matches_mode(node, mode) {
+                continue;
             }
             let mut fields = serde_json::Map::new();
             for attribute in node["attributes"].as_array().into_iter().flatten() {
@@ -488,8 +557,12 @@ fn plant_parts(
             build_row[field] = Value::Object(fields);
         }
         if build_row.get("legacySpec").is_none() && build_row.get("legacySetSpec").is_none() {
+            let effect_mode = match mode {
+                crate::RaceMode::TimeAttack | crate::RaceMode::InfiniteBoost => "Time Attack",
+                _ => mode.as_str(),
+            };
             return Err(format!(
-                "plant part {category}:{} has no Time Attack effects",
+                "plant part {category}:{} has no {effect_mode} effects",
                 part.id
             ));
         }
@@ -501,18 +574,20 @@ fn plant_parts(
 pub(crate) fn resolve(
     client: &mut Client<'_>,
     kart: &str,
+    mode: crate::RaceMode,
     selection: RaceEquipmentSelection,
 ) -> Result<ResolvedRaceEquipment, String> {
     let base = client
         .race_equipment_table(false)?
         .ok_or("pack has no item table for race equipment")?;
     let local = client.race_equipment_table(true)?.unwrap_or_default();
-    resolve_with_tables(client, kart, selection, &base, &local)
+    resolve_with_tables(client, kart, mode, selection, &base, &local)
 }
 
 pub(super) fn resolve_with_tables(
     client: &mut Client<'_>,
     kart: &str,
+    mode: crate::RaceMode,
     selection: RaceEquipmentSelection,
     base: &Value,
     local: &Value,
@@ -521,28 +596,17 @@ pub(super) fn resolve_with_tables(
         .kart_item_id
         .ok_or("race equipment with garage or pet options requires kartItemId")?;
     let factory_abilities = selection.factory_abilities.unwrap_or_default();
-    // Validate the supplied selector before canonicalizing a localized alias.
-    // A reused number must never silently select a different model.
-    let lookup = |id| -> Result<_, String> {
-        let row = equipment_row(base, local, "kart", id)?;
-        let name = kart_identity(&row, kart, id)?;
-        Ok((row, name))
-    };
-    let selected = lookup(kart_item_id)?;
-    let registered = crate::assets::registered_kart([base, local], kart);
-    let canonical = registered.map_or(kart_item_id, |(id, _, _)| id);
-    let (row, internal_id) = if canonical == kart_item_id {
-        selected
-    } else {
-        lookup(canonical)?
-    };
-    let kart_item_id = canonical;
-    let internal_id = internal_id.to_owned();
-    let engine_grade = match registered {
-        Some((_, _, grade)) => Some(grade),
+    let registered =
+        crate::assets::registered_kart([base, local], kart).map(|(id, _, grade)| (id, grade));
+    let selected = select_kart(base, local, kart, kart_item_id, registered)?;
+    let kart_item_id = selected.id;
+    let internal_id = selected.name.to_owned();
+    let row = selected.row;
+    let engine_grade = match selected.registered_grade {
+        Some(grade) => Some(grade),
         None => row
             .attr("engineGrade")
-            .map(str::parse)
+            .map(|grade| grade.trim().parse())
             .transpose()
             .map_err(|_| "invalid kart engine grade")?,
     };
@@ -575,7 +639,7 @@ pub(super) fn resolve_with_tables(
         if !engine_grade.is_some_and(|grade| grade <= 6) {
             return Err(format!("plant parts are incompatible with kart {kart}"));
         }
-        let (build, tail_light) = plant_parts(client, kart, parts)?;
+        let (build, tail_light) = plant_parts(client, kart, mode, parts)?;
         (Some(build), tail_light)
     } else {
         (None, None)
@@ -713,6 +777,74 @@ mod tests {
     use crate::RaceMode;
     use openkart_resources::parameters::ClassicProgression;
     use serde_json::json;
+
+    #[test]
+    fn plant_effects_match_only_the_authored_race_modes() {
+        let definitions = parse_pack_table_root(
+            "enchantMaterials.xml",
+            br#"<?xml version="1.0" encoding="UTF-16"?>
+            <CompatibilityList>
+                <ItemCat id="43"><Item id="6">
+                    <EnchanterAddSpec gameType="SpeedIndi;SpeedIndiShadow;SpeedTeam;SpeedTeamShadow;F1SpeedGame;SpeedMatch;TimeAttack;VersusModeIndi;RoadBlockSpeed;StealthSpeedIndi;VersusModePursuit" dragFactor="-0.0021"/>
+                </Item></ItemCat>
+                <ItemCat id="45"><Item id="14">
+                    <EnchanterAddSpec gameType="ItemIndi;ItemIndiSpecia;ItemIndiRandom;ItemTeam;ItemTeamSpecia;BattleTeam;ItemMatch;StealthItemIndi" driftEscapeForce="50" driftMaxGauge="40"/>
+                </Item></ItemCat>
+                <ItemCat id="46">
+                    <Item id="3"><EnchanterAddSpec gameType="ItemIndi;ItemIndiSpecia;ItemIndiRandom;ItemTeam;ItemTeamSpecia;BattleTeam;ItemMatch;StealthItemIndi" animalBoosterTime="200"/></Item>
+                    <Item id="11"><EnchanterSetSpec gameType="BattleTeam" itemSlotCapacity="3"/></Item>
+                    <Item id="12"><EnchanterSetSpec gameType="TimeAttack" speedSlotCapacity="3"/></Item>
+                </ItemCat>
+            </CompatibilityList>"#,
+        )
+        .unwrap();
+        use RaceMode::{InfiniteBoost, ItemSolo, ItemTeam, SpeedSolo, SpeedTeam, TimeAttack};
+        let item_modes = [ItemSolo, ItemTeam].as_slice();
+        for (category, id, allowed) in [
+            (45, 14, item_modes),
+            (46, 3, item_modes),
+            (46, 11, &[]),
+            (46, 12, &[TimeAttack, InfiniteBoost]),
+            (43, 6, &[SpeedSolo, SpeedTeam, TimeAttack, InfiniteBoost]),
+        ] {
+            let group = row_in(&definitions, "ItemCat", category).unwrap().unwrap();
+            let part = row_in(group, "Item", id).unwrap().unwrap();
+            let effect = &part["children"][0];
+            for mode in RaceMode::ALL {
+                assert_eq!(
+                    plant_effect_matches_mode(effect, mode),
+                    allowed.contains(&mode),
+                    "plant part {category}:{id}, {mode:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plant_effect_modes_use_exact_tokens() {
+        let effect = |value: &str| json!({"attributes": [{"name": "gameType", "value": value}]});
+        for (mode, token, lookalike) in [
+            (RaceMode::SpeedSolo, "SpeedIndi", "SpeedIndiShadow"),
+            (RaceMode::SpeedTeam, "SpeedTeam", "SpeedTeamShadow"),
+            (RaceMode::ItemSolo, "ItemIndi", "ItemIndiRandom"),
+            (RaceMode::ItemTeam, "ItemTeam", "ItemTeamSpecia"),
+        ] {
+            let allowed = effect(&format!("{lookalike}; {token} "));
+            let denied = effect(lookalike);
+            for candidate in RaceMode::ALL {
+                assert_eq!(
+                    plant_effect_matches_mode(&allowed, candidate),
+                    candidate == mode,
+                    "{token}, {candidate:?}"
+                );
+                assert!(!plant_effect_matches_mode(&denied, candidate));
+            }
+        }
+        for mode in RaceMode::ALL {
+            assert!(plant_effect_matches_mode(&effect(" "), mode));
+            assert!(plant_effect_matches_mode(&json!({}), mode));
+        }
+    }
 
     #[test]
     fn localized_plate_stems_are_not_paths_or_model_ids() {

@@ -1118,6 +1118,7 @@ impl Race {
             Some(host::race_equipment::resolve(
                 &mut client,
                 kart_id,
+                options.mode,
                 selection.clone(),
             )?)
         } else {
@@ -1157,6 +1158,15 @@ impl Race {
             Some((id, model.to_owned()))
         } else if let Some(row) = &equipment {
             Some((row.item_id, row.internal_id.clone()))
+        } else if let Some(id) = selection
+            .kart_item_id
+            .filter(|_| client.is_p3563() && client.region() == "cn")
+        {
+            Some(host::race_equipment::selected_kart_identity(
+                &mut client,
+                kart_id,
+                id,
+            )?)
         } else if let Some(id) = selection.kart_item_id.filter(|_| series.is_some()) {
             Some((id, kart_id.to_owned()))
         } else if historical.is_some() {

@@ -37,16 +37,24 @@ struct Clip {
     map: Vec<f64>,
     span: u32,
 }
-fn read_track<const N: usize>(
+fn track_wire(
     graph: &AssetGraph,
     controller: ModelAnimationRef<'_>,
     kind: TrackKind,
-) -> R<(Track<N>, bool)> {
+) -> R<(Vec<f64>, bool)> {
     let mut wire = vec![];
     let present = pack_track(&mut wire, graph, controller, kind)?;
     if present && wire[3] == 0. {
         return Err("Pet track has no keys".into());
     }
+    Ok((wire, present))
+}
+fn read_track<const N: usize>(
+    graph: &AssetGraph,
+    controller: ModelAnimationRef<'_>,
+    kind: TrackKind,
+) -> R<(Track<N>, bool)> {
+    let (wire, present) = track_wire(graph, controller, kind)?;
     let track = Track::read(&mut Reader { data: &wire, at: 0 }).map_err(str::to_owned)?;
     Ok((track, present))
 }
@@ -89,11 +97,14 @@ impl Clip {
         if map.is_empty() || map.len() > 8 {
             return Err("Pet face slot budget".into());
         }
+        let (wire, _) = track_wire(graph, integer, TrackKind::Integer)?;
+        let root =
+            Track::read_pet_face_keys(&mut Reader { data: &wire, at: 0 }).map_err(str::to_owned)?;
         Ok(Self {
             asset,
             channels,
             root_id: root_reference.pet_id()?,
-            root: read_track(graph, integer, TrackKind::Integer)?.0,
+            root,
             map,
             span: sequence.span()? as u32,
         })

@@ -84,6 +84,7 @@ fn config(
     let resolved = resolve_with_tables(
         client,
         &rig.name,
+        RaceMode::TimeAttack,
         serde_json::from_value(request).map_err(|error| error.to_string())?,
         &inventory.base,
         &inventory.local,

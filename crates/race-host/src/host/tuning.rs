@@ -98,41 +98,31 @@ impl RacePack {
         build: crate::RaceEquipmentSelection,
     ) -> Result<(), String> {
         let client = self.prepared.as_mut().ok_or("race pack already consumed")?;
-        race_equipment::resolve(client, kart, build).map(|_| ())
+        race_equipment::resolve(client, kart, crate::RaceMode::TimeAttack, build).map(|_| ())
     }
 
     pub fn tuning(&mut self, kart: &str, id: u16) -> Result<Tuning, String> {
         let catalog = self.equipment_catalog()?;
-        let rows = catalog.items(EquipmentSlot::Kart)?;
-        let matching = |id| {
-            rows.iter().find(|r| {
-                r.id == id
-                    && r.internal
-                        .as_deref()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(kart))
-            })
-        };
-        matching(id).ok_or("selected kart row does not match model")?;
         let registered = self.registered_kart(kart)?;
-        let id = registered.map_or(id, |(id, _)| id);
-        let item = matching(id).ok_or("registered kart row does not match model")?;
         let client = self.prepared.as_mut().ok_or("race pack already consumed")?;
+        let [base, local] = race_equipment::optional_tables(client)?;
+        let selected = race_equipment::select_kart(&base, &local, kart, id, registered)?;
+        let row = selected.row;
         let (path, _) = client.read_kart(kart)?;
         let root = path.rsplit_once('/').ok_or("invalid model path")?.0;
         let tree = load_kart_parameter_tree(client, root)?;
         let body = &tree["body"];
-        let grade = registered
-            .map(|(_, grade)| grade)
-            .or_else(|| item.row.attr("engineGrade").and_then(|s| s.parse().ok()));
-        let fixed = item
-            .row
+        let grade = selected
+            .registered_grade
+            .or_else(|| row.attr("engineGrade").and_then(|s| s.trim().parse().ok()));
+        let fixed = row
             .attr("defaultEnchant")
             .filter(|s| !s.trim().is_empty())
             .map(str::to_owned);
         let mut result = Tuning {
             grade,
             fixed,
-            kart_item_id: id,
+            kart_item_id: selected.id,
             stock_exceed: number(body, "defaultExceedType"),
             locked_cosmetics: [
                 (EquipmentSlot::Exhaust, "PartsBoosterEffectLock"),
@@ -151,7 +141,7 @@ impl RacePack {
         }
         let enchant = race_equipment::enchant_table(client)?.unwrap_or_default();
         let region = client.pack_region().to_owned();
-        if matches!(item.row.attr("enchant"), Some("true" | "1")) && result.fixed.is_none() {
+        if matches!(row.attr("enchant"), Some("true" | "1")) && result.fixed.is_none() {
             result.sockets = race_equipment::enchant_socket_count(attr(body, "defaultSocket"))?;
             let paths = ["bml", "xml"].map(|ext| format!("zeta_/{region}/enchant/desc.{ext}"));
             let desc = client
@@ -259,7 +249,7 @@ impl RacePack {
                 });
             }
         }
-        if item.row.attr("kartType") == Some("1") {
+        if row.attr("kartType") == Some("1") {
             return Ok(result);
         }
         let tuning = load("kart12TuningData")?;
