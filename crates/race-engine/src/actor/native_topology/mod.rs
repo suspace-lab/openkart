@@ -856,9 +856,9 @@ fn driving_character(
             "motions": motion_rows, "control": control, "reverse": options.reverse,
         }
     });
-    if !options.award_motions.is_empty() {
+    if let Some(idle) = options.award_motions.first() {
         model["transition"]["award"] = json!({
-            "clips": clip_indices, "source": 0, "initialState": 20, "motions": options.award_motions,
+            "clips": clip_indices, "source": 0, "initialState": idle[0], "motions": options.award_motions,
         });
     }
     model

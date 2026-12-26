@@ -186,7 +186,11 @@ pub fn bind_character<T>(
             driving.push([19, *index, 100, -1, -1]);
         }
     }
-    let mut award = vec![[20, slots["f00"], 250, -1, -1]];
+    let mut award = vec![if animation_type == 1 {
+        [42, slots["f10"], 250, -1, -1]
+    } else {
+        [20, slots["f00"], 250, -1, -1]
+    }];
     for binding in DRIVING_MOTIONS
         .iter()
         .filter(|b| matches!(b.state, 3 | 4 | 5 | 12 | 13))
@@ -360,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn alternate_rider_uses_own_motion_ids_and_standard_award_controller() {
+    fn alternate_rider_uses_own_driving_and_award_idle() {
         let (clips, motions, award, _) =
             bind_character("rider", 1, |p| Ok(Some(p.to_owned()))).unwrap();
         for (row, clip) in [
@@ -371,5 +375,6 @@ mod tests {
             assert_eq!(clips[row[1] as usize], format!("rider/{clip}.1s"));
         }
         assert_eq!(motions[0][0], 25);
+        assert_eq!(award[0], [42, motions[0][1], 250, -1, -1]);
     }
 }

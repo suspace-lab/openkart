@@ -32,6 +32,7 @@ use openkart_resources::{binary_xml, text_xml_root, Reader};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+pub(crate) use ui::room_notice::{RoomNotice, RoomNoticeAction};
 
 impl FrameObservation {
     /// Project the accepted driver sample and lifecycle clock once for both
@@ -130,6 +131,7 @@ struct UiHud {
     scan_rows: Vec<ui::ScanRow>,
     rank_sizes: BTreeMap<u32, [f64; 2]>,
     rank_board: Option<openkart_race_hud::rank::Board>,
+    room_notices: Option<ui::room_notice::Bindings>,
     rank_team_nodes: Vec<(usize, u32)>,
     results: Option<ui::results::Bindings>,
     rank_layout: openkart_race_hud::rank::BoardLayout,
@@ -148,6 +150,7 @@ struct UiHud {
     version: u32,
     barriers: u32,
     pause_interaction: [u32; 3],
+    room_notice_interaction: [u32; 3],
     hud: RaceHud,
     presentation_nodes: HudPresentationNodes,
     pause_buttons: PauseButtons,
@@ -557,6 +560,36 @@ impl HudRenderer {
         Ok(ui.pause_buttons.intent(hit))
     }
 
+    pub(crate) fn room_notice_hit(
+        &self,
+        renderer: &mut BevyRenderer,
+        notice: RoomNotice,
+        [x, y]: [f64; 2],
+    ) -> Result<Option<RoomNoticeAction>, String> {
+        let Some(ui) = &self.ui else { return Ok(None) };
+        let Some(bindings) = &ui.room_notices else {
+            return Ok(None);
+        };
+        let hit = renderer
+            .ui_tree_hit(ui.tree_id, x / ui.layout.ratio, y / ui.layout.ratio, 1)
+            .map_err(msg)?;
+        Ok(bindings.action(notice, hit))
+    }
+
+    pub(crate) fn set_room_notice_interaction(
+        &mut self,
+        hover: Option<RoomNoticeAction>,
+        pressed: Option<RoomNoticeAction>,
+    ) {
+        if let Some(ui) = &mut self.ui {
+            if let Some(bindings) = &ui.room_notices {
+                let node =
+                    |action: Option<RoomNoticeAction>| action.map_or(0, |a| bindings.node(a));
+                ui.room_notice_interaction = [node(hover), node(pressed), 0];
+            }
+        }
+    }
+
     pub(crate) fn pause_geometry(
         &self,
         renderer: &mut BevyRenderer,
@@ -609,6 +642,7 @@ impl HudRenderer {
             ui: Some(ui),
             ..Self::default()
         };
+        hud.room.native_pages = hud.ui.as_ref().is_some_and(|ui| ui.results.is_some());
         let result = (|| -> Result<(), String> {
             let ui = hud.ui.as_ref().unwrap();
             hud.minimap = match minimap_proj {
@@ -724,7 +758,13 @@ impl HudRenderer {
         let lap_action = obs
             .lap_action
             .filter(|_| actions == ActionWindows::Visible && !obs.finished);
-        let lap_action = retire.or(lap_action);
+        let lap_action = if self.room.native_pages && !self.room.rows.is_empty() {
+            // The final server observation remains fixed. Only NativeUI's
+            // presentation clock advances during the race-over action.
+            self.room.page().is_none().then_some(("raceover", now))
+        } else {
+            retire.or(lap_action)
+        };
         for (name, scene) in &mut self.lap_scenes {
             scene.update_feedback(
                 renderer,

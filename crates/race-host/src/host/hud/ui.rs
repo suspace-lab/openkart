@@ -1,4 +1,5 @@
 pub(super) mod results;
+pub(super) mod room_notice;
 use super::*;
 use openkart_race_hud::assets::{resolve, Requirement};
 use openkart_race_hud::document::{build_solo_hud_document_with_ghost_count, VehicleHudArt};
@@ -262,6 +263,12 @@ mod scanner;
 pub(super) use opening::OpeningWindows;
 pub(super) use scanner::ScanRow;
 
+// Nested fullscreen windows inherit the original 4:3 parent. Match the
+// adaptive HUD canvas just as the pause menu does.
+fn canvas_rect(layout: &DisplayLayout) -> String {
+    format!("0 0 {} {}", layout.canvas_width, layout.canvas_height)
+}
+
 fn vehicle_document(
     windows: &[Value],
     client: &mut Client<'_>,
@@ -288,10 +295,10 @@ fn vehicle_document(
                                 && openkart_native_ui::host_tree::xml_attr(n, "name")
                                     .is_some_and(|v| v.starts_with("screenImg_"))
                         });
-                        // Results stay visible when the racing instruments are hidden.
-                        let (pages, controls) = controls
-                            .into_iter()
-                            .partition::<Vec<_>, _>(|n| results::is_window(n));
+                        // Room pages stay visible when the racing instruments are hidden.
+                        let (pages, controls) = controls.into_iter().partition::<Vec<_>, _>(|n| {
+                            results::is_window(n) || room_notice::is_window(n)
+                        });
                         screen["children"]
                             .as_array_mut()
                             .ok_or("Invalid ScreenUI")?
@@ -458,6 +465,7 @@ fn build_ui_hud(
     let final_mode = vehicle.room_mode.filter(|_| client.is_p3563());
     if let Some(mode) = final_mode {
         windows.push(results::window(client, mode, participant_names.len() + 1)?);
+        windows.extend(room_notice::windows(client)?);
     }
     let mut doc = vehicle_document(
         &windows,
@@ -521,6 +529,9 @@ fn build_ui_hud(
     }
     let results = final_mode
         .map(|mode| results::Bindings::bind(client, &mut doc, mode))
+        .transpose()?;
+    let room_notices = final_mode
+        .map(|_| room_notice::Bindings::bind(&mut doc, &fonts))
         .transpose()?;
     let mut rank_team_nodes = Vec::new();
     if show_rows {
@@ -886,6 +897,7 @@ fn build_ui_hud(
         rank_sizes,
         rank_board,
         results,
+        room_notices,
         rank_team_nodes,
         scan_rows,
         rank_layout: openkart_race_hud::rank::BoardLayout::live(),
@@ -903,6 +915,7 @@ fn build_ui_hud(
         version: 0,
         barriers: 0,
         pause_interaction: [0; 3],
+        room_notice_interaction: [0; 3],
         hud,
         presentation_nodes: doc.presentation_nodes,
         pause_buttons: doc.pause_buttons,
@@ -1191,6 +1204,12 @@ impl UiHud {
             .patch(&self.layout, pending, &mut horizontal_by_node);
         if let Some(bindings) = &self.results {
             bindings.patch(room, pending, &mut horizontal_by_node);
+            if room.page().is_some() {
+                pending.insert((bindings.root, "windowRect"), canvas_rect(&self.layout));
+            }
+        }
+        if let Some(bindings) = &self.room_notices {
+            bindings.patch(room.notice, &self.layout, pending);
         }
         self.classic_rank_offset = self
             .classic_rank_group
@@ -1212,7 +1231,9 @@ impl UiHud {
         let uploaded_images = &mut self.uploaded_images;
         let text_images = &mut self.text_images;
         let mut fulfilled = BTreeSet::new();
-        let interaction = if presentation.pause_menu_visible {
+        let interaction = if room.notice.is_some() {
+            self.room_notice_interaction
+        } else if presentation.pause_menu_visible {
             self.pause_interaction
         } else {
             [0; 3]
@@ -1222,7 +1243,7 @@ impl UiHud {
             let status = renderer
                 .ui_tree_frame(
                     tree_id,
-                    presentation.timing.time_ms,
+                    presentation.timing.time_ms + room.age_ms,
                     &frame,
                     &interaction,
                     &[],

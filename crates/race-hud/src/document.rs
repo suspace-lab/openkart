@@ -1028,6 +1028,7 @@ pub fn build_solo_hud_document_with_ghost_count(
                 && xml_attr(node, "name").is_some_and(|name| {
                     matches!(name, "start@zz" | "finish@zz" | "newRecord@zz")
                         || (art.story_actions && name == "retire@zz")
+                        || (art.race_roster && !art.story_actions && name == "raceover@zz")
                         || LAP_ACTIONS.contains(&name.trim_end_matches("@zz"))
                 })
         });
@@ -1039,7 +1040,7 @@ pub fn build_solo_hud_document_with_ghost_count(
                 Some("finish@zz") => "openkartFinishWindow",
                 Some("newRecord@zz") => "openkartRecordWindow",
                 Some(name)
-                    if name == "retire@zz"
+                    if matches!(name, "retire@zz" | "raceover@zz")
                         || LAP_ACTIONS.contains(&name.trim_end_matches("@zz")) =>
                 {
                     let name = name.trim_end_matches("@zz").to_owned();
@@ -1418,6 +1419,7 @@ pub fn build_solo_hud_document_with_ghost_count(
     let lap_action_nodes: BTreeMap<_, _> = LAP_ACTIONS
         .into_iter()
         .chain(art.story_actions.then_some("retire"))
+        .chain((art.race_roster && !art.story_actions).then_some("raceover"))
         .filter_map(|name| builder.first_named(name).map(|node| (name, node)))
         .filter(|_| modern_layout)
         .collect();

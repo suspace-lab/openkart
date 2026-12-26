@@ -7,6 +7,7 @@ use crate::{
     host::{
         audio::{AudioBank, EncodedBank},
         ghost::BestRecorder,
+        hud::{RoomNotice, RoomNoticeAction},
         session::SimulationClock,
         world::{track_texture_directories, ViewportMetrics},
         AudioEngine, NativeSession, VideoSettings, WorldScene,
@@ -264,6 +265,7 @@ struct Desktop {
     ghost_recorder: Option<BestRecorder>,
     pointer: Option<[f64; 2]>,
     pause_pointer: PausePointer,
+    room_notice_pressed: Option<RoomNoticeAction>,
     pause_keyboard: PauseKeyboard,
     pause_key: Option<KeyCode>,
     failure: Option<String>,
@@ -317,6 +319,66 @@ impl Desktop {
     ) {
         if let Some(world) = &mut self.world {
             world.set_pause_interaction(hover, pressed, focus);
+        }
+    }
+
+    fn room_notice_pointer(
+        &mut self,
+        state: Option<ElementState>,
+    ) -> Result<Option<Outcome>, String> {
+        let notice = if self.room_error.is_some() {
+            RoomNotice::Disconnected
+        } else if self.confirm_leave {
+            RoomNotice::Leave
+        } else {
+            return Ok(None);
+        };
+        let (Some(Scene::Legacy(world)), Some(session)) = (&mut self.world, &mut self.session)
+        else {
+            return Ok(None);
+        };
+        let hit = match self.pointer {
+            Some(position) => world
+                .hud
+                .room_notice_hit(&mut session.engine, notice, position)?,
+            None => None,
+        };
+        let action = match state {
+            Some(ElementState::Pressed) => {
+                self.room_notice_pressed = hit;
+                None
+            }
+            Some(ElementState::Released) => {
+                self.room_notice_pressed.take().filter(|&a| Some(a) == hit)
+            }
+            None => {
+                if self.room_notice_pressed != hit {
+                    self.room_notice_pressed = None;
+                }
+                None
+            }
+        };
+        world
+            .hud
+            .set_room_notice_interaction(hit, self.room_notice_pressed);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+        match action {
+            Some(RoomNoticeAction::ConfirmLeave) => Ok(Some(Outcome::Quit)),
+            Some(RoomNoticeAction::CancelLeave) => {
+                self.confirm_leave = false;
+                Ok(None)
+            }
+            Some(RoomNoticeAction::AcknowledgeDisconnect) => Err(self.room_error.take().unwrap()),
+            None => Ok(None),
+        }
+    }
+
+    fn reset_room_notice_pointer(&mut self) {
+        self.room_notice_pressed = None;
+        if let Some(Scene::Legacy(world)) = &mut self.world {
+            world.hud.set_room_notice_interaction(None, None);
         }
     }
 
@@ -441,6 +503,7 @@ impl Desktop {
             ghost_recorder: None,
             pointer: None,
             pause_pointer: PausePointer::default(),
+            room_notice_pressed: None,
             pause_keyboard: PauseKeyboard::default(),
             pause_key: None,
             failure: None,
@@ -1292,6 +1355,7 @@ impl Desktop {
                 self.input.clear();
                 feed.release()?;
                 self.confirm_leave = true;
+                self.reset_room_notice_pointer();
             }
             return Ok(None);
         }
@@ -1760,7 +1824,11 @@ impl Desktop {
             // Entry and recovery submit the current lifecycle observation.
         } else if let Some(feed) = &mut race.feed {
             if self.settlement_complete {
-                world.room().advance(elapsed_ms);
+                if world.room().advance(elapsed_ms) {
+                    // A direct invitation owns one race. Return to its caller
+                    // after the last page without opening another connection.
+                    return Ok(Some(Outcome::Finished));
+                }
             } else if self.room_error.is_none() {
                 self.clock.accumulate(elapsed_ms);
                 let update = match feed.start().and_then(|_| feed.poll(&mut self.input)) {
@@ -1949,6 +2017,15 @@ impl Desktop {
         } else {
             draw_clock.render_remainder_ms(self.clock.render_remainder_ms())
         };
+        if let Some(feed) = self.race.as_ref().and_then(|race| race.feed.as_ref()) {
+            world.room().notice = if self.room_error.is_some() {
+                Some(RoomNotice::Disconnected)
+            } else if self.confirm_leave {
+                Some(RoomNotice::Leave)
+            } else {
+                feed.waiting().then_some(RoomNotice::Waiting)
+            };
+        }
         let mut client = self.client.as_mut();
         let mut draw = |engine: &mut BevyRenderer| {
             world.draw(
@@ -2251,10 +2328,13 @@ impl ApplicationHandler for Desktop {
             WindowEvent::CloseRequested
                 if self.race.as_ref().is_some_and(|r| r.feed.is_some())
                     && !self.settlement_complete
-                    && !self.confirm_leave
                     && self.session.is_some() =>
             {
-                self.escape_pressed(false)
+                if self.confirm_leave {
+                    Ok(None)
+                } else {
+                    self.escape_pressed(false)
+                }
             }
             WindowEvent::CloseRequested
                 if self
@@ -2297,12 +2377,23 @@ impl ApplicationHandler for Desktop {
                 self.activity(RaceDisplayEvent::VisibilityChanged { visible: !value })
                     .map(|()| None)
             }
-            WindowEvent::Focused(focused) => self
-                .activity(RaceDisplayEvent::FocusChanged { focused })
-                .map(|()| None),
+            WindowEvent::Focused(focused) => {
+                if !focused {
+                    self.reset_room_notice_pointer();
+                }
+                self.activity(RaceDisplayEvent::FocusChanged { focused })
+                    .map(|()| None)
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = Some([position.x, position.y]);
                 (|| {
+                    let plan = self.display.plan();
+                    if plan.input_active
+                        && plan.prompt.is_none()
+                        && (self.confirm_leave || self.room_error.is_some())
+                    {
+                        return self.room_notice_pointer(None);
+                    }
                     if self.pause_menu_open() && self.display.plan().input_active {
                         let hit = match (&self.world, &mut self.session, self.pointer) {
                             (Some(world), Some(session), Some(pointer)) => {
@@ -2330,6 +2421,7 @@ impl ApplicationHandler for Desktop {
             }
             WindowEvent::CursorLeft { .. } => {
                 self.pointer = None;
+                self.reset_room_notice_pointer();
                 self.pause_pointer.press(None);
                 self.pause_keyboard.cancel();
                 self.pause_key = None;
@@ -2346,6 +2438,9 @@ impl ApplicationHandler for Desktop {
             } => (|| {
                 if !self.display.plan().input_active || self.display.plan().prompt.is_some() {
                     return Ok(None);
+                }
+                if self.confirm_leave || self.room_error.is_some() {
+                    return self.room_notice_pointer(Some(state));
                 }
                 let hit = match (&self.world, &mut self.session, self.pointer) {
                     (Some(world), Some(session), Some(pointer)) => {
@@ -2379,6 +2474,8 @@ impl ApplicationHandler for Desktop {
                     return;
                 }
                 if plan.prompt.is_none()
+                    && !self.confirm_leave
+                    && self.room_error.is_none()
                     && event.state == ElementState::Pressed
                     && !event.repeat
                     && !self.input.is_bound(key)

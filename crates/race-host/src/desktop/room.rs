@@ -34,20 +34,24 @@ pub(crate) fn grid_slot(focus: usize, row: usize) -> usize {
     }
 }
 
-/// Frames are camera-first, everything else stays in grid order. Discard
-/// solo record gestures before the verified result, even for an early finisher.
+/// A natural finish triggers the finish gesture immediately, before the
+/// winner is known. The projection owns one-shot delivery per driver.
 fn project(
     frames: &mut [RolloutFrame],
     focus: usize,
     ranks: Option<&[Option<u8>]>,
     teams: Option<&[u8]>,
     names: &[String],
-    winner: Option<u8>,
+    item_reference_team: Option<u8>,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     for (i, frame) in frames.iter_mut().enumerate() {
         let slot = grid_slot(focus, i);
-        let mut motion = 0;
+        let mut motion = if frame.finish_ms.is_some() {
+            FinishOutcome::BeatTarget.rider_motion()
+        } else {
+            0
+        };
         if let Some(ranks) = ranks {
             let row = Row {
                 slot,
@@ -56,7 +60,14 @@ fn project(
                 name: names[slot].clone(),
                 finish: frame.finish_ms,
             };
-            motion = row.outcome(winner).rider_motion();
+            if row.rank.is_none() {
+                motion = if item_reference_team.is_some() && row.team == item_reference_team {
+                    FinishOutcome::BeatTarget
+                } else {
+                    FinishOutcome::MissedTarget
+                }
+                .rider_motion();
+            }
             rows.push(row);
         }
         if let Some(pose) = &mut frame.rider {
@@ -73,14 +84,48 @@ pub(crate) struct Results {
     pub scores: Vec<TeamScore>,
     pub slot: Option<usize>,
     pub age_ms: f64,
+    pub native_pages: bool,
+    pub notice: Option<crate::host::hud::RoomNotice>,
+    pub awards_started: bool,
 }
 
 impl Results {
     pub const SLIDE_MS: f64 = 250.;
 
-    pub(super) fn advance(&mut self, elapsed_ms: f64) {
-        let end = f64::from(openkart_race_hud::character_motion::RESULT_MOTION_MS) + Self::SLIDE_MS;
-        self.age_ms = (self.age_ms + elapsed_ms).min(end);
+    const HOLD_MS: f64 = 7000.;
+    const PAGE_MS: f64 = Self::SLIDE_MS * 2. + Self::HOLD_MS;
+    // Direct races use the final receipt as the race-over signal.
+    pub(crate) const RACE_OVER_MS: f64 = 3000.;
+
+    pub(crate) fn on_podium(&self, slot: usize) -> bool {
+        self.rows
+            .iter()
+            .find(|r| r.slot == slot)
+            .is_some_and(|r| match r.team {
+                None => matches!(r.rank, Some(1..=3)),
+                Some(team) => TeamScore::winner(&self.scores) == Some(team),
+            })
+    }
+
+    /// Both columns travel their own width. The left column owns advancement.
+    pub(crate) fn page(&self) -> Option<(bool, f64)> {
+        let t = self.age_ms - Self::RACE_OVER_MS;
+        if self.rows.is_empty() || !(0.0..=2. * Self::PAGE_MS).contains(&t) {
+            return None;
+        }
+        let second = t > Self::PAGE_MS;
+        let elapsed = if second { t - Self::PAGE_MS } else { t };
+        let travel = elapsed.min(Self::PAGE_MS - elapsed);
+        Some((second, 1. - (travel / Self::SLIDE_MS).min(1.)))
+    }
+
+    pub(super) fn advance(&mut self, elapsed_ms: f64) -> bool {
+        self.age_ms += elapsed_ms;
+        if !self.native_pages {
+            self.age_ms = self.age_ms.min(Self::RACE_OVER_MS);
+            return false;
+        }
+        !self.rows.is_empty() && self.age_ms > Self::RACE_OVER_MS + 2. * Self::PAGE_MS
     }
 
     pub(super) fn accept(
@@ -92,7 +137,17 @@ impl Results {
     ) -> Option<FinishOutcome> {
         let focus = feed.slot.unwrap_or(0);
         let winner = TeamScore::winner(&feed.status.scores);
-        let rows = project(frames, focus, ranks, feed.teams(), names, winner);
+        // The direct item standings identify the first finisher's team.
+        // Use it as the reference for unfinished riders only in this mode.
+        let item_reference_team = if feed.items.is_some() { winner } else { None };
+        let rows = project(
+            frames,
+            focus,
+            ranks,
+            feed.teams(),
+            names,
+            item_reference_team,
+        );
         if rows.is_empty() {
             return None;
         }
@@ -143,21 +198,31 @@ mod tests {
         ];
         let motions = |frames: &[RolloutFrame; 4]| frames.map(|f| f.rider.unwrap().finish_motion);
         assert!(project(&mut frames, 3, None, None, &[], None).is_empty());
-        assert_eq!(motions(&frames), [0; 4]);
+        assert_eq!(motions(&frames), [0, 12, 12, 0]);
         let ranks = [Some(2), Some(1), None, None];
         let rows = project(&mut frames, 3, Some(&ranks), None, &names, None);
         assert_eq!(
             rows.iter().map(|r| r.slot).collect::<Vec<_>>(),
             [1, 0, 2, 3]
         );
-        assert_eq!(motions(&frames), [13, 13, 12, 13]);
+        assert_eq!(motions(&frames), [13, 12, 12, 13]);
         assert_eq!(rows[0].name, "B");
         assert_eq!(rows[3].finish, None);
-        // A speed team can beat the first finisher on points. A retired
-        // teammate still gets a retirement gesture, never a finish time.
+        // Team item grants the finish gesture to an unfinished teammate.
         let teams = [2, 1, 1, 2];
-        project(&mut frames, 3, Some(&ranks), Some(&teams), &names, Some(2));
-        assert_eq!(motions(&frames), [13, 12, 13, 13]);
+        let rows = project(&mut frames, 3, Some(&ranks), Some(&teams), &names, Some(1));
+        assert_eq!(motions(&frames), [13, 12, 12, 12]);
+        let podium = Results {
+            rows,
+            scores: vec![TeamScore {
+                team_id: 1,
+                points: 10,
+                best_rank: Some(1),
+            }],
+            ..Default::default()
+        };
+        assert!(podium.on_podium(2));
+        assert!(!podium.on_podium(0));
     }
 
     #[test]
@@ -177,5 +242,40 @@ mod tests {
             .iter()
             .all(|row| row.finish.is_none() && row.outcome(None) == FinishOutcome::MissedTarget));
         assert!(frames.iter().all(|f| f.rider.unwrap().finish_motion == 13));
+    }
+
+    #[test]
+    fn native_pages_slide_hold_and_return_only_after_the_second_exit() {
+        let mut r = Results {
+            native_pages: true,
+            rows: project(
+                &mut [driver(None)],
+                0,
+                Some(&[None]),
+                None,
+                &["A".into()],
+                None,
+            ),
+            ..Default::default()
+        };
+        assert_eq!(r.page(), None);
+        assert!(!r.advance(Results::RACE_OVER_MS));
+        assert_eq!(r.page(), Some((false, 1.)));
+        for second in [false, true] {
+            for (ms, slide) in [
+                (125., 0.5),
+                (125., 0.),
+                (7000., 0.),
+                (125., 0.5),
+                (125., 1.),
+            ] {
+                assert!(!r.advance(ms));
+                assert_eq!(r.page(), Some((second, slide)));
+            }
+        }
+        assert!(r.advance(1.));
+        assert_eq!(r.page(), None);
+        r.native_pages = false;
+        assert!(!r.advance(30000.));
     }
 }

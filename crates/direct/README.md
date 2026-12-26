@@ -86,20 +86,26 @@ The server receipt determines final places.
 
 ### Results and leaving a room
 
-In team races the existing rank badges show each driver's team color.
-Team 1 is red and team 2 is blue. After the final receipt, P3563 riders
-play their result gestures. The pack's results page lists places, names
-and race times. Retired drivers have an `x` in the rank column. Drivers
-see their own row highlighted. Spectators have no personal row. Red vs. blue team speed
-races include team points. The title bar reports scores and the winning
-team. In team item mode the first finisher decides the winner. Direct
-rooms have no account rewards and keep the results open until exit.
+In team races the rank badges show team 1 in red and team 2 in blue.
+Riders play their finish gesture when they cross the line. On receipt of the
+final results, P3563 shows the race-over banner followed by two pages.
+The first lists places, names and times. Retired drivers have an `x` in
+the rank column. Drivers see their own row highlighted. Spectators have
+no personal row. Red vs. blue speed races include team points. The second
+page lists riders individually or by team and shows the winning team
+when there is one. In team item races the first finisher decides the win.
+Direct rooms have no account rewards or perfect-win flag.
 
-During play, press Esc or close the window to ask to leave. The title bar
-shows the prompt. Enter confirms and Esc cancels. Driving inputs are released while the room keeps running.
-After settlement, Esc, Enter or Space exits directly. If the connection
-ends without a receipt, the title bar reports the interruption. Exit and rerun
-the command with the latest invitation within the reconnect window below.
+The window closes after the second page, about 18 seconds after the
+receipt. Esc, Enter or Space exits early once the results arrive. Use the
+next invitation to join another round.
+
+P3563 shows a waiting message in the game and the ready count in the
+title bar. Press Esc or close the window to ask to leave. Click a button
+or use Enter to confirm and Esc to cancel. Driving inputs are released
+while the room keeps running. If the connection ends without a receipt,
+click OK or press Esc to dismiss the notice. Rerun with the latest invitation
+within the reconnect window below.
 
 ### Nicknames from profiles
 

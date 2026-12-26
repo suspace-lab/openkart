@@ -1247,7 +1247,10 @@ impl WorldScene {
         self.item_screens.reset();
         self.projection = None;
         self.projected_dnf = [false; 8];
-        self.hud.room = Default::default();
+        self.hud.room = crate::desktop::room::Results {
+            native_pages: self.hud.room.native_pages,
+            ..Default::default()
+        };
         self.rank_teams = [0; 8];
         self.receipt = None;
         self.outlines
@@ -2462,6 +2465,23 @@ impl WorldScene {
             };
         // Advance only presentation after the last authoritative frame.
         let time_ms = time_ms + self.hud.room.age_ms;
+        if self.hud.room.native_pages
+            && !self.hud.room.awards_started
+            && self.hud.room.page().is_some()
+        {
+            // Activate the already mounted award sequence once per podium
+            // rider. Never restart it on the second page or on every redraw.
+            for (slot, actor) in std::iter::once((self.primary_slot, self.driver_actor))
+                .chain(self.item_rivals.iter().map(|r| (r.slot, r.actor)))
+            {
+                if self.hud.room.on_podium(slot) {
+                    renderer
+                        .map_actor_control(self.view, actor, 0, 2, 0)
+                        .map_err(msg)?;
+                }
+            }
+            self.hud.room.awards_started = true;
+        }
         self.outlines.apply(
             renderer,
             self.view,
