@@ -403,6 +403,7 @@ impl FrameObservation {
         self.dashboard.display_speed = frame.speed_kmh;
         self.dashboard.state_code = frame.booster_state;
         self.dashboard.main_ratio = frame.gauge_ratio;
+        self.dashboard.draft_on = frame.draft.hud_active;
         self.wrong_way_since = frame
             .wrong_way
             .then(|| self.wrong_way_since.unwrap_or(frame.time_ms));
@@ -437,6 +438,28 @@ mod tests {
             obs.project(&frame, 310, false);
             assert_eq!(obs.small_boost_ready, Some(ready));
             assert_eq!(obs.booster_state, booster_state);
+        }
+    }
+
+    #[test]
+    fn draft_hud_reads_the_display_flag_and_clears_a_corrected_forecast() {
+        let mut obs = FrameObservation::default();
+        for (scale, charging, hud_active) in [
+            (1.15, true, false),
+            (1.15, false, true),
+            (1., false, true),
+            (1., false, false),
+        ] {
+            let frame = RolloutFrame {
+                draft: crate::DraftOutput {
+                    scale,
+                    charging,
+                    hud_active,
+                },
+                ..Default::default()
+            };
+            obs.project(&frame, 371, false);
+            assert_eq!(obs.dashboard.draft_on, hud_active);
         }
     }
 

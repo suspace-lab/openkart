@@ -1525,6 +1525,7 @@ impl WorldScene {
             &boot.vehicle_presentation,
             boot.driving_grade,
             boot.road_dust.clone(),
+            live_count,
         )?;
         let driving_assets = uploader.load_driving_fx(&driving, &mut missing)?;
         let pet = boot
@@ -1737,6 +1738,7 @@ impl WorldScene {
         let mut actor_colors = Vec::new();
         let mut world_ghost = Vec::new();
         let mut item_rivals = Vec::new();
+        let mut driving_mounts = vec![(driver_actor, driving_root)];
         if live_count > 0 || story.is_some_and(|m| !m.actors.is_empty()) || ghost.is_some() {
             use crate::discovery::{AssetKind, PaintTable};
             let paints = PaintTable::load(uploader.client);
@@ -1886,10 +1888,16 @@ impl WorldScene {
             // FieldFeed moves the focus to the front, retaining the relative
             // order of all other grid slots. Item targets keep their grid IDs.
             for slot in (0..=live_count).filter(|&slot| slot != primary_slot) {
-                let actor = match equipped_peers.get(drivers.len()) {
-                    Some(peer) => peer.actor,
-                    None => mount_driver(&mut uploader, &Value::Null, None, true).0?,
+                let (actor, root) = match equipped_peers.get(drivers.len()) {
+                    Some(peer) => (peer.actor, peer.root),
+                    // Local split-screen clones the same kart topology. The
+                    // placement index belongs to the new actor's skeleton.
+                    None => (
+                        mount_driver(&mut uploader, &Value::Null, None, true).0?,
+                        driving_root,
+                    ),
                 };
+                driving_mounts.push((actor, root));
                 drivers.push(actor);
                 item_rivals.push(ItemRival {
                     slot,
@@ -1970,7 +1978,7 @@ impl WorldScene {
                 &kart,
                 &driving,
                 &driving_assets,
-                driving_root,
+                &driving_mounts,
                 |object| nodes.get(&object).copied(),
                 boot.charger_ms,
                 0,
@@ -2763,11 +2771,15 @@ impl TextureUploader<'_, '_> {
             let asset = ResourceAsset::new("scene", &bytes)
                 .map_err(|err| format!("{}: {err}", request.path))?;
             let textures = self.scene_bindings(&asset, &request.texture_directories(), missing)?;
-            let scene = self
-                .renderer
-                .map_driving_scene(self.view, request, &asset, &textures)
-                .map_err(|err| format!("{}: {err}", request.path))?;
-            assets.scenes.push(scene);
+            // Share the parsed model and uploaded textures, but give each
+            // driver a separate mutable scene before installing the actors.
+            for _ in 0..request.instances {
+                let scene = self
+                    .renderer
+                    .map_driving_scene(self.view, request, &asset, &textures)
+                    .map_err(|err| format!("{}: {err}", request.path))?;
+                assets.scenes.push(scene);
+            }
         }
         Ok(assets)
     }

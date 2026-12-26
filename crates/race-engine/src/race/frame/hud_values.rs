@@ -39,6 +39,7 @@ impl TachometerValues {
     pub(super) fn compute(
         a: &[f64],
         flags: &[u8],
+        draft_on: bool,
         charger: ChargerPresentation,
         normal_booster: Option<(f64, f64)>,
     ) -> Self {
@@ -49,7 +50,7 @@ impl TachometerValues {
             display_speed: n(57),
             layer_threshold: a[300],
             inc_gauge: flag(7),
-            draft_on: n(88) > 1.,
+            draft_on,
             state_code: n(35),
             animation_state: n(50),
             dual_booster_mode: n(37),
@@ -104,6 +105,7 @@ impl TachometerValues {
 pub(super) fn project(
     a: &[f64],
     flags: &[u8],
+    draft_on: bool,
     charger: ChargerPresentation,
     booster: Option<BoosterHudEvent>,
 ) -> Value {
@@ -112,7 +114,7 @@ pub(super) fn project(
             .duration_ms
             .map(|duration| (f64::from(event.at_ms), f64::from(duration)))
     });
-    let mut hud = TachometerValues::compute(a, flags, charger, normal).to_json();
+    let mut hud = TachometerValues::compute(a, flags, draft_on, charger, normal).to_json();
     if let Some(event) = booster {
         hud["boosterHudEvent"] = json!({
             "sequence": event.sequence,
@@ -162,8 +164,12 @@ mod tests {
                 .as_bool()
                 .unwrap()
                 .then(|| (number_word(a[32 + 19]) as f64, a[413]));
+            // The original fixture only contains steady-state samples. Decode
+            // its input once, then set the physics word to the opposite edge.
+            let draft_on = a[32 + 88] > 1.;
+            a[32 + 88] = if draft_on { 1. } else { 1.1 };
             assert_eq!(
-                numbers(TachometerValues::compute(&a, &flags, charger, normal).to_json()),
+                numbers(TachometerValues::compute(&a, &flags, draft_on, charger, normal).to_json()),
                 numbers(row["expected"].clone()),
                 "{}",
                 row["id"]

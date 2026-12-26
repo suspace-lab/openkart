@@ -1133,19 +1133,19 @@ fn opening_items_on_first_countdown_number_survive_rewind() -> Result<(), String
 #[ignore = "P3563 and isolated ghost storage"]
 fn grid_slipstream_native_restart_clears_burst_and_old_trails() -> Result<(), String> {
     let mut prepared = load("village_R01")?;
-    let mut race = prepared.native_race(roster(2), POLICY)?;
+    let mut race = prepared.native_race(roster(3), POLICY)?;
     let (session, handle) = (race.session, race.race);
-    for attempt in 0..2 {
-        if attempt == 1 {
+    for (attempt, last) in [369, 495, 369].into_iter().enumerate() {
+        if attempt != 0 {
             race.restart(0.)?;
         }
         let mut start = None;
-        for t in 0..=368 {
+        for t in 0..=last {
             if t == 210 {
                 start = Some(race.driver_frames()?[0]);
             }
             if let Some(origin) = start {
-                for i in 0..2 {
+                for i in 0..3 {
                     let gap = if i == 1 && t > 210 { 10. } else { 0. };
                     let position =
                         std::array::from_fn(|k| origin.position[k] + origin.forward[k] * gap);
@@ -1160,7 +1160,7 @@ fn grid_slipstream_native_restart_clears_burst_and_old_trails() -> Result<(), St
                         .map_err(|e| e.to_string())?;
                 }
             }
-            let inputs = [1, 2].map(|id| {
+            let inputs = [1, 2, 3].map(|id| {
                 StepInput::from_edges(RACE, ParticipantId(id), t, t, Action::default(), &[])
                     .unwrap()
             });
@@ -1178,10 +1178,37 @@ fn grid_slipstream_native_restart_clears_burst_and_old_trails() -> Result<(), St
                 .map_err(|e| e.to_string())?[0];
             assert_eq!(
                 scale,
-                if t == 368 { f64::from(1.1f32) } else { 1. },
+                if (368..494).contains(&t) {
+                    f64::from(1.1f32)
+                } else {
+                    1.
+                },
                 "attempt {attempt} tick {t}"
             );
+            if [210, 211, 368, 369, 493, 494, 495].contains(&t) {
+                let audio = race.audio_frame(1, false, false);
+                assert_eq!(
+                    audio.slipstream_charging,
+                    (211..=368).contains(&t),
+                    "tick {t}"
+                );
+                assert_eq!(audio.draft_active, (369..=494).contains(&t), "tick {t}");
+            }
         }
     }
+    // A checkpoint reset is visible before another simulation step and
+    // clears only the resetting driver's feedback.
+    let before = race.driver_frames()?;
+    assert!(before[0].draft.hud_active && before[2].draft.hud_active);
+    assert!(race.last.dashboard.draft_on);
+    let time = race.last.time_ms;
+    assert!(race.request_reset(time)?);
+    assert_eq!(race.last.time_ms, time);
+    assert!(!race.last.dashboard.draft_on);
+    let after = race.driver_frames()?;
+    assert!(after[0].draft.is_idle());
+    assert_eq!(after[2].draft, before[2].draft);
+    let audio = race.audio_frame(1, false, false);
+    assert!(!audio.draft_active && !audio.slipstream_charging);
     Ok(())
 }

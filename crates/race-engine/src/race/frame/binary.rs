@@ -61,6 +61,7 @@ pub(super) struct ProjectedInputs<'a> {
     pub slot_count: usize,
     pub body_scale: f64,
     pub warp_active_or_pending: bool,
+    pub draft_on: bool,
     pub numbers: &'a [f64; 512],
     pub flags: &'a [u8; 36],
     pub observation: &'a DriverFrame,
@@ -127,7 +128,7 @@ fn encode_projected(
             .duration_ms
             .map(|duration| (f64::from(event.at_ms), f64::from(duration)))
     });
-    let tacho = TachometerValues::compute(a, flags, input.charger, normal);
+    let tacho = TachometerValues::compute(a, flags, input.draft_on, input.charger, normal);
 
     let mut mask: u32 = 0;
     let mut bit = |cond: bool, b: u32| {
@@ -379,6 +380,7 @@ mod tests {
         a[32 + 59] = 0.4;
         a[32 + 63] = 4.;
         a[32 + 83] = 9000.;
+        a[32 + 88] = 1.15;
         a[32 + 89] = 1.5;
         flags[5] = 1;
         flags[6] = 1;
@@ -442,6 +444,7 @@ mod tests {
             slot_count: 3,
             body_scale: 1.,
             warp_active_or_pending: true,
+            draft_on: false,
             numbers: &a,
             flags: &flags,
             observation: &frame_result.driver,
@@ -479,6 +482,7 @@ mod tests {
         assert_ne!(mask & FLAG_SLOT1_DISABLED, 0);
         assert_eq!(mask & FLAG_SLOT0_DISABLED, 0);
         assert_ne!(mask & FLAG_WARP_ACTIVE_OR_PENDING, 0);
+        assert_eq!(mask & FLAG_DRAFT_ON, 0);
         assert_eq!(words[base + 7], 3.); // slotCount
         assert_eq!(words[base + 8], 5.); // route.section
         assert_eq!(words[base + 37], 1.); // visualScaleMode = 1
@@ -504,13 +508,18 @@ mod tests {
         assert_eq!(multi.capacity(), multi.len());
 
         frame_result.actions.clear();
+        let mut cooled = a;
+        cooled[32 + 88] = 1.;
         let mut quiet = ProjectedInputs {
             event_rows: &[],
             expired_events: &[],
             booster_hud_event: None,
+            draft_on: true,
+            numbers: &cooled,
             ..projected
         };
         let packet = encode_race_reply(&frame_result, &quiet);
+        assert_ne!(packet[46 + 6] as u32 & FLAG_DRAFT_ON, 0);
         assert_eq!(packet.len(), 46 + PROJECTED_FIXED_WORDS);
         assert_eq!(packet.capacity(), packet.len());
 

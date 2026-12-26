@@ -954,12 +954,18 @@ fn decode_bank_clip(path: &str, bytes: Vec<u8>, issues: &mut Vec<String>) -> Opt
 #[derive(Default)]
 struct StateVoices {
     focus: usize,
+    draft_active: bool,
     vehicle: BTreeMap<ClipKind, Player>,
     magnets: BTreeMap<(usize, u64, usize), Player>,
 }
 
 impl StateVoices {
     fn stop(&mut self) {
+        self.draft_active = false;
+        self.stop_voices();
+    }
+
+    fn stop_voices(&mut self) {
         for voice in self.vehicle.values().chain(self.magnets.values()) {
             voice.stop();
         }
@@ -972,12 +978,29 @@ impl StateVoices {
             self.stop();
             self.focus = frame.focus;
         }
-        // B4ECFF arms +EC8 while following. After the charge window,
-        // B4EAE2 sets +582 for the draft and B4EB39 clears +EC8.
-        // Retain even completed samples until the state ends. Only +CD0 uses
-        // the loop bit (B5B6C1). Pressed clamps both gain bounds to 1.4.
+        // Play once on a new burst and let the clip finish after the state ends.
+        let previous_burst = std::mem::replace(&mut self.draft_active, frame.draft_active);
+        if frame.draft_active && !previous_burst {
+            if let Some(clip) = bank.clip(ClipKind::Draft) {
+                if let Some(voice) = self
+                    .vehicle
+                    .insert(ClipKind::Draft, new_clip_player(mixer, clip, 1.))
+                {
+                    voice.stop();
+                }
+            }
+        } else if !frame.draft_active
+            && self
+                .vehicle
+                .get(&ClipKind::Draft)
+                .is_some_and(Player::empty)
+        {
+            self.vehicle.remove(&ClipKind::Draft);
+        }
+
+        // Only the charge cue loops. Keep completed one-shots until their
+        // state ends. Pressed clamps both gain bounds to 1.4.
         for (kind, active, gain) in [
-            (ClipKind::Draft, frame.draft_active, 1.),
             (ClipKind::SlipStream, frame.slipstream_charging, 1.),
             (ClipKind::Transforming, frame.transforming, 1.),
             (ClipKind::Pressed, frame.pressed, 1.4),
@@ -1110,7 +1133,7 @@ impl AudioOutput {
         }
         self.paused = paused;
         if paused {
-            self.states.stop();
+            self.states.stop_voices();
             stop_player(&mut self.pet);
             for voice in self.countdown_one_shots.drain(..) {
                 voice.stop();
@@ -2887,6 +2910,13 @@ mod tests {
         frame.draft_active = false;
         frame.magnets.clear();
         engine.update(&frame);
+        let voices = &engine.output.as_ref().unwrap().states;
+        assert!(voices.magnets.is_empty());
+        assert!(!voices.vehicle[&ClipKind::Draft].empty());
+        for _ in 0..500 {
+            let _ = samples.next();
+        }
+        engine.update(&frame);
         stopped(&engine);
         frame.slipstream_charging = true;
         frame.magnets.push((0, 9, 2));
@@ -2906,6 +2936,50 @@ mod tests {
         frame.phase = 4;
         engine.update(&frame);
         stopped(&engine);
+    }
+
+    #[test]
+    fn draft_one_shot_finishes_after_expiry_and_does_not_restart_on_resume() {
+        let (mixer, mut samples) =
+            rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let clip = SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.1; 80]);
+        let mut bank = AudioBank::default();
+        bank.clips.insert(ClipKind::Draft, clip);
+        let mut audio = AudioEngine::headless(AudioConfig::default());
+        audio.output = Some(AudioOutput::new(mixer, None, bank));
+        let mut frame = AudioFrame {
+            phase: 2,
+            draft_active: true,
+            ..Default::default()
+        };
+        audio.update(&frame);
+        audio.set_paused(true);
+        audio.update(&frame);
+        let draft_voice = |audio: &AudioEngine| {
+            audio
+                .output
+                .as_ref()
+                .unwrap()
+                .states
+                .vehicle
+                .get(&ClipKind::Draft)
+                .map(Player::empty)
+        };
+        assert_eq!(draft_voice(&audio), None);
+
+        frame.draft_active = false;
+        audio.update(&frame);
+        frame.draft_active = true;
+        audio.update(&frame);
+        assert_eq!(draft_voice(&audio), Some(false));
+        frame.draft_active = false;
+        audio.update(&frame);
+        assert_eq!(draft_voice(&audio), Some(false));
+        for _ in 0..500 {
+            let _ = samples.next();
+        }
+        audio.update(&frame);
+        assert_eq!(draft_voice(&audio), None);
     }
 
     #[test]

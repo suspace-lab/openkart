@@ -185,6 +185,7 @@ pub(crate) struct ObservationParams<'w, 's> {
     bindings: Res<'w, Owners>,
     physics: core::physics::PhysicsReadParams<'w, 's>,
     actors: crate::race_lifecycle::ObservationOwnerParams<'w, 's>,
+    drafts: crate::race_slipstream::DraftRead<'w, 's>,
     effects: ResMut<'w, crate::process_fx::FxOwners>,
     frames: crate::engine_frame::CommitParams<'w, 's>,
     deliveries: ResMut<'w, Deliveries>,
@@ -310,6 +311,7 @@ impl ObservationParams<'_, '_> {
             slot_count,
             body_scale,
             warp_active_or_pending: warp_active,
+            draft_on: self.drafts.draft_output(session, race).hud_active,
             numbers: physics.numbers(),
             flags: physics.flags(),
             observation,
@@ -487,6 +489,7 @@ impl ObservationParams<'_, '_> {
         let tachometer = hud_values::project(
             a,
             flags,
+            self.drafts.draft_output(session, race).hud_active,
             physics.charger().map_err(error)?,
             booster_hud_event,
         );

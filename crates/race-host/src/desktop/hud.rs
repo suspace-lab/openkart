@@ -306,6 +306,10 @@ impl Hud {
                     ui.rect([w / 2. - 120., 94., 240., 48.], INK);
                     ui.center(w / 2., 108., 3., label, color);
                 }
+                if obs.dashboard.draft_on && !obs.finished && !hud.timing.paused {
+                    ui.rect([w - 148., h - 190., 120., 32.], INK);
+                    ui.center(w - 88., h - 182., 2., "DRAFT", CYAN);
+                }
             }
         }
         if !hud.pause_menu_visible && (hud.screen_visible || hud.finish.is_some()) {

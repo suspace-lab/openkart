@@ -6,6 +6,7 @@ pub(super) struct DashboardClock {
     generation: u32,
     simulation: u32,
     tick: u32,
+    draft_on: bool,
 }
 
 impl DashboardClock {
@@ -14,7 +15,14 @@ impl DashboardClock {
             .is_some_and(|last| self.generation != last.generation || self.tick < last.tick);
         let emit_edges =
             !paused && previous.is_none_or(|last| reset || self.simulation != last.simulation);
-        (reset, previous.is_none() || reset || emit_edges, emit_edges)
+        // A network correction can replace the indicator at the same
+        // committed step. Repaint it without replaying a booster animation.
+        let draft_changed = !paused && previous.is_some_and(|last| self.draft_on != last.draft_on);
+        (
+            reset,
+            previous.is_none() || reset || emit_edges || draft_changed,
+            emit_edges,
+        )
     }
 }
 
@@ -1040,6 +1048,7 @@ impl UiHud {
             generation: obs.revision.generation,
             simulation: obs.revision.simulation,
             tick: obs.dashboard.frame_tick_ms,
+            draft_on: obs.dashboard.draft_on,
         };
         let (reset, sample_dashboard, emit_edges) =
             dashboard_clock.sampling(self.dashboard_clock, presentation.timing.paused);
@@ -1708,6 +1717,32 @@ mod tests {
     };
 
     #[test]
+    fn corrected_draft_flag_resamples_without_replaying_dashboard_edges() {
+        let active = DashboardClock {
+            generation: 1,
+            simulation: 371,
+            tick: 15_520,
+            draft_on: true,
+        };
+        let corrected = DashboardClock {
+            draft_on: false,
+            ..active
+        };
+        assert_eq!(
+            corrected.sampling(Some(active), false),
+            (false, true, false)
+        );
+        assert_eq!(
+            corrected.sampling(Some(active), true),
+            (false, false, false)
+        );
+        assert_eq!(
+            corrected.sampling(Some(corrected), false),
+            (false, false, false)
+        );
+    }
+
+    #[test]
     fn xun_pause_and_repeated_revision_reuse_cached_charger_fill_and_play_once() {
         use openkart_race_hud::{presentation::HudTiming, tachometer::Input, AttributeKind};
         let path = "gui_/tachometer/xun/tacho.bml";
@@ -1744,6 +1779,7 @@ mod tests {
                 generation,
                 simulation,
                 tick,
+                draft_on: false,
             };
             let (reset, take_sample, emit_edges) = clock.sampling(last, paused);
             assert_eq!(take_sample, sampled);

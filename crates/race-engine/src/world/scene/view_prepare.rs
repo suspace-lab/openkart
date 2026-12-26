@@ -925,6 +925,11 @@ mod tests {
             .unwrap();
         let frame = crate::RolloutFrame {
             phase: 2,
+            draft: openkart_rules::slipstream::Output {
+                charging: true,
+                scale: 1.1,
+                hud_active: false,
+            },
             camera_mode: 1,
             average_wheel_hit_normal: [0., 1., 0.],
             time_ms: 13_000.,
@@ -935,6 +940,11 @@ mod tests {
             ..Default::default()
         };
         let peer = crate::RolloutFrame {
+            draft: openkart_rules::slipstream::Output {
+                charging: false,
+                scale: 1.,
+                hud_active: true,
+            },
             position: [11., 12., 13.],
             ..frame
         };
@@ -944,6 +954,25 @@ mod tests {
         };
         let before = physics(&mut world);
         let project = crate::world_scene::participants::project;
+        let mut query = bevy::ecs::system::SystemState::<
+            Query<&race_lifecycle::closed::grid::RaceField>,
+        >::new(&mut world);
+        let mut drafts = |world: &World| {
+            let fields = query.get(world);
+            let model = get_model(world, view).unwrap();
+            let roster = model.instance.participants.as_ref().unwrap();
+            [0, 1].map(|actor| {
+                roster
+                    .draft(actor, model.instance.projection.as_ref(), &fields)
+                    .unwrap()
+            })
+        };
+        project(&mut world, view, &[frame, peer], 200).unwrap();
+        assert_eq!(drafts(&world), [(true, false), (false, true)]);
+        let mut corrected = frame;
+        corrected.reset_kart_action = true;
+        project(&mut world, view, &[corrected, peer], 200).unwrap();
+        assert_eq!(drafts(&world), [(false, false), (false, true)]);
         project(&mut world, view, &[frame, peer], 200).unwrap();
         assert!(project(&mut world, view, &[frame], 201).is_err());
         assert!(project(
@@ -964,6 +993,7 @@ mod tests {
             &peer.position
         );
         project(&mut world, view, &[peer, frame], 201).unwrap();
+        assert_eq!(drafts(&world), [(false, true), (true, false)]);
         let b = native_prepare(&mut world, view, 3016, &viewport).unwrap();
         assert_ne!(&a[..53], &b[..53]);
         assert_eq!(

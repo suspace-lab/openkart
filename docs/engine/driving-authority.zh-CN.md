@@ -2,7 +2,7 @@
 
 查一个驾驶行为时，先找决定结果和写入状态的函数，再看比赛模式给它传了什么。本文记录仓库内的实际调用关系。表中的参数描述当前实现，尚未逐条与 P3563 原版核对。车辆参数来源见[驾驶时代](../gameplay/driving-eras.zh-CN.md)，道具命中、奖励和锁槽见[道具行为权威清单](item-authority.zh-CN.md)。
 
-B 系列已收尾，复查结论见文末 B7.4。下表区分正式比赛、独立模拟和仅保留在引擎或测试中的能力。
+B 系列已收尾，复查结论见 B7.4。多人尾流见 C2.2 至 C2.5。下表区分正式比赛、独立模拟和仅保留在引擎或测试中的能力。
 
 ## B0　谁推进一帧
 
@@ -450,9 +450,9 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 
 - **轨迹**　每车一个 `Trail`，位移严格超过 6 才追加，保留最近 5 点。至少 2 点且车距不超过 50，从新到旧找距离小于 6 的点。首个命中是最新点时，再用前车当前朝向排除已经超车的情况。
 - **计时**　常规规则采用三维速度至少 100 km/h、双方驾驶锁解除、持续时间非零。冷却起点初值为 0，传入时钟满 3000 ms 才允许蓄力。同场推进使用比赛有效时钟，起点见 C2.3。持续跟车超过 2500 ms 触发，断开后重新蓄力。加速持续到车辆配置的截止时间，下一次观察到超时才开始冷却。每车的持续时间和倍率取自车辆参数，倍率为 1 时仍可计时。
-- **输出**　`Output::scale` 用于纵向力，`charging` 和 `hud_active` 用于表现。触发当步倍率已生效，爆发显示位下一步亮。超时当步倍率恢复，显示位下一步熄灭。[声音与车身特效](../../crates/race-engine/src/race/slipstream.rs)只读比赛实体的表现数据，未提供时关闭。正式比赛已在 C2.4 同步三项输出，表现组件仍只有测试写入。
+- **输出**　`Output::scale` 用于纵向力，`charging` 和 `hud_active` 用于表现。触发当步倍率已生效，爆发显示位下一步亮。超时当步倍率恢复，显示位下一步熄灭。三项输出随车辆帧同步，仪表、车身和声音的消费路径见 C2.5。
 - **移除的入口**　独立 `slipstream` 模式及其绑定、更新、快照和复位命令已删除。无调用的 `driving-scales` 直接写倍率命令一并删除。旧夹具自定义蓄力时间和零等待特例不进入常规规则。[落后追赶与充能时长](../../crates/rules/src/catch_up.rs)单独保留，未启用。
-- **验证边界**　[规则测试](../../crates/rules/src/slipstream/tests.rs)覆盖三维距离、双车驾驶锁、独立计时、换车跟随、跳帧和冷却。[引擎测试](../../crates/race-engine/src/race/slipstream.rs)把合成前车和车辆参数送入核心，写回倍率后探测纵向力，并检查表现归属与比赛销毁。正式入口的回归范围见 C2.3。
+- **验证边界**　[规则测试](../../crates/rules/src/slipstream/tests.rs)覆盖三维距离、双车驾驶锁、独立计时、换车跟随、跳帧和冷却。[引擎测试](../../crates/race-engine/src/race/slipstream.rs)把合成前车和车辆参数送入核心，写回倍率后探测纵向力。[比赛实体测试](../../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs)检查仪表、声音的归属与比赛销毁。正式入口的回归范围见 C2.3。
 
 ## C2.3　多人比赛尾流
 
@@ -460,7 +460,7 @@ B5.8.1 以 `3741e72` 为基线，B5.8.2 迁移驾驶测试，B5.8.3 核对表现
 
 1. [同场尾流](../../crates/race-engine/src/race/lifecycle/orchestrator/grid/draft.rs)使用共享有效时钟。常规比赛的首个有效时间为 10000 ms，初始冷却不在发车后重复计算。每个物理步先冻结全场位置、速度、朝向与驾驶锁，再分别检查其余车辆。退出、完赛、复位中的车不提供轨迹。没有尾流能力的车仍可以被跟随。
 2. 跟车者读取自己的持续时间和倍率。[物理阶段](../../crates/simulation/src/kart/substep/native.rs)在本步行驶前应用结果。未触发时写回 1。轨迹与计时归 FieldProgress，随检查点恢复。个人复位只清对应车位，整场重开清全场。
-3. [比赛约定](../../crates/race-host/src/match_rules.rs)的物理修订为 3，新增主车能力字段 `kart_draft`。共用车型且具备尾流的多人房间走[全场同步](../../crates/race-host/src/world_session/authority.rs)。逐车装配房间本来就用全场同步。静态无交互、无尾流房间继续支持单车预测。客户端预测和同步见 C2.4。HUD、特效和音效另行验收。
+3. [比赛约定](../../crates/race-host/src/match_rules.rs)的物理修订为 3，新增主车能力字段 `kart_draft`。共用车型且具备尾流的多人房间走[全场同步](../../crates/race-host/src/world_session/authority.rs)。逐车装配房间本来就用全场同步。静态无交互、无尾流房间继续支持单车预测。客户端预测和同步见 C2.4。表现路径见 C2.5。
 
 [实包房间测试](../../crates/race-host/src/world_session/authority/m2_authority.rs)用受控位置和速度触发四种组合，验证跟随队友与对手、不同车型倍率、同一检查点远近两种车距的实际速度差、加速到期、冷却和再次触发。[本地多人测试](../../crates/race-host/src/world_session/m1_world.rs)在加速时重开，核对第二局触发时点。运行时设置 `OPENKART_TEST_P3563_DATA` 和独立的 `OPENKART_GHOST_DIR`。
 
@@ -473,9 +473,22 @@ cargo test --locked -p openkart-race-host --lib grid_slipstream -- --ignored
 - [同场推进](../../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs)每步只计算一次尾流。物理读取倍率，[车辆帧](../../crates/race-engine/src/desktop_api/rollout.rs)保留同一步的倍率、蓄力位和爆发显示位。个人复位清除该车输出，停止推进的车即使冻结原姿态也清除尾流。
 - [预测](../../crates/direct/src/room/display.rs)从发车起重放全场已接受的输入，再用本车待确认输入和其他车保持的按键做[临时推演](../../crates/race-host/src/world_session/authority.rs)。推演结束恢复检查点，包括轨迹和计时。只有本车画面使用预测车速和尾流，其他车的尾流以服务器为准。
 - [同步](../../crates/direct/src/lib.rs)的焦点状态和原生窗口逐车帧使用相同的输出类型。空闲时省略字段。客户端不传轨迹和计时器。输入历史缺步或已重放的状态与快照不符时，[原生窗口](../../crates/direct/src/room/native.rs)撤销预测。重连和观战直接使用服务器快照，本局不补播历史来恢复预测。
-- [实包测试](../../crates/race-host/src/world_session/authority/m2_authority.rs)在 C2.3 四种组合中跨触发和到期边界向前预测五步，核对回滚和正式提交帧。[客户端测试](../../crates/direct/src/room/native/tests.rs)用构造帧检查预测撤销、快照纠正、重连和观战、两类边界以及非法状态。HUD、车身特效和声音留到 C2.5。
+- [实包测试](../../crates/race-host/src/world_session/authority/m2_authority.rs)在 C2.3 四种组合中跨触发和到期边界向前预测五步，核对回滚和正式提交帧。[客户端测试](../../crates/direct/src/room/native/tests.rs)用构造帧检查预测撤销、快照纠正、重连和观战、两类边界以及非法状态。HUD、车身特效和声音见 C2.5。
 
 ```sh
 cargo test --locked -p openkart-race-host --lib grid_slipstream -- --ignored
 cargo test --locked -p openkart-direct --lib draft_prediction_rebases
 ```
+
+## C2.5　仪表、车身和声音
+
+四种多人模式共用 C2.4 的输出。各显示端只选择车辆和样本，不另起尾流计时器。旧的测试专用表现组件和按名字匹配车辆的接口已移除。
+
+| 消费者 | 取值与边界 |
+| --- | --- |
+| [本地仪表](../../crates/race-engine/src/race/frame/hud_values.rs)与[投影仪表](../../crates/race-host/src/session/feed.rs) | 本地首车直接读[已提交车辆帧](../../crates/race-engine/src/race/slipstream.rs)，分屏另一侧和直连读对应车帧。仪表只看 `hud_active`。同一步纠正图标时，不重播仪表动画。 |
+| [车身装配](../../crates/race-engine/src/race_vehicle/driving.rs)与[场景](../../crates/race-engine/src/world/scene/participants.rs) | 资源包中的蓄力和爆发模型按参赛车各自装配。模型和贴图共用，每辆车有独立挂点和场景时钟。按实际绑定映射焦点和其余车辆，排除幽灵和剧情角色。蓄力看 `charging`，爆发看 `hud_active`。隐藏时不显示，复位、完赛或退出后不沿用旧状态。 |
+| [声音](../../crates/race-host/src/host/audio.rs) | 本地监听首车。[直连](../../crates/direct/src/room/native.rs)用服务器确认的焦点车状态，预测纠正不触发音效。蓄力循环，爆发开始时播放一次，允许正常尾音。暂停停止发声，恢复时不重放同一次爆发。 |
+| [个人复位](../../crates/race-engine/src/race/lifecycle/orchestrator/native_phase.rs) | 成功后立即清本车轨迹、计时、倍率与帧输出。另一辆车的计时及显示保持独立。 |
+
+实包回归用受控跟车检验触发、到期、复位和重开。装配测试检查主车不具备尾流时的八车资源及独立场景。混音测试使用无设备输出，直连测试使用本机回环。实机画面、实际听感和跨设备延迟需单独验收。开放包没有提供的模型或音效不会从其他资源包补入。

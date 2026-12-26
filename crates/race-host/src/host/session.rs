@@ -912,7 +912,7 @@ impl<E: RaceEngine> NativeSession<E> {
                 frame.transforming = raw[9] == 1.;
                 if let Some(&[charge, active, pressed]) = raw.get(12..15) {
                     frame.slipstream_charging = charge != 0.;
-                    frame.draft_active = active != 0. || (charge == 0. && frame.draft_active);
+                    frame.draft_active = active != 0.;
                     frame.pressed = pressed != 0.;
                 }
                 frame.drifting = raw[5] != 0.0;

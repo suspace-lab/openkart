@@ -14,6 +14,7 @@ pub enum DrivingSceneKind {
 #[derive(Debug, Serialize)]
 pub struct DrivingScenePlan {
     pub kind: DrivingSceneKind,
+    pub instances: usize,
     pub path: String,
     pub dust_name: Option<String>,
 }
@@ -59,7 +60,11 @@ impl DrivingFxPlan {
         visual: &Value,
         grade: u16,
         roads: Vec<RoadDust>,
+        live_peers: usize,
     ) -> Result<Self, String> {
+        if live_peers > 7 {
+            return Err("Too many live driving FX peers".into());
+        }
         let root = kart.graph.root_id().ok_or("Driving FX kart root missing")?;
         let metadata = actor_attachments(&kart.graph)?;
         let attachment = |slot: usize| {
@@ -127,14 +132,18 @@ impl DrivingFxPlan {
             scene(DrivingSceneKind::Crash, "effect/crash/crash.1s"),
             scene(DrivingSceneKind::Landing, "effect/shockWave/effect.1s"),
         ];
-        if (6..=9).contains(&grade) {
-            scenes.extend([
+        // A peer can draft even when the focus kart cannot.
+        if live_peers != 0 || (6..=9).contains(&grade) {
+            for mut draft in [
                 scene(DrivingSceneKind::Draft, "effect/draft/effect.1s"),
                 scene(
                     DrivingSceneKind::DraftBurst,
                     "effect/draft/slipstream_EF.1s",
                 ),
-            ]);
+            ] {
+                draft.instances = live_peers + 1;
+                scenes.push(draft);
+            }
         }
         if grade == 9 {
             let launcher = "\u{ce74}\u{d2b8}\u{bc14}\u{b514}\u{cc28}\u{c800}\u{bc1c}\u{b3d9}";
@@ -151,6 +160,7 @@ impl DrivingFxPlan {
         {
             scenes.push(DrivingScenePlan {
                 kind: DrivingSceneKind::Dust,
+                instances: 1,
                 path: format!("effect/dust/{name}.1s"),
                 dust_name: Some(name.into()),
             });
@@ -204,6 +214,7 @@ impl DrivingFxPlan {
 fn scene(kind: DrivingSceneKind, path: &str) -> DrivingScenePlan {
     DrivingScenePlan {
         kind,
+        instances: 1,
         path: path.into(),
         dust_name: None,
     }
@@ -229,6 +240,39 @@ pub struct DrivingFxAssets {
 }
 
 impl DrivingFxAssets {
+    fn bind_drafts(&self, mounts: &[(u32, u32)], focus: Value) -> Result<Value, RuntimeError> {
+        let mut rows = vec![focus];
+        let sources = |kind| {
+            self.scenes
+                .iter()
+                .filter(|s| s.kind == kind)
+                .collect::<Vec<_>>()
+        };
+        let charges = sources(DrivingSceneKind::Draft);
+        let bursts = sources(DrivingSceneKind::DraftBurst);
+        if charges.is_empty() && bursts.is_empty() {
+            return Ok(Value::Array(rows));
+        }
+        if charges.len() != mounts.len() || (!bursts.is_empty() && bursts.len() != mounts.len()) {
+            return Err(RuntimeError::message(
+                "Draft scenes do not match live vehicles",
+            ));
+        }
+        for (index, &(actor, root)) in mounts.iter().enumerate() {
+            let mut draft = json!({"charge":charges[index].placement()});
+            if let Some(burst) = bursts.get(index) {
+                draft["burst"] = burst.placement();
+            }
+            if index == 0 {
+                rows[0]["driving"]["draft"] = draft;
+            } else {
+                rows.push(json!({"actor":actor,"pose":0,"root":root,"lamp":0,"tail":0,
+                    "lamps":[],"tails":[],"driving":{"draft":draft}}));
+            }
+        }
+        Ok(Value::Array(rows))
+    }
+
     pub fn wants_scene(&self, kind: DrivingSceneKind) -> bool {
         match kind {
             DrivingSceneKind::Crash => self.collision.is_some(),
@@ -250,6 +294,10 @@ pub struct DrivingSceneSource {
 }
 
 impl DrivingSceneSource {
+    fn placement(&self) -> Value {
+        json!({"source":self.source,"local":self.local()})
+    }
+
     fn local(&self) -> &[f64] {
         const CLIENT_ROTATION: [f64; 16] = [
             1., 0., 0., 0., 0., 0., -1., 0., 0., 1., 0., 0., 0., 0., 0., 1.,
@@ -307,12 +355,15 @@ impl BevyRenderer {
         kart: &ResourceAsset,
         plan: &DrivingFxPlan,
         assets: &DrivingFxAssets,
-        root: u32,
+        mounts: &[(u32, u32)],
         actor_node: impl Fn(u16) -> Option<u32>,
         charger_ms: f64,
         seed: u32,
     ) -> Result<(), RuntimeError> {
         let mut world = self.main_world()?;
+        let &(actor, root) = mounts
+            .first()
+            .ok_or_else(|| RuntimeError::message("Missing focus vehicle"))?;
         let mut owners = Vec::new();
         let mut owner = |world: &mut bevy::prelude::World, kind: &str, value: &Value| {
             let id =
@@ -340,24 +391,16 @@ impl BevyRenderer {
                 driving["exhaust"]["random"] = owner(&mut world, "random", &Value::Null)?.into();
             }
             let search = |kind| assets.scenes.iter().find(|scene| scene.kind == kind);
-            let placement =
-                |scene: &DrivingSceneSource| json!({"source":scene.source,"local":scene.local()});
             if let (Some(scene), Some([spark, cloud])) =
                 (search(DrivingSceneKind::Crash), assets.collision)
             {
-                driving["crash"] = placement(scene);
+                driving["crash"] = scene.placement();
                 driving["crash"]["spark"] = meshes(spark);
                 driving["crash"]["cloud"] = meshes(cloud);
                 driving["crash"]["random"] = owner(&mut world, "random", &Value::Null)?.into();
             }
             if let Some(scene) = search(DrivingSceneKind::Landing) {
-                driving["landing"] = placement(scene);
-            }
-            if let Some(scene) = search(DrivingSceneKind::Draft) {
-                driving["draft"] = json!({"charge": placement(scene)});
-                if let Some(burst) = search(DrivingSceneKind::DraftBurst) {
-                    driving["draft"]["burst"] = placement(burst);
-                }
+                driving["landing"] = scene.placement();
             }
             let dust: Vec<_> = assets.scenes.iter().filter(|scene| scene.kind == DrivingSceneKind::Dust)
                 .map(|scene| json!({"source":scene.source,"local":scene.local(),"name":scene.dust_name,"nodes":scene.trail_nodes}))
@@ -400,8 +443,9 @@ impl BevyRenderer {
                     .collect::<Result<Vec<_>, RuntimeError>>()?;
                 (lamp, lamps)
             };
-            let config = json!([{"actor":0,"pose":0,"root":root,"lamp":lamp,"tail":tail,
-                "lamps":lamps,"tails":tails,"driving":driving}]);
+            let focus = json!({"actor":actor,"pose":0,"root":root,"lamp":lamp,"tail":tail,
+                "lamps":lamps,"tails":tails,"driving":driving});
+            let config = assets.bind_drafts(mounts, focus)?;
             if let Some(charger) = search(DrivingSceneKind::Charger) {
                 let mut binding = vec![
                     -1.,
@@ -552,4 +596,46 @@ pub(super) fn draw_surface(
         ],
     )?;
     Ok(EffectDraw { geometry, draw })
+}
+
+#[test]
+fn draft_scenes_bind_once_in_focus_order_without_copying_local_effects() {
+    let mounts = [(0, 1), (3, 2), (2, 5)];
+    let focus = json!({"actor":0,"root":1,"driving":{"wind":{}}});
+    let mut assets = DrivingFxAssets::default();
+    assert_eq!(
+        assets.bind_drafts(&mounts, focus.clone()).unwrap(),
+        json!([focus])
+    );
+    for (kind, base) in [
+        (DrivingSceneKind::Draft, 12),
+        (DrivingSceneKind::DraftBurst, 20),
+    ] {
+        for i in 0..mounts.len() {
+            assets.scenes.push(DrivingSceneSource {
+                kind,
+                source: base + i,
+                scene: 100 + i as u32,
+                dust_name: None,
+                trail_nodes: vec![],
+            });
+        }
+        let rows = assets.bind_drafts(&mounts, focus.clone()).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), mounts.len());
+        for (i, (actor, root)) in mounts.iter().copied().enumerate() {
+            let row = &rows[i];
+            assert_eq!(row["actor"], actor);
+            assert_eq!(row["root"], root);
+            assert_eq!(row["driving"]["wind"].is_object(), i == 0);
+            let draft = &row["driving"]["draft"];
+            assert_eq!(draft["charge"]["source"], 12 + i);
+            if kind == DrivingSceneKind::Draft {
+                assert!(draft.get("burst").is_none());
+            } else {
+                assert_eq!(draft["burst"]["source"], 20 + i);
+            }
+        }
+    }
+    assets.scenes.pop();
+    assert!(assets.bind_drafts(&mounts, focus).is_err());
 }

@@ -1965,6 +1965,9 @@ impl Desktop {
             let race = self.race.as_ref().expect("race is loaded");
             let mut frame = if let Some(feed) = &race.feed {
                 let mut frame = crate::AudioFrame::from_observation(&obs, race.laps);
+                frame.focus = feed.slot.unwrap_or(0);
+                frame.slipstream_charging = feed.status.draft.charging;
+                frame.draft_active = feed.status.draft.hud_active;
                 frame.finish_count_second = feed.status.finish_count_second;
                 frame.drifting = feed.drifting;
                 frame.boost_state = obs.booster_state;

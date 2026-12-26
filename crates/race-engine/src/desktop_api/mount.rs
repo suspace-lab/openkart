@@ -17,6 +17,8 @@ pub struct GridOpponent<'a> {
 
 pub struct EquippedPeer {
     pub actor: u32,
+    /// Placement node in this actor's own skeleton.
+    pub root: u32,
     /// Retained by the host to broadcast countdown commands to this rider.
     pub ground: Option<resources::ResourcePetAnimation>,
 }
@@ -721,8 +723,10 @@ impl BevyRenderer {
         let (actor, nodes, root) = self.install_driver(view, driver, &mut rows)?;
         let mut actors = Vec::with_capacity(opponents.len());
         for (peer, ground) in opponents {
+            let (actor, _, root) = self.install_driver(view, peer, &mut rows)?;
             actors.push(EquippedPeer {
-                actor: self.install_driver(view, peer, &mut rows)?.0,
+                actor,
+                root,
                 ground,
             });
         }

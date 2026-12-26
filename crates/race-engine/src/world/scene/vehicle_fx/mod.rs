@@ -199,6 +199,7 @@ pub(crate) struct VehiclePreparation<'w, 's> {
         ),
     >,
     actors: Query<'w, 's, &'static crate::actor_model::Actor>,
+    fields: Query<'w, 's, &'static crate::race_lifecycle::closed::grid::RaceField>,
     effects: Option<ResMut<'w, crate::process_fx::FxOwners>>,
     physics: core::physics::DrivingFxParams<'w, 's>,
     drivers: crate::race_lifecycle::DriverParams<'w, 's>,
@@ -293,6 +294,21 @@ impl VehiclePreparation<'_, '_> {
             } else {
                 None
             };
+            let draft = if vehicle.driving.has_draft() {
+                instance
+                    .participants
+                    .as_ref()
+                    .and_then(|participants| {
+                        participants.draft(
+                            vehicle.actor,
+                            instance.projection.as_ref(),
+                            &self.fields,
+                        )
+                    })
+                    .unwrap_or_default()
+            } else {
+                (false, false)
+            };
             let state = &mut instance.vehicle_fx.as_mut().unwrap().states[vehicle_index];
             if let Some(effects) = self.effects.as_mut() {
                 driving_outputs.extend(driving::prepare(
@@ -300,15 +316,7 @@ impl VehiclePreparation<'_, '_> {
                     state,
                     actor,
                     driving::Frame {
-                        draft: if vehicle.driving.has_draft() {
-                            self.drivers.draft_flags(
-                                session,
-                                vehicle.driving.draft_subject(),
-                                vehicle.pose == 0,
-                            )?
-                        } else {
-                            (false, false)
-                        },
+                        draft,
                         tick: time as u32,
                         paused,
                         active: driving_active,
@@ -317,7 +325,7 @@ impl VehiclePreparation<'_, '_> {
                         input,
                         status,
                         camera,
-                        physics: if vehicle.pose == 0 {
+                        physics: if vehicle.actor == 0 && vehicle.pose == 0 {
                             physics.as_ref()
                         } else {
                             None

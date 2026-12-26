@@ -1,60 +1,54 @@
-//! Read only the draft results attached to this race. No independent mode,
-//! timers or simulation handles are created for graphics and audio.
-use crate::{
-    race_lifecycle::{self, DriverParams},
-    RuntimeError, RuntimeErrorExt,
-};
-use bevy::prelude::*;
+//! Read committed outputs from the same field that owns the timers and trails.
+#[cfg(not(target_arch = "wasm32"))]
+use crate::race_lifecycle::closed::grid::RaceField;
+use crate::race_lifecycle::{self, RaceIdentity, Sessions};
+use bevy::{ecs::system::SystemParam, prelude::*};
 use openkart_rules::slipstream::Output;
-use std::collections::BTreeMap;
 
-#[derive(Component, Default)]
-pub(crate) struct Presentation {
-    pub local: Output,
-    pub peers: BTreeMap<String, Output>,
+/// Observation runs after simulation, which borrows the field mutably.
+#[derive(SystemParam)]
+pub(crate) struct DraftRead<'w, 's> {
+    sessions: Res<'w, Sessions>,
+    identities: Query<'w, 's, &'static RaceIdentity>,
+    #[cfg(not(target_arch = "wasm32"))]
+    fields: Query<'w, 's, &'static RaceField>,
 }
 
-fn flags(out: &Output) -> (bool, bool) {
-    (out.charging, out.hud_active)
+impl DraftRead<'_, '_> {
+    pub(crate) fn draft_output(&self, session: u32, race: u32) -> Output {
+        let Some(entity) = self.sessions.indexed_entity(session, race) else {
+            return Output::default();
+        };
+        if !self
+            .identities
+            .get(entity)
+            .is_ok_and(|id| id.session == session && id.handle == race)
+        {
+            return Output::default();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Ok(field) = self.fields.get(entity) {
+            return field.frames()[0].draft;
+        }
+        Output::default()
+    }
 }
 
 pub(crate) fn audio_draft(world: &World, session: u32, race: u32) -> (bool, bool) {
-    race_lifecycle::race_entity(world, session, race)
-        .and_then(|entity| world.get::<Presentation>(entity))
-        .map(|p| flags(&p.local))
-        .unwrap_or_default()
-}
-
-impl DriverParams<'_, '_> {
-    pub(crate) fn draft_flags(
-        &self,
-        session: u32,
-        subject: Option<&str>,
-        local: bool,
-    ) -> Result<(bool, bool), RuntimeError> {
-        let mut matches = self.drafts.iter().filter_map(|(id, p)| {
-            if id.session != session {
-                return None;
-            }
-            if local {
-                Some(&p.local)
-            } else {
-                p.peers.get(subject?)
-            }
-        });
-        let first = matches.next().map(flags).unwrap_or_default();
-        if matches.next().is_some() {
-            return Err(RuntimeError::message("Ambiguous draft presentation owner"));
-        }
-        Ok(first)
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(field) = race_lifecycle::race_entity(world, session, race)
+        .and_then(|entity| world.get::<RaceField>(entity))
+    {
+        let draft = field.frames()[0].draft;
+        return (draft.charging, draft.hud_active);
     }
+    (false, false)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use bevy::ecs::system::SystemState;
-    use openkart_rules::slipstream::{Follower, Slipstream, Trail};
+    use bevy::prelude::*;
+    use openkart_rules::slipstream::{Follower, Output, Slipstream, Trail};
     use openkart_simulation::{
         app_runtime::{self as core, Kernel},
         peer_driving,
@@ -170,59 +164,5 @@ mod tests {
                 [1.]
             );
         }
-    }
-
-    #[test]
-    fn draft_inputs_match_session_race_and_subject() {
-        let mut world = World::new();
-        world.init_resource::<crate::simulation::Owner>();
-        world.init_resource::<race_lifecycle::Sessions>();
-        let session = crate::simulation::begin(&mut world).unwrap();
-        let race = race_lifecycle::create(&mut world, session, &[], true).unwrap();
-        let entity = race_lifecycle::race_entity(&world, session, race).unwrap();
-        assert_eq!(audio_draft(&world, session, race), (false, false));
-        world.entity_mut(entity).insert(Presentation {
-            local: Output {
-                charging: true,
-                ..Output::default()
-            },
-            peers: BTreeMap::from([(
-                "peer".into(),
-                Output {
-                    hud_active: true,
-                    ..Output::default()
-                },
-            )]),
-        });
-        assert_eq!(audio_draft(&world, session, race), (true, false));
-        assert_eq!(audio_draft(&world, session, race + 1), (false, false));
-        assert_eq!(audio_draft(&world, session + 1, race), (false, false));
-        let mut state = SystemState::<DriverParams>::new(&mut world);
-        let drivers = state.get_mut(&mut world);
-        assert_eq!(
-            drivers.draft_flags(session, None, true).unwrap(),
-            (true, false)
-        );
-        assert_eq!(
-            drivers.draft_flags(session, Some("peer"), false).unwrap(),
-            (false, true)
-        );
-        assert_eq!(
-            drivers.draft_flags(session, Some("other"), false).unwrap(),
-            (false, false)
-        );
-        assert_eq!(
-            drivers.draft_flags(session, None, false).unwrap(),
-            (false, false)
-        );
-        assert_eq!(
-            drivers
-                .draft_flags(session + 1, Some("peer"), false)
-                .unwrap(),
-            (false, false)
-        );
-        race_lifecycle::clear(&mut world);
-        assert_eq!(audio_draft(&world, session, race), (false, false));
-        assert!(world.get::<Presentation>(entity).is_none());
     }
 }

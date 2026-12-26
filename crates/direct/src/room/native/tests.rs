@@ -1754,6 +1754,15 @@ fn draft_prediction_rebases_and_cold_views_need_no_trail_history() -> Outcome<()
     assert_eq!(shown()[0].draft, burst.draft);
     assert_eq!(shown()[1].draft, predicted.draft);
     assert_eq!(shown()[1].speed_kmh, predicted.speed_kmh);
+    assert!(rx
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .status
+        .draft
+        .is_idle());
     // Loss of the accepted input stream cancels an outstanding guess even
     // before another baseline arrives.
     sink.clear_forecast();
@@ -1780,10 +1789,10 @@ fn draft_prediction_rebases_and_cold_views_need_no_trail_history() -> Outcome<()
             let mut cold = FrameSink::new(tx, 2, None, None);
             cold.baseline(&decoded, seat)?;
             cold.flush()?;
-            assert_eq!(
-                rx.borrow().as_ref().unwrap().as_ref().unwrap().frames,
-                snap.frames
-            );
+            let shown = rx.borrow();
+            let shown = shown.as_ref().unwrap().as_ref().unwrap();
+            assert_eq!(shown.frames, snap.frames);
+            assert_eq!(shown.status.draft, snap.state.draft);
         }
     }
     snap.state.draft = Default::default();

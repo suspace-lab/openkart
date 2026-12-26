@@ -332,6 +332,12 @@ committed draft outputs disables prediction for the rest of the connection.
 Rejoining drivers and spectators use the latest baseline directly. No trail
 samples or timers cross the network.
 
+In a desktop race with pack assets, each live kart has independent charge
+and burst effects. The dashboard follows the burst indicator. The charge
+sound loops and the burst starts a single clip. Direct clients take both
+audio cues from the confirmed focus car to avoid retriggering a sound when
+a prediction is corrected.
+
 Gate, contact and item events precede each baseline in that order. IDs combine
 the zero-based step and the within-step index in two 32-bit halves. A per-race
 cursor suppresses duplicates and skips history covered by a reconnect baseline.

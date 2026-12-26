@@ -76,7 +76,6 @@ pub(super) struct Driving {
 struct DraftBinding {
     charge: SceneBinding,
     burst: Option<SceneBinding>,
-    subject: Option<String>,
 }
 #[derive(Default)]
 pub(super) struct State {
@@ -253,9 +252,6 @@ impl Driving {
     pub(super) fn has_draft(&self) -> bool {
         self.draft.is_some()
     }
-    pub(super) fn draft_subject(&self) -> Option<&str> {
-        self.draft.as_ref().and_then(|d| d.subject.as_deref())
-    }
     pub(super) fn effect_sources(&self) -> impl Iterator<Item = usize> + '_ {
         self.scene_bindings()
             .into_iter()
@@ -334,7 +330,6 @@ pub(super) fn prepare(
         physics,
         draft,
     } = frame;
-    let draft_enabled = active;
     let mut draws = vec![];
     let active = if paused {
         state.active
@@ -397,13 +392,8 @@ pub(super) fn prepare(
     if !paused {
         state.scenes.clear();
         if let Some(binding) = &config.draft {
-            prepare_draft(
-                binding,
-                state,
-                root,
-                visible,
-                if draft_enabled { draft } else { (false, false) },
-            );
+            // Draft eligibility belongs to this car, not the focus car's phase.
+            prepare_draft(binding, state, root, visible, draft);
         }
     }
     if let Some(e) = &config.crash {
@@ -685,7 +675,6 @@ mod draft_tests {
                 source: 3,
                 local: ident(),
             }),
-            subject: Some("peer".to_owned()),
         };
         let mut state = State::default();
         for (flags, visible, commands, shown) in [
@@ -716,11 +705,10 @@ mod draft_tests {
         assert!(state.scenes.is_empty());
     }
     #[test]
-    fn draft_binding_retains_remote_identity_and_both_scene_ids() {
-        let value = serde_json::json!({"draft":{"charge":{"source":2,"local":ident()},"burst":{"source":3,"local":ident()},"subject":"remote"}});
+    fn draft_binding_retains_both_scene_ids() {
+        let value = serde_json::json!({"draft":{"charge":{"source":2,"local":ident()},"burst":{"source":3,"local":ident()}}});
         let config: Driving = serde_json::from_value(value).unwrap();
         assert!(config.has_draft());
-        assert_eq!(config.draft_subject(), Some("remote"));
         assert_eq!(
             config
                 .scene_bindings()

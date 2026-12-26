@@ -39,6 +39,7 @@ pub(crate) struct Projection {
     pub(crate) primary: crate::RolloutFrame,
     pub(crate) finish_at_ms: Option<f64>,
     peers: Vec<[f64; 64]>,
+    drafts: [(bool, bool); 8],
     step: u32,
     crash: bool,
     landing: bool,
@@ -89,7 +90,39 @@ pub struct Participants {
     hidden: std::collections::BTreeSet<u32>,
     pub(super) shadows: Vec<(usize, usize, usize, usize, [f64; 4], bool)>,
 }
+// Driver poses and draft samples use the view order (focus first). A replay
+// or story actor may share the view but never owns a live driver slot.
+fn draft_flags(frame: &crate::RolloutFrame) -> (bool, bool) {
+    if frame.phase != 2 || frame.reset_kart_action || frame.finish_ms.is_some() {
+        return (false, false);
+    }
+    (frame.draft.charging, frame.draft.hud_active)
+}
+
 impl Participants {
+    pub(super) fn draft(
+        &self,
+        actor: usize,
+        projection: Option<&Projection>,
+        fields: &Query<&crate::race_lifecycle::closed::grid::RaceField>,
+    ) -> Option<(bool, bool)> {
+        let owner = self.field?;
+        let slot = if actor == 0 {
+            0
+        } else {
+            self.bindings
+                .iter()
+                .find_map(|binding| match binding.pose {
+                    Pose::Driver(index) if binding.actor as usize == actor => Some(index + 1),
+                    _ => None,
+                })?
+        };
+        if let Some(projection) = projection {
+            return projection.drafts.get(slot).copied();
+        }
+        fields.get(owner).ok()?.frames().get(slot).map(draft_flags)
+    }
+
     pub(super) fn contains(&self, actor: usize) -> bool {
         self.bindings.iter().any(|row| row.actor as usize == actor)
     }
@@ -770,7 +803,12 @@ pub(crate) fn project(
         .projection
         .as_ref()
         .map_or([false; 8], |p| p.finish_played);
+    let mut drafts = [(false, false); 8];
+    for (out, frame) in drafts.iter_mut().zip(frames) {
+        *out = draft_flags(frame);
+    }
     let previous = model.instance.projection.replace(Projection {
+        drafts,
         primary,
         peers,
         step,

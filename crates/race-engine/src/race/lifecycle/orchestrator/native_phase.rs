@@ -60,18 +60,25 @@ impl SimulationParams<'_, '_> {
             .get_mut(entity)
             .map_err(|_| error("Stale native race"))?;
         #[cfg(not(target_arch = "wasm32"))]
+        let mut field = self
+            .fields
+            .get_mut(entity)
+            .map_err(|_| error("Missing race field"))?;
+        #[cfg(not(target_arch = "wasm32"))]
         let field_running = {
-            let mut field = self
-                .fields
-                .get_mut(entity)
-                .map_err(|_| error("Missing race field"))?;
             let running = field.has_unfinished_field();
             field.control_peers(&mut self.kernel, control, running)?;
             running
         };
         #[cfg(target_arch = "wasm32")]
         let field_running = false;
-        resident::control(&mut life, &mut self.kernel, control, field_running)
+        let result = resident::control(&mut life, &mut self.kernel, control, field_running)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if control.kind == ControlKind::Reset && !result.actions.is_empty() {
+            let binding = self.kernel.primary_vehicle()?;
+            field.reset_draft(&mut self.kernel, binding, 0)?;
+        }
+        Ok(result)
     }
     pub(crate) fn multiplayer(
         &mut self,

@@ -371,7 +371,7 @@ impl StaticGrid {
     }
 
     pub fn frames(&self) -> &[RolloutFrame] {
-        &self.field().progress.frames
+        self.field().frames()
     }
 
     pub fn revision(&self) -> crate::engine_frame::Revision {
@@ -404,14 +404,7 @@ impl StaticGrid {
             Ok(!actions.is_empty())
         })?;
         if reset {
-            if let Some(car) = field.progress.drafts.get_mut(index) {
-                *car = draft::Car::default();
-                field.progress.frames[index].draft = Default::default();
-                kernel.physics_for(binding, |phase| {
-                    phase.set_draft_scale(1.);
-                    Ok(())
-                })?;
-            }
+            field.reset_draft(&mut kernel, binding, index)?;
         }
         self.failed = false;
         Ok(reset)
@@ -1036,8 +1029,29 @@ impl RaceField {
         self.slots[0] = count;
     }
 
+    pub(crate) fn frames(&self) -> &[RolloutFrame] {
+        &self.progress.frames
+    }
+
     pub(super) fn primary_frame(&mut self) -> &mut RolloutFrame {
         &mut self.progress.frames[0]
+    }
+
+    pub(super) fn reset_draft(
+        &mut self,
+        kernel: &mut core::KernelParams<'_, '_>,
+        binding: core::VehicleBinding,
+        index: usize,
+    ) -> core::Result<()> {
+        if let Some(car) = self.progress.drafts.get_mut(index) {
+            kernel.physics_for(binding, |phase| {
+                phase.set_draft_scale(1.);
+                Ok(())
+            })?;
+            *car = draft::Car::default();
+            self.progress.frames[index].draft = Default::default();
+        }
+        Ok(())
     }
 
     // Native hosts supply one local frame plus the frozen inputs of the
@@ -1255,4 +1269,43 @@ impl RaceField {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn dashboard_and_audio_read_only_the_committed_driver_in_this_race() {
+    use crate::{
+        race_lifecycle as life,
+        race_slipstream::{audio_draft, DraftRead},
+    };
+    let mut world = World::new();
+    world.init_resource::<crate::simulation::Owner>();
+    world.init_resource::<life::Sessions>();
+    let session = crate::simulation::begin(&mut world).unwrap();
+    let race = life::create(&mut world, session, &[], true).unwrap();
+    let owner = life::race_entity(&world, session, race).unwrap();
+    let mut access = bevy::ecs::system::SystemState::<DraftRead>::new(&mut world);
+    for (scale, charging, hud_active) in [(1.1, true, false), (1., false, true), (1., false, false)]
+    {
+        let draft = openkart_rules::slipstream::Output {
+            scale,
+            charging,
+            hud_active,
+        };
+        world
+            .get_mut::<RaceField>(owner)
+            .unwrap()
+            .primary_frame()
+            .draft = draft;
+        let read = access.get(&world);
+        assert_eq!(read.draft_output(session, race), draft);
+        assert!(read.draft_output(session + 1, race).is_idle());
+        assert!(read.draft_output(session, race + 1).is_idle());
+        assert_eq!(audio_draft(&world, session, race), (charging, hud_active));
+        assert_eq!(audio_draft(&world, session + 1, race), (false, false));
+        assert_eq!(audio_draft(&world, session, race + 1), (false, false));
+    }
+    life::clear(&mut world);
+    assert!(access.get(&world).draft_output(session, race).is_idle());
+    assert_eq!(audio_draft(&world, session, race), (false, false));
 }

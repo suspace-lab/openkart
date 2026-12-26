@@ -439,7 +439,10 @@ impl FrameSink {
         if s.world.as_ref().and_then(|w| w.teams.as_deref()) != self.teams.as_deref() {
             return Err("teams disagree with the race agreement".into());
         }
-        let mut status = FieldStatus::default();
+        let mut status = FieldStatus {
+            draft: s.state.draft,
+            ..Default::default()
+        };
         if let Some(world) = &s.world {
             let focus = usize::from(seat.max(1) - 1);
             if seat != 0 && s.frames[focus].finish_ms.is_none() {

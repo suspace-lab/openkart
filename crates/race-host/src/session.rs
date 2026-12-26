@@ -36,6 +36,8 @@ pub const WIDTH: usize = 32 + 4 * DISTANCES.len();
 pub struct FieldStatus {
     /// Elapsed whole seconds of the room's active finish window.
     pub finish_count_second: Option<u32>,
+    /// Confirmed drafting state for the listener. Vehicle frames may predict it.
+    pub draft: crate::DraftOutput,
     pub item_view: Option<crate::items::ItemView>,
     pub item: Option<crate::items::Item>,
     pub team: Option<u8>,

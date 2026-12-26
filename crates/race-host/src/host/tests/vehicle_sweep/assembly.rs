@@ -366,7 +366,7 @@ pub(super) fn scan(
     options.award_motions.clone_from(award);
     let refs: Vec<_> = clips.iter().collect();
     let plan = vehicle_effects(&rig.model, &rig.root, &visual, grade, rear, None)?;
-    let driving = DrivingFxPlan::from_model(&rig.model, &visual, grade, vec![])?;
+    let driving = DrivingFxPlan::from_model(&rig.model, &visual, grade, vec![], 0)?;
     let mut kart_clips = Vec::new();
     match read_kart_clips(client, &plan.animation.paths, shared.as_deref()) {
         Ok(clips) => {
@@ -849,7 +849,7 @@ fn original_pack_vehicle_short_trail_scan_requires_the_short_trail_binding() -> 
         serde_json::json!([2, 5])
     );
     let mut report = Vehicle::default();
-    let plan = DrivingFxPlan::from_model(&rig.model, &stock, 9, vec![])?;
+    let plan = DrivingFxPlan::from_model(&rig.model, &stock, 9, vec![], 0)?;
     scan_short_trails(definition.as_ref(), &stock, &nodes, &plan, &mut report);
     assert!(report.issues.is_empty());
 
@@ -858,14 +858,14 @@ fn original_pack_vehicle_short_trail_scan_requires_the_short_trail_binding() -> 
     attributes.retain(|attr| attr["name"] != "Lamp2");
     attributes.push(serde_json::json!({"name": "Lamp2", "value": "mod1a1"}));
     let visual = openkart_resources::vehicle::presentation(&parameters)?;
-    let plan = DrivingFxPlan::from_model(&rig.model, &visual, 9, vec![])?;
+    let plan = DrivingFxPlan::from_model(&rig.model, &visual, 9, vec![], 0)?;
     assert!(plan.short_trail_nodes().contains(&nodes["mod1a1"]));
     scan_short_trails(definition.as_ref(), &visual, &nodes, &plan, &mut report);
     assert!(report.issues.is_empty());
 
     let mut without_first_short_trail = visual.clone();
     without_first_short_trail["shortTrailAttachmentSlots"] = serde_json::json!([5]);
-    let broken = DrivingFxPlan::from_model(&rig.model, &without_first_short_trail, 9, vec![])?;
+    let broken = DrivingFxPlan::from_model(&rig.model, &without_first_short_trail, 9, vec![], 0)?;
     assert!(broken.tail_nodes.contains(&nodes["mod1a1"]));
     scan_short_trails(definition.as_ref(), &visual, &nodes, &broken, &mut report);
     assert_eq!(
@@ -906,5 +906,50 @@ fn contact_shadow_follows_the_declared_shared_model() -> Result<(), String> {
     assert!(read_vehicle_texture(&mut client, &shadow(&visual)?).is_err());
     visual["addModelFolder"] = Value::from("../duck3");
     assert!(shadow(&visual).is_err());
+    Ok(())
+}
+
+#[test]
+fn original_pack_grid_draft_scenes_load_with_a_classic_focus() -> Result<(), String> {
+    use openkart_race_engine::race_vehicle::DrivingSceneKind::{Draft, DraftBurst};
+    let Some(data) = std::env::var_os("OPENKART_TEST_P3563_DATA") else {
+        return Ok(());
+    };
+    let mut client = Client::open(std::path::Path::new(&data))?;
+    let rig = super::super::read_rig(&mut client, 15, "cotton5")?;
+    let parameters = crate::host::bootstrap::load_kart_parameter_tree(&mut client, &rig.root)?;
+    let visual = openkart_resources::vehicle::presentation(&parameters)?;
+    let solo = DrivingFxPlan::from_model(&rig.model, &visual, 0, vec![], 0)?;
+    assert!(!solo
+        .scenes
+        .iter()
+        .any(|s| matches!(s.kind, Draft | DraftBurst)));
+    let grid = DrivingFxPlan::from_model(&rig.model, &visual, 0, vec![], 7)?;
+    let mut report = Vehicle::default();
+    let mut textures = BTreeMap::new();
+    let mut kinds = Vec::new();
+    for request in &grid.scenes {
+        if !matches!(request.kind, Draft | DraftBurst) {
+            assert_eq!(request.instances, 1);
+            continue;
+        }
+        assert_eq!(request.instances, 8);
+        kinds.push(request.kind);
+        let bytes = client
+            .find(&request.path)?
+            .ok_or_else(|| request.path.clone())?;
+        let scene = ResourceAsset::new("scene", &bytes).map_err(|err| err.to_string())?;
+        open_scene(
+            &mut client,
+            &request.path,
+            &scene,
+            &request.texture_directories(),
+            &mut report,
+            &mut textures,
+        )?;
+    }
+    assert_eq!(kinds, [Draft, DraftBurst]);
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    assert_eq!(textures.len(), 8);
     Ok(())
 }
