@@ -166,15 +166,34 @@ mod tests {
             ))
         };
         assert_eq!(play(true)?, play(false)?);
-        for (index, column) in [(1, 2), (2, 3)] {
-            let mut bad = table.clone();
-            bad["children"][index]["attributes"]
-                .as_array_mut()
-                .unwrap()
-                .remove(column);
-            let catalog = EquipmentCatalog::new(bad, Value::Null, Default::default());
-            assert!(resolve_rows(&catalog, "pilot", &selection, Some(4), |_| Ok(false)).is_err());
-        }
+        let resolve_without_models = |table| {
+            let catalog = EquipmentCatalog::new(table, Value::Null, Default::default());
+            resolve_rows(&catalog, "pilot", &selection, Some(4), |_| Ok(false))
+        };
+        let mut decorative = table.clone();
+        decorative["children"][1] = row("headBand", &[("id", "5"), ("name", "band")]);
+        let (rider, _) = resolve_without_models(decorative)?;
+        assert_eq!(rider.gear.headband, 0);
+
+        let mut invalid_headband = table.clone();
+        invalid_headband["children"][1] = row(
+            "headBand",
+            &[("id", "5"), ("name", "band"), ("probability", "101")],
+        );
+        assert_eq!(
+            resolve_without_models(invalid_headband).err().as_deref(),
+            Some("invalid headband probability for 5")
+        );
+
+        let mut missing_balloon_effect = table;
+        missing_balloon_effect["children"][2] =
+            row("balloon", &[("id", "6"), ("name", "orb"), ("prob", "100")]);
+        assert_eq!(
+            resolve_without_models(missing_balloon_effect)
+                .err()
+                .as_deref(),
+            Some("missing or invalid balloon effect for 6")
+        );
         Ok(())
     }
 
