@@ -5,7 +5,7 @@ use crate::{
     race_mode_physics::Giant,
     race_modes::RandomAbility,
     replay::FleetAdvance,
-    scenario_ai::{p3563_pair_response, PairBody},
+    scenario_ai::{overlap, p3563_pair_response, PairBody},
 };
 pub(crate) mod grid;
 pub(crate) mod relay_contact;
@@ -125,6 +125,42 @@ impl Configuration {
 fn scale_impulse(impulse: V, contact: f64, balance: f64, framerate: f64) -> V {
     impulse.scale(contact).scale(f(balance)).scale(framerate)
 }
+
+// Keep the directed box test in the same operand order as the impulse solver.
+// A separating pair still overlaps, but must not start hit history or effects.
+struct PairContact {
+    overlaps: bool,
+    impulse: Option<(V, V, f64)>,
+}
+
+impl PairContact {
+    fn record_remote(
+        &self,
+        kernel: &mut impl core::Kernel,
+        history: &mut Framerate,
+        id: &str,
+    ) -> Result<()> {
+        history.record(id, self.impulse.is_some())?;
+        if self.overlaps {
+            kernel.physics(|phase| {
+                phase.apply_multiplayer_overlap();
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}
+
+fn pair_contact(a: &PairBody, b: &PairBody, a_half: [f64; 2], b_half: [f64; 2]) -> PairContact {
+    let overlaps = overlap(a, b);
+    let impulse = if overlaps {
+        p3563_pair_response(a, b, a_half, b_half)
+    } else {
+        None
+    };
+    PairContact { overlaps, impulse }
+}
+
 pub struct Pairing {
     pub config: Configuration,
     pub updated: bool,
@@ -287,10 +323,9 @@ impl Pairing {
             };
             let local_half = [shape[1], shape[2]];
             let remote_half = [row.half_width, row.half_length];
-            let response = p3563_pair_response(&local, &remote, local_half, remote_half);
-            // A separating overlap clears the per-opponent history.
-            frame.history.record(&row.id, response.is_some())?;
-            let Some((linear, angular, strength)) = response else {
+            let contact = pair_contact(&local, &remote, local_half, remote_half);
+            contact.record_remote(driver.kernel(), frame.history, &row.id)?;
+            let Some((linear, angular, strength)) = contact.impulse else {
                 continue;
             };
             frame
@@ -368,6 +403,29 @@ fn local_body<K: core::Kernel>(
 mod tests {
     use super::super::put_native;
     use super::*;
+
+    #[test]
+    fn remote_overlap_clears_tail_without_extending_hit_history() {
+        let mut world = bevy::prelude::World::new();
+        core::prepare_world(&mut world);
+        let mut history = Framerate::new(&json!({"enabled": true, "opponents": ["peer"]})).unwrap();
+        core::with_kernel(&mut world, |kernel| {
+            put_native(kernel, 1, 9, &[1.])?;
+            for overlaps in [false, true] {
+                history.record("peer", true)?;
+                assert_eq!(history.factor("peer", false, 20.)?, 2.);
+                PairContact {
+                    overlaps,
+                    impulse: None,
+                }
+                .record_remote(kernel, &mut history, "peer")?;
+                assert_eq!(history.factor("peer", false, 20.)?, 1.);
+                assert_eq!(get_native(kernel, 1, 9, 1)?, [f64::from(!overlaps)]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn per_kart_collision_balances_change_the_pair_impulse() {

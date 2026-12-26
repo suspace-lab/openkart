@@ -464,6 +464,13 @@ impl PhysicsPhase<'_> {
         self.kart.publish_gauge();
         Ok(full)
     }
+    /// Ordinary multiplayer overlap ends the drift tail even without a hit.
+    /// Story impulses share the velocity writer but do not enter this path.
+    pub fn apply_multiplayer_overlap(&mut self) {
+        if self.kart.values[kart_word::CLASSIC_PHYSICS] == 0. {
+            self.kart.flags[Flag::DriftTailLatch as usize] = 0;
+        }
+    }
     pub fn apply_pair_impulse(&mut self, linear: [f64; 3], angular: [f64; 3], strength: f64) {
         self.kart.values[NORMAL..kart_word::CONTACT_MOTION].copy_from_slice(&linear);
         self.kart.values[kart_word::CONTACT_MOTION..kart_word::CONTACT_AUX]
@@ -598,6 +605,29 @@ mod tests {
             b.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
         );
     }
+    #[test]
+    fn multiplayer_overlap_only_clears_the_nonclassic_tail() {
+        let mut step = fresh_step();
+        let mut kart = fresh_kart();
+        let mut phase = PhysicsPhase {
+            kart: &mut kart,
+            step: &mut step,
+        };
+        phase.kart.flags[Flag::DriftTailLatch as usize] = 1;
+        phase.kart.flags[Flag::ActiveDrift as usize] = 1;
+        phase.apply_pair_impulse([1.; 3], [2.; 3], 3.);
+        assert!(phase.flag(Flag::DriftTailLatch));
+        for classic in [1., 0.] {
+            phase.kart.values[kart_word::CLASSIC_PHYSICS] = classic;
+            let before = phase.kart.values;
+            let mut flags = phase.kart.flags;
+            phase.apply_multiplayer_overlap();
+            flags[Flag::DriftTailLatch as usize] = classic as u8;
+            assert_eq!(phase.kart.flags, flags);
+            exact(&phase.kart.values, &before);
+        }
+    }
+
     #[test]
     fn multiplayer_magnet_checks_the_front_slot_and_shifts_disabled_slots() {
         use kart_word::{NITRO_COUNT, SLOT_DISABLED, SPEED_SLOTS, SPEED_SLOT_COUNT};

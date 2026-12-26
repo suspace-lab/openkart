@@ -31,6 +31,7 @@ impl Snapshot {
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Change {
+    overlaps: bool,
     linear: V,
     angular: V,
     strength: Option<f64>,
@@ -48,17 +49,21 @@ impl Change {
         driver: &mut DriverKernel<'_, K>,
         frame: &mut RolloutFrame,
     ) -> Result<()> {
-        if let Some(strength) = self.strength {
-            frame.velocity = driver.kernel().physics(|phase| {
+        if !self.overlaps {
+            return Ok(());
+        }
+        driver.kernel().physics(|phase| {
+            phase.apply_multiplayer_overlap();
+            if let Some(strength) = self.strength {
                 phase.apply_pair_impulse(
                     self.linear.course().values(),
                     self.angular.course().values(),
                     strength,
                 );
-                Ok(phase.velocity())
-            })?;
-        }
-        Ok(())
+                frame.velocity = phase.velocity();
+            }
+            Ok(())
+        })
     }
 }
 
@@ -74,10 +79,13 @@ pub(crate) fn solve(
         let Some(a) = a else { continue };
         for (j, b) in cars.iter().enumerate().skip(i + 1) {
             let Some(b) = b else { continue };
-            // P3563 applies velocity changes only. A swept entry or a
+            // Use the integrated boxes for both latch and impulse. A swept entry or a
             // penetration correction here would move cars outside the native box.
-            let first = p3563_pair_response(&a.body, &b.body, a.half, b.half);
-            let second = p3563_pair_response(&b.body, &a.body, b.half, a.half);
+            let first = pair_contact(&a.body, &b.body, a.half, b.half);
+            let second = pair_contact(&b.body, &a.body, b.half, a.half);
+            changes[i].overlaps |= first.overlaps;
+            changes[j].overlaps |= second.overlaps;
+            let (first, second) = (first.impulse, second.impulse);
             if first.is_none() && second.is_none() {
                 continue;
             }
@@ -99,23 +107,39 @@ pub(crate) fn solve(
     (changes, events)
 }
 
+#[cfg(test)]
+fn car(x: f64, speed: f64) -> Option<Snapshot> {
+    let position = V::new(x, 0., 0.);
+    Some(Snapshot {
+        body: PairBody {
+            position,
+            matrix: [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+            velocity: V::new(speed, 0., 0.),
+            angular: V::default(),
+            mass: 100.,
+            half: [0.75, 1., 1.],
+        },
+        half: [0.75, 1.],
+        balance: 1.,
+    })
+}
+
+#[test]
+fn separating_overlap_has_no_hit_or_source() {
+    let separating = [car(0., -1.), car(1., 1.), car(5., 0.)];
+    let (changes, events) = solve(&separating, &[1, 4, 7], 4, 0);
+    assert!(events.is_empty());
+    assert_eq!(
+        changes.map(|c| c.overlaps),
+        [true, true, false, false, false, false, false, false]
+    );
+    assert!(changes
+        .iter()
+        .all(|c| c.strength.is_none() && c.sources == 0));
+}
+
 #[test]
 fn m4b_opposing_hits_cancel_on_frozen_middle_body() {
-    let car = |x, speed| {
-        let position = V::new(x, 0., 0.);
-        Some(Snapshot {
-            body: PairBody {
-                position,
-                matrix: [1., 0., 0., 0., 1., 0., 0., 0., 1.],
-                velocity: V::new(speed, 0., 0.),
-                angular: V::default(),
-                mass: 100.,
-                half: [0.75, 1., 1.],
-            },
-            half: [0.75, 1.],
-            balance: 1.,
-        })
-    };
     let cars = [car(-1., 10.), car(0., 0.), car(1., -10.)];
     let (changes, events) = solve(&cars, &[1, 4, 7], 5, 2);
     assert_eq!(events.len(), 2);
