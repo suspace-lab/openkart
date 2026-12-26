@@ -175,6 +175,8 @@ pub(super) struct TrackDisplay {
     settings: crate::asset_graph::SceneSettings,
     minimap: Vec<MinimapProjection>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    lightning_effect: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     lens_flare_position: Option<[TrackNumber; 3]>,
 }
 
@@ -975,9 +977,32 @@ mod tests {
 pub(super) fn read(graph: &AssetGraph, root: TrackSource<'_>) -> Result<TrackDisplay> {
     let mut minimap = Vec::new();
     let mut lens_owners = Vec::new();
+    let mut lightning_effect = None;
     if root.is_track() {
         for object in root.placements(graph, true)? {
             let object = object?;
+            if lightning_effect.is_none()
+                && object.is_kind(TrackObjectKind::Basic)
+                && object.name() == "track"
+            {
+                lightning_effect = match &object {
+                    Placement::Parsed(p) => {
+                        match p.property.and_then(|field| graph.typed_field(field.id)) {
+                            Some(AssetField::Xml(xml)) => xml
+                                .source
+                                .children
+                                .iter()
+                                .find(|node| node.name == "LightningEffect")
+                                .map(|node| serde_json::json!(node)),
+                            _ => None,
+                        }
+                    }
+                    Placement::Projected(p) => arr(&graph.resolve(&p["property"])?["children"])
+                        .iter()
+                        .find(|node| node["name"] == "LightningEffect")
+                        .cloned(),
+                };
+            }
             minimap.extend(object.minimap());
             if object.is_kind(TrackObjectKind::Dummy) && object.name() == "lensflare" {
                 lens_owners.push(object.position(graph)?);
@@ -987,6 +1012,7 @@ pub(super) fn read(graph: &AssetGraph, root: TrackSource<'_>) -> Result<TrackDis
     Ok(TrackDisplay {
         settings: scene_settings(graph)?,
         minimap,
+        lightning_effect,
         lens_flare_position: lens_position(lens_owners.into_iter())?
             .map(|axes| axes.map(TrackNumber::new)),
     })

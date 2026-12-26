@@ -71,6 +71,7 @@ pub struct BootstrappedRace {
     pub track_scene_nodes: usize,
     pub track_object_nodes: HashMap<u16, u32>,
     pub admitted_events: Vec<Value>,
+    pub(crate) course_sounds: Vec<Value>,
     pub(crate) map_items: Vec<super::map_items::MapItemPresentation>,
     pub track_variant: ResourceAsset,
     pub has_dynamic_track: bool,
@@ -3748,6 +3749,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         track_scene_nodes,
         track_object_nodes: object_to_node,
         admitted_events: admitted_events.to_vec(),
+        course_sounds: features["courseSounds"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default(),
         map_items,
         track_variant,
         has_dynamic_track,

@@ -169,7 +169,7 @@ struct EventEffect<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct EventSound<'a> {
+pub(super) struct EventSound<'a> {
     filename: &'a str,
     max_volume: f64,
     max_radius: f64,
@@ -728,80 +728,14 @@ fn finish(mut p: Plan<'_>) -> EventAdmission<'_> {
         p.failure
             .get_or_insert("gravity marker value is invalid".into());
     }
-    let mut sound = None;
-    if let Some(marker) = last("sound") {
-        let number_default = |key: &str, fallback: f64| {
-            if !marker.attributes.contains_key(key) {
-                Some(fallback)
-            } else {
-                marker.number(key)
-            }
-        };
-        let integer_default = |key: &str, fallback: f64| {
-            if !marker.attributes.contains_key(key) {
-                Some(fallback)
-            } else {
-                marker.integer(key)
-            }
-        };
-        let filename = marker.string("filename");
-        let max_volume = number_default("maxVolume", 1.);
-        let max_radius = number_default("maxRadius", 0.);
-        let min_volume = number_default("minVolume", 0.);
-        let min_radius = number_default("minRadius", 1.);
-        let spacing = integer_default("spacing", 0.);
-        let offset = integer_default("timeLineOffset", -1.);
-        let panning = match marker.attributes.get("panning").copied() {
-            None | Some("true") => Some(true),
-            Some("false") => Some(false),
-            _ => None,
-        };
-        // Object.entries visits integer property names first, then insertion order.
-        // timeLine keys are non-integer; preserve raw XML insertion order separately.
-        let mut timeline = Vec::new();
-        let mut valid = true;
-        for &key in &marker.attribute_keys {
-            if key != "timeLineOffset" && key.starts_with("timeLine") {
-                if let Some(v) = marker.integer(key) {
-                    timeline.push(v)
-                } else {
-                    valid = false
-                }
-            }
-        }
-        if let (
-            Some(filename),
-            Some(max_volume),
-            Some(max_radius),
-            Some(min_volume),
-            Some(min_radius),
-            Some(spacing),
-            Some(offset),
-            Some(panning),
-        ) = (
-            filename, max_volume, max_radius, min_volume, min_radius, spacing, offset, panning,
-        ) {
-            if valid {
-                sound = Some(EventSound {
-                    filename,
-                    max_volume,
-                    max_radius,
-                    min_volume,
-                    min_radius,
-                    panning,
-                    spacing,
-                    timeline_offset: offset,
-                    timeline,
-                });
-            } else {
-                p.failure
-                    .get_or_insert("sound marker field is invalid".into());
-            }
-        } else {
+    let sound = last("sound").and_then(|marker| {
+        let sound = parse_sound(marker);
+        if sound.is_none() {
             p.failure
                 .get_or_insert("sound marker field is invalid".into());
         }
-    }
+        sound
+    });
     if let Some(failure) = p.failure {
         return EventAdmission::block(failure);
     }
@@ -822,4 +756,59 @@ fn finish(mut p: Plan<'_>) -> EventAdmission<'_> {
         gravity,
         sound,
     }))
+}
+
+pub(super) fn placement_sound(node: &BinaryXml) -> Option<EventSound<'_>> {
+    let marker = EventMarker::read(
+        &node.name,
+        node.attributes
+            .iter()
+            .map(|a| (a.name.as_str(), a.value.as_str())),
+    );
+    let sound = parse_sound(&marker)?;
+    (sound.timeline_offset == -1.
+        && sound.spacing >= 0.
+        && sound.timeline.iter().all(|t| *t >= 0.)
+        && sound.timeline.windows(2).all(|pair| pair[0] <= pair[1]))
+    .then_some(sound)
+}
+
+fn parse_sound<'a>(marker: &EventMarker<'a>) -> Option<EventSound<'a>> {
+    let number_default = |key: &str, fallback: f64| {
+        if !marker.attributes.contains_key(key) {
+            Some(fallback)
+        } else {
+            marker.number(key)
+        }
+    };
+    let integer_default = |key: &str, fallback: f64| {
+        if !marker.attributes.contains_key(key) {
+            Some(fallback)
+        } else {
+            marker.integer(key)
+        }
+    };
+    let panning = match marker.attributes.get("panning").copied() {
+        None | Some("true") => true,
+        Some("false") => false,
+        _ => return None,
+    };
+    // Time marks use XML insertion order, including the unnumbered form.
+    let mut timeline = Vec::new();
+    for &key in &marker.attribute_keys {
+        if key != "timeLineOffset" && key.starts_with("timeLine") {
+            timeline.push(marker.integer(key)?);
+        }
+    }
+    Some(EventSound {
+        filename: marker.string("filename")?,
+        max_volume: number_default("maxVolume", 1.)?,
+        max_radius: number_default("maxRadius", 0.)?,
+        min_volume: number_default("minVolume", 0.)?,
+        min_radius: number_default("minRadius", 1.)?,
+        panning,
+        spacing: integer_default("spacing", 0.)?,
+        timeline_offset: integer_default("timeLineOffset", -1.)?,
+        timeline,
+    })
 }

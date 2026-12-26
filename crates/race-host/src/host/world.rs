@@ -696,6 +696,8 @@ pub struct WorldScene {
     crt_overlay: Option<u32>,
     has_blur: bool,
     rain_sound: bool,
+    rain_volume: Option<f64>,
+    rain_on_start: bool,
     event_effects: Vec<bool>,
     diagnostics: bool,
     frame_evidence: Option<serde_json::Value>,
@@ -2527,6 +2529,8 @@ impl WorldScene {
             crt_overlay: None,
             has_blur,
             rain_sound: environment.rain,
+            rain_volume: environment.rain_volume,
+            rain_on_start: environment.rain_on_start,
             event_effects,
             diagnostics,
             frame_evidence: None,
@@ -2972,6 +2976,7 @@ impl WorldScene {
     pub(crate) fn course_audio_plan(
         &self,
         admitted: &[serde_json::Value],
+        placements: &[serde_json::Value],
     ) -> Result<
         (
             u32,
@@ -2985,6 +2990,7 @@ impl WorldScene {
                 self.rain_sound,
                 |index| self.event_effects[index],
             )
+            .and_then(|plan| plan.with_placements(placements, self.rain_volume, self.rain_on_start))
             .map_err(msg)?;
         Ok((self.view, plan))
     }

@@ -11,21 +11,25 @@ use std::collections::BTreeMap;
 const SURROUND: &str = "sound_/fx/surround";
 const EVENT: &str = "item/eventObject";
 
-fn rain_reduction_stem() -> Result<String, RuntimeError> {
+fn rain_stem(base: bool) -> Result<String, RuntimeError> {
     // The client binds this built-in cue separately from track-defined sound
     // rows. Its catalog entry is a virtual pack path, like those rows.
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Cues {
         rain_reduction: String,
+        rain_base: String,
     }
     let cues: Cues = serde_json::from_str(include_str!("course-sound-cues.json"))
         .map_err(|err| RuntimeError::message(&err.to_string()))?;
-    let (_, name) = cues
-        .rain_reduction
-        .rsplit_once('/')
-        .filter(|(root, _)| *root == SURROUND)
-        .ok_or_else(|| RuntimeError::message("Rain cue must be a surround asset"))?;
+    let (_, name) = (if base {
+        &cues.rain_base
+    } else {
+        &cues.rain_reduction
+    })
+    .rsplit_once('/')
+    .filter(|(root, _)| *root == SURROUND)
+    .ok_or_else(|| RuntimeError::message("Rain cue must be a surround asset"))?;
     name.strip_suffix(".ogg")
         .map(str::to_owned)
         .ok_or_else(|| RuntimeError::message("Rain cue must be an Ogg asset"))
@@ -66,8 +70,13 @@ impl CourseSoundRequest {
     }
 }
 
+enum Location {
+    Node(u16),
+    Placement([f64; 3]),
+}
+
 struct AmbientRequest {
-    object: u16,
+    location: Location,
     config: Value,
     clip: usize,
 }
@@ -78,6 +87,7 @@ pub struct RaceCourseAudioPlan {
     event_sounds: Vec<(u32, usize)>,
     ambient: Vec<AmbientRequest>,
     rain: Option<usize>,
+    rain_base: Option<(usize, f64, bool)>,
 }
 
 impl RaceCourseAudioPlan {
@@ -121,16 +131,47 @@ impl RaceCourseAudioPlan {
                     .ok_or_else(|| RuntimeError::message("Ambient sound root object missing"))?;
                 let clip = plan.request(name, &[SURROUND], &["ogg", "wav", "flac"])?;
                 plan.ambient.push(AmbientRequest {
-                    object,
+                    location: Location::Node(object),
                     config: row["sound"].clone(),
                     clip,
                 });
             }
         }
         if rain_enabled {
-            plan.rain = Some(plan.request(&rain_reduction_stem()?, &[SURROUND], &["ogg"])?);
+            plan.rain = Some(plan.request(&rain_stem(false)?, &[SURROUND], &["ogg"])?);
         }
         Ok(plan)
+    }
+
+    pub fn with_placements(
+        mut self,
+        placements: &[Value],
+        rain_volume: Option<f64>,
+        rain_on_start: bool,
+    ) -> Result<Self, RuntimeError> {
+        for row in placements {
+            let config = &row["config"];
+            let Some(name) = config["filename"].as_str() else {
+                continue;
+            };
+            let Ok(position) = serde_json::from_value(row["position"].clone()) else {
+                continue;
+            };
+            // Optional scene audio must not prevent unrelated track geometry loading.
+            let Ok(clip) = self.request(name, &[SURROUND], &["ogg", "wav", "flac"]) else {
+                continue;
+            };
+            self.ambient.push(AmbientRequest {
+                location: Location::Placement(position),
+                config: config.clone(),
+                clip,
+            });
+        }
+        if let Some(volume) = rain_volume.filter(|_| self.rain.is_some()) {
+            let clip = self.request(&rain_stem(true)?, &[SURROUND], &["ogg"])?;
+            self.rain_base = Some((clip, volume, rain_on_start));
+        }
+        Ok(self)
     }
 
     fn request(
@@ -166,8 +207,16 @@ impl RaceCourseAudioPlan {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AmbientAction {
     Stop,
-    Update { volume: f64 },
-    Start { clip: usize, volume: f64 },
+    Update {
+        volume: f64,
+        pan: Option<f64>,
+    },
+    Start {
+        clip: usize,
+        volume: f64,
+        pan: Option<f64>,
+        looping: bool,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -175,6 +224,31 @@ pub struct CourseAudioFrame {
     pub ambient: Vec<(usize, AmbientAction)>,
     pub events: Vec<EventAudioStart>,
     pub rain: Option<usize>,
+    pub rain_base: Option<(usize, f64)>,
+}
+
+impl CourseAudioFrame {
+    fn apply_weather(
+        &mut self,
+        route: Option<openkart_simulation::race_driver::RoutePresentation>,
+        base: Option<(usize, f64, bool)>,
+        reduction: Option<usize>,
+        stops: &mut u32,
+    ) {
+        if let Some((clip, volume, on_start)) = base {
+            self.rain_base = route
+                .as_ref()
+                .and_then(|state| state.rain)
+                .unwrap_or(on_start)
+                .then_some((clip, volume));
+        }
+        if let Some(route) = route {
+            if route.rain_stops != *stops {
+                self.rain = reduction;
+                *stops = route.rain_stops;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +267,7 @@ pub struct RaceCourseAudio {
     event_owner: Option<u32>,
     event_clips: BTreeMap<u32, usize>,
     rain: Option<usize>,
+    rain_base: Option<(usize, f64, bool)>,
     rain_stops: u32,
 }
 
@@ -221,13 +296,20 @@ impl RaceCourseAudio {
             let Some(duration) = durations[row.clip] else {
                 continue;
             };
-            let node = track_node(row.object)
-                .ok_or_else(|| RuntimeError::message("Missing ambient sound node"))?;
-            let matrix = scenes::client_matrix(&world, track_scene, node)
-                .ok_or_else(|| RuntimeError::message("Missing ambient sound transform"))?;
-            sounds.push(
-                json!({"config":row.config, "position":&matrix[12..15], "duration":duration}),
-            );
+            let (position, placement) = match row.location {
+                Location::Node(object) => {
+                    let node = track_node(object)
+                        .ok_or_else(|| RuntimeError::message("Missing ambient sound node"))?;
+                    let matrix = scenes::client_matrix(&world, track_scene, node)
+                        .ok_or_else(|| RuntimeError::message("Missing ambient sound transform"))?;
+                    (
+                        [matrix[12] as f64, matrix[13] as f64, matrix[14] as f64],
+                        false,
+                    )
+                }
+                Location::Placement(position) => (position, true),
+            };
+            sounds.push(json!({"config":row.config, "position":position, "duration":duration,"placement":placement}));
             ambient_clips.push(row.clip);
         }
         let ambient = if sounds.is_empty() {
@@ -235,7 +317,7 @@ impl RaceCourseAudio {
         } else {
             Some(spatial_audio::create(
                 &mut world,
-                &json!({"kind":"ambient","sounds":sounds}).to_string(),
+                &json!({"kind":"course","sounds":sounds}).to_string(),
             )?)
         };
         let event_clips = (|| {
@@ -272,6 +354,9 @@ impl RaceCourseAudio {
             event_owner,
             event_clips,
             rain_stops,
+            rain_base: plan
+                .rain_base
+                .filter(|(index, _, _)| durations[*index].is_some()),
             rain: plan.rain.filter(|index| durations[*index].is_some()),
         })
     }
@@ -280,13 +365,13 @@ impl RaceCourseAudio {
         self.ambient_clips.len()
     }
 
-    /// Listener is the local vehicle position in render coordinates. Ambient
-    /// attenuation uses the original client coordinate system.
+    /// Listener position and right axis are both in render coordinates.
     pub fn frame(
         &mut self,
         renderer: &mut BevyRenderer,
         time: f64,
         [x, y, z]: [f64; 3],
+        right: [f64; 3],
         playing: &[bool],
     ) -> Result<CourseAudioFrame, RuntimeError> {
         let mut world = renderer.main_world()?;
@@ -314,17 +399,20 @@ impl RaceCourseAudio {
             }
         }
         if let Some(id) = self.ambient {
-            let mut input = vec![time, x, -z, y, 0., 0., 0., 1.];
+            let mut input = vec![time, x, y, z, 0., 0., 0., 1.];
             input.extend(playing.iter().map(|&on| f64::from(on)));
-            let rows = spatial_audio::update(&mut world, id, &input)?;
+            let rows = spatial_audio::update_with_right(&mut world, id, &input, Some(right))?;
             for row in rows.chunks_exact(7) {
                 let slot = row[0] as usize;
                 let volume = row[2];
+                let pan = (row[6] != 0.).then_some(row[3]);
                 let action = match row[1] as u32 {
                     0 => AmbientAction::Stop,
-                    1 => AmbientAction::Update { volume },
+                    1 => AmbientAction::Update { volume, pan },
                     2 => AmbientAction::Start {
                         clip: self.ambient_clips[slot],
+                        pan,
+                        looping: row[4] != 0.,
                         volume,
                     },
                     _ => return Err(RuntimeError::message("Unknown ambient audio action")),
@@ -332,12 +420,12 @@ impl RaceCourseAudio {
                 frame.ambient.push((slot, action));
             }
         }
-        if let Some(route) = race_lifecycle::route_presentation(&world, self.session) {
-            if route.rain_stops != self.rain_stops {
-                frame.rain = self.rain;
-                self.rain_stops = route.rain_stops;
-            }
-        }
+        frame.apply_weather(
+            race_lifecycle::route_presentation(&world, self.session),
+            self.rain_base,
+            self.rain,
+            &mut self.rain_stops,
+        );
         Ok(frame)
     }
 
@@ -405,6 +493,89 @@ mod tests {
     use super::*;
 
     #[test]
+    fn placement_av_rain_follows_shelter_and_reduces_once() {
+        let mut route = openkart_simulation::race_driver::RoutePresentation::default();
+        let mut stops = 0;
+        let mut step = |tag: &str, on_start| {
+            route.accept_tag(tag);
+            let mut frame = CourseAudioFrame::default();
+            frame.apply_weather(Some(route), Some((1, 0.5, on_start)), Some(2), &mut stops);
+            (frame.rain_base, frame.rain)
+        };
+        assert_eq!(step("", false), (None, None));
+        assert_eq!(step("", true), (Some((1, 0.5)), None));
+        assert_eq!(step("norain:in:next", true), (None, Some(2)));
+        assert_eq!(step("", true), (None, None));
+        assert_eq!(step("norain:out:next", true), (Some((1, 0.5)), None));
+    }
+
+    #[test]
+    fn placement_av_reuses_clips_and_keeps_rain_independent() {
+        let placement = json!({"position":[1.,2.,3.],"config":{"filename":"loop"}});
+        let plan = RaceCourseAudioPlan::from_admission(&[], true)
+            .unwrap()
+            .with_placements(&[placement.clone(), placement], Some(0.5), true)
+            .unwrap();
+        assert_eq!(plan.sounds.len(), 3);
+        assert_eq!(plan.ambient.len(), 2);
+        assert_eq!(plan.ambient[0].clip, plan.ambient[1].clip);
+        let (base, volume, on_start) = plan.rain_base.unwrap();
+        assert_ne!(Some(base), plan.rain);
+        assert_eq!((volume, on_start), (0.5, true));
+        assert!(plan.sounds[base]
+            .resolve::<()>(|_| Ok(None))
+            .unwrap()
+            .is_none());
+        let dry = RaceCourseAudioPlan::from_admission(&[], false)
+            .unwrap()
+            .with_placements(&[], Some(1.), true)
+            .unwrap();
+        assert!(dry.sounds.is_empty());
+    }
+
+    #[test]
+    fn placement_av_mixed_sources_pan_schedule_reset_and_release() {
+        let mut world = bevy::prelude::World::new();
+        let sound = |placement: bool, timeline: Vec<f64>| {
+            json!({"placement":placement,"position":[10.,20.,30.],"duration":1.,
+            "config":{"maxRadius":5.,"minRadius":25.,"maxVolume":1.,"minVolume":0.,"spacing":0.,
+            "timeLineOffset":-1.,"timeLine":timeline,"panning":placement}})
+        };
+        let id = spatial_audio::create(
+            &mut world,
+            &json!({"kind":"course","sounds":[
+                sound(false,vec![]),sound(true,vec![]),sound(true,vec![200.,500.])
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let step = |world: &mut bevy::prelude::World, time, x, axis| {
+            let commands = spatial_audio::update_with_right(
+                world,
+                id,
+                &[time, x, 30., -20., 0., 0., 0., 1., 0., 0., 0.],
+                Some([axis, 0., 0.]),
+            )
+            .unwrap();
+            spatial_audio::acknowledge(world, id, u32::MAX, true).unwrap();
+            commands
+        };
+        let first = step(&mut world, 100., 5., 1.);
+        assert_eq!(first.len(), 14);
+        assert_eq!(first[..5], [0., 2., 1., 0., 1.]);
+        assert_eq!(first[7..12], [1., 2., 1., 1., 1.]);
+        let next = step(&mut world, 200., 5., -1.);
+        assert_eq!(next[7..12], [1., 1., 1., -1., 1.]);
+        assert_eq!(next[14..19], [2., 2., 1., -1., 0.]);
+        assert_eq!(step(&mut world, 300., 50., 1.)[8], 0.);
+        assert_eq!(step(&mut world, 400., 5., 1.)[8], 2.);
+        spatial_audio::control(&mut world, id, 1).unwrap();
+        assert_eq!(step(&mut world, 100., 5., 1.), first);
+        spatial_audio::control(&mut world, id, 2).unwrap();
+        assert_eq!(spatial_audio::count(&world), 0);
+    }
+
+    #[test]
     fn ambient_route_sound_starts_at_range_updates_and_releases() {
         let mut world = bevy::prelude::World::new();
         let id = spatial_audio::create(
@@ -414,19 +585,35 @@ mod tests {
                 "config":{"filename":"loop","maxRadius":5.,"minRadius":25.,
                     "maxVolume":1.,"minVolume":0.,"spacing":0.,"timeLineOffset":-1.,
                     "timeLine":[],"panning":false}
-            }]}).to_string(),
-        ).unwrap();
+            }]})
+            .to_string(),
+        )
+        .unwrap();
         let observe = |world: &mut bevy::prelude::World, time, distance, playing| {
-            spatial_audio::update(world, id, &[time, 10. + distance, 20., 30., 0., 0., 0., 1., playing]).unwrap()
+            spatial_audio::update(
+                world,
+                id,
+                &[time, 10. + distance, 20., 30., 0., 0., 0., 1., playing],
+            )
+            .unwrap()
         };
-        assert_eq!(observe(&mut world, 100., 30., 0.)[..5], [0., 0., 0., 0., 0.]);
+        assert_eq!(
+            observe(&mut world, 100., 30., 0.)[..5],
+            [0., 0., 0., 0., 0.]
+        );
         spatial_audio::acknowledge(&mut world, id, u32::MAX, true).unwrap();
         assert_eq!(observe(&mut world, 200., 0., 0.)[..5], [0., 2., 1., 0., 1.]);
         spatial_audio::acknowledge(&mut world, id, u32::MAX, true).unwrap();
         assert!(observe(&mut world, 299., 15., 1.).is_empty());
-        assert_eq!(observe(&mut world, 300., 15., 1.)[..5], [0., 1., 0.5, 0., 1.]);
+        assert_eq!(
+            observe(&mut world, 300., 15., 1.)[..5],
+            [0., 1., 0.5, 0., 1.]
+        );
         spatial_audio::acknowledge(&mut world, id, u32::MAX, true).unwrap();
-        assert_eq!(observe(&mut world, 400., 30., 1.)[..5], [0., 0., 0., 0., 0.]);
+        assert_eq!(
+            observe(&mut world, 400., 30., 1.)[..5],
+            [0., 0., 0., 0., 0.]
+        );
         spatial_audio::acknowledge(&mut world, id, u32::MAX, true).unwrap();
         spatial_audio::control(&mut world, id, 2).unwrap();
         assert_eq!(spatial_audio::count(&world), 0);
@@ -445,8 +632,10 @@ mod tests {
         assert_eq!(plan.event_sounds, [(1, 0), (2, 0)]);
         assert_eq!(plan.sounds().len(), 2);
         let rain = &plan.sounds()[plan.rain.unwrap()];
-        assert_eq!(rain.resolve(|_| Ok(Some(()))).unwrap().unwrap().0,
-            "sound_/fx/surround/비소리작아짐.ogg");
+        assert_eq!(
+            rain.resolve(|_| Ok(Some(()))).unwrap().unwrap().0,
+            "sound_/fx/surround/비소리작아짐.ogg"
+        );
         let request = &plan.sounds()[0];
         let file = request
             .resolve(|path| Ok(path.ends_with("/Cue.wav").then_some(())))

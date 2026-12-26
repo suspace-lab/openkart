@@ -374,7 +374,11 @@ pub(super) fn scan(
                     }
                 }
             }
-            if let Some(sound) = &environment.lightning_sound {
+            if let Some(sound) = environment
+                .lightning_sound
+                .as_ref()
+                .filter(|name| !name.is_empty())
+            {
                 track.issue(
                     "environment audio",
                     format!("lightning sound declared without a playback request: {sound}"),
@@ -385,6 +389,13 @@ pub(super) fn scan(
                 environment.rain,
                 |index| event_plan.has_effect(index),
             )
+            .and_then(|plan| {
+                plan.with_placements(
+                    &boot.course_sounds,
+                    environment.rain_volume,
+                    environment.rain_on_start,
+                )
+            })
             .map_err(|e| e.to_string())?;
             for request in plan.sounds() {
                 match request.resolve(|path| client.find_exact(path))? {

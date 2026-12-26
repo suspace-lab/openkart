@@ -56,14 +56,14 @@ ToDummy/property/fog/@start	接入	命名 track 放置项的雾参数由场景�
 ToDummy/property/item/@name	有意忽略	道具箱与金币目标属于其他玩法
 ToDummy/property/object/@type	已知漏接	ToDummy 的机关属性未进入可移动机关装配
 ToDummy/property/object/@velFactor	已知漏接	ToDummy 的机关属性未进入可移动机关装配
-ToDummy/property/sound/@filename	已知漏接	独立 ToDummy 环境音未进入桌面事件音频计划
-ToDummy/property/sound/@maxRadius	已知漏接	独立 ToDummy 环境音未进入桌面事件音频计划
-ToDummy/property/sound/@maxVolume	已知漏接	独立 ToDummy 环境音未进入桌面事件音频计划
-ToDummy/property/sound/@minRadius	已知漏接	独立 ToDummy 环境音未进入桌面事件音频计划
-ToDummy/property/sound/@panning	已知漏接	独立 ToDummy 环境音未进入桌面事件音频计划
-ToDummy/property/sound/@spacing	已知漏接	独立 ToDummy 环境音未进入桌面事件音频计划
-ToDummy/property/sound/@timeLine	已知漏接	独立 ToDummy 环境音未进入桌面事件音频计划
-ToDummy/property/sound/@timeLine1	已知漏接	独立 ToDummy 环境音未进入桌面事件音频计划
+ToDummy/property/sound/@filename	接入	独立放置音源按位置进入空间音频调度
+ToDummy/property/sound/@maxRadius	接入	独立放置音源按位置进入空间音频调度
+ToDummy/property/sound/@maxVolume	接入	独立放置音源按位置进入空间音频调度
+ToDummy/property/sound/@minRadius	接入	独立放置音源按位置进入空间音频调度
+ToDummy/property/sound/@panning	接入	独立放置音源按位置进入空间音频调度
+ToDummy/property/sound/@spacing	接入	独立放置音源按位置进入空间音频调度
+ToDummy/property/sound/@timeLine	接入	独立放置音源按位置进入空间音频调度
+ToDummy/property/sound/@timeLine1	接入	独立放置音源按位置进入空间音频调度
 ToDummy/property/sun/@x	接入	赛道显示信息读取光晕位置
 ToDummy/property/sun/@y	接入	赛道显示信息读取光晕位置
 ToDummy/property/sun/@z	接入	赛道显示信息读取光晕位置
@@ -90,23 +90,23 @@ ToMovableObject/property/press	接入	机关准入读取类型、碰撞、模型
 ToMovableObject/property/press100	接入	机关准入读取类型、碰撞、模型参数或可见性
 ToMovableObject/property/road/@sound	接入	按放置项映射动态碰撞三角形路面音
 ToMovableObject/property/scale/@value	接入	已准入的移动事件解析效果、重力、缩放或空间音频
-ToMovableObject/property/sound/@filename	接入	已准入的移动事件解析效果、重力、缩放或空间音频
-ToMovableObject/property/sound/@maxRadius	接入	已准入的移动事件解析效果、重力、缩放或空间音频
-ToMovableObject/property/sound/@maxVolume	接入	已准入的移动事件解析效果、重力、缩放或空间音频
-ToMovableObject/property/sound/@minRadius	接入	已准入的移动事件解析效果、重力、缩放或空间音频
-ToMovableObject/property/sound/@minVolume	接入	已准入的移动事件解析效果、重力、缩放或空间音频
-ToMovableObject/property/sound/@panning	接入	已准入的移动事件解析效果、重力、缩放或空间音频
-ToMovableObject/property/sound/@spacing	接入	已准入的移动事件解析效果、重力、缩放或空间音频
-ToMovableObject/property/sound/@timeLine1	接入	已准入的移动事件解析效果、重力、缩放或空间音频
-ToMovableObject/property/sound/@timeLine2	接入	已准入的移动事件解析效果、重力、缩放或空间音频
-ToMovableObject/property/sound/@timeLine3	接入	已准入的移动事件解析效果、重力、缩放或空间音频
-ToMovableObject/property/sound/@timeLine4	接入	已准入的移动事件解析效果、重力、缩放或空间音频
-ToMovableObject/property/sound/@timeLine5	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/sound/@filename	接入	移动放置音源独立于碰撞和路面声进入空间音频调度
+ToMovableObject/property/sound/@maxRadius	接入	移动放置音源独立于碰撞和路面声进入空间音频调度
+ToMovableObject/property/sound/@maxVolume	接入	移动放置音源独立于碰撞和路面声进入空间音频调度
+ToMovableObject/property/sound/@minRadius	接入	移动放置音源独立于碰撞和路面声进入空间音频调度
+ToMovableObject/property/sound/@minVolume	接入	移动放置音源独立于碰撞和路面声进入空间音频调度
+ToMovableObject/property/sound/@panning	接入	移动放置音源独立于碰撞和路面声进入空间音频调度
+ToMovableObject/property/sound/@spacing	接入	移动放置音源独立于碰撞和路面声进入空间音频调度
+ToMovableObject/property/sound/@timeLine1	接入	移动放置音源独立于碰撞和路面声进入空间音频调度
+ToMovableObject/property/sound/@timeLine2	接入	移动放置音源独立于碰撞和路面声进入空间音频调度
+ToMovableObject/property/sound/@timeLine3	接入	移动放置音源独立于碰撞和路面声进入空间音频调度
+ToMovableObject/property/sound/@timeLine4	接入	移动放置音源独立于碰撞和路面声进入空间音频调度
+ToMovableObject/property/sound/@timeLine5	接入	移动放置音源独立于碰撞和路面声进入空间音频调度
 TrackObject/property	有意忽略	属性包装节点没有独立运行行为
 TrackObject/property/DummyPlane/@texture	已知漏接	放置项视觉配置没有被天气或场景装配读取
-TrackObject/property/LightningEffect	已知漏接	放置项视觉配置没有被天气或场景装配读取
-TrackObject/property/LightningEffect/@rainVolume	已知漏接	放置项视觉配置没有被天气或场景装配读取
-TrackObject/property/LightningEffect/@uvRect	已知漏接	放置项视觉配置没有被天气或场景装配读取
+TrackObject/property/LightningEffect	接入	赛道显示数据读取天气节点
+TrackObject/property/LightningEffect/@rainVolume	接入	启用降雨时设置独立雨声音量
+TrackObject/property/LightningEffect/@uvRect	接入	初始化天气图集区域，未推定闪电触发时序
 TrackObject/property/camera/@far	接入	场景设置读取远裁剪面或雾参数
 TrackObject/property/course	接入	路线编译解析赛道分段、分支和检查点
 TrackObject/property/course/@reverse	有意忽略	反向课程路线和颁奖台选择

@@ -72,7 +72,7 @@ pub(super) struct ParsedProperty<'a> {
     pub(super) size: Option<&'a str>,
     pub(super) road_sound: Option<&'a str>,
     pub(super) vel_factor: Option<&'a str>,
-    sound: bool,
+    pub(super) sound: Option<&'a crate::BinaryXml>,
 }
 
 impl<'a> ParsedProperty<'a> {
@@ -83,6 +83,13 @@ impl<'a> ParsedProperty<'a> {
         let AssetField::Xml(xml) = graph.typed_field(reference.id)? else {
             return None;
         };
+        let sound = xml.source.children.iter().find(|node| {
+            cstr(&node.name) == "sound"
+                && node
+                    .attributes
+                    .iter()
+                    .any(|attr| cstr(&attr.name) == "filename" && !cstr(&attr.value).is_empty())
+        });
         if placement.kind == TrackObjectKind::Movable {
             let object = xml
                 .source
@@ -112,17 +119,11 @@ impl<'a> ParsedProperty<'a> {
                     .find(|attr| cstr(&attr.name) == "sound")
                     .map(|attr| cstr(&attr.value).trim())
                     .filter(|name| !name.is_empty()),
-                sound: false,
+                sound,
             });
         }
         Some(Self {
-            sound: placement.kind == TrackObjectKind::Dummy
-                && xml.source.children.iter().any(|node| {
-                    node.name == "sound"
-                        && node.attributes.iter().any(|attribute| {
-                            attribute.name == "filename" && !attribute.value.is_empty()
-                        })
-                }),
+            sound: sound.filter(|_| placement.kind == TrackObjectKind::Dummy),
             ..Self::default()
         })
     }
@@ -235,7 +236,7 @@ impl<'a> OccurrenceInput<'a> {
                         })
                 })
             }
-            Self::Parsed { property, .. } => property.sound,
+            Self::Parsed { property, .. } => property.sound.is_some(),
         }
     }
 

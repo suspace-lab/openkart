@@ -59,6 +59,7 @@ impl Sound {
                     &mut session.engine,
                     obs.time_ms,
                     frame.listener_position,
+                    frame.listener_right,
                     phase,
                     frame.reset,
                 )?;

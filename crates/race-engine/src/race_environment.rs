@@ -129,6 +129,9 @@ pub struct RaceEnvironmentPlan {
     pub lens: Option<[f64; 3]>,
     pub shake: bool,
     pub wave: bool,
+    pub rain_volume: Option<f64>,
+    /// Authored atlas bounds only. The flash schedule is independent.
+    pub lightning_uv_rect: Option<[f64; 4]>,
     pub lightning_sound: Option<String>,
 }
 
@@ -146,6 +149,8 @@ impl RaceEnvironmentPlan {
             shake,
             wave,
             lightning_sound: None,
+            rain_volume: None,
+            lightning_uv_rect: None,
         }
     }
 
@@ -179,16 +184,16 @@ impl RaceEnvironmentPlan {
         surfaces: &[String],
     ) -> Result<Self, String> {
         let filename = track_config_stem(model_name);
-        let weather = if let Some(root) = config {
-            track_config::run("weather", &json!({"root":root,"filename":filename}))?
-        } else if authoritative_absence {
-            let snow = track_config::run("snow", &json!({"filename":filename}))?;
-            json!({"snowEnabled":snow})
-        } else {
+        if config.is_none() && !authoritative_absence {
             return Err(format!(
                 "{model_name}: weather requires authoritative track config absence"
             ));
-        };
+        }
+        let weather = track_config::run(
+            "weather",
+            &json!({"root":config, "filename":filename,
+            "authoritativeAbsence":authoritative_absence,"lightningEffect":display["lightningEffect"]}),
+        )?;
         let lens = if display["lensFlarePosition"].is_null() {
             None
         } else {
@@ -204,6 +209,9 @@ impl RaceEnvironmentPlan {
             lens,
             shake,
             wave,
+            rain_volume: weather["rainVolume"].as_f64(),
+            lightning_uv_rect: serde_json::from_value(weather["lightningUvRect"].clone())
+                .map_err(|error| error.to_string())?,
             lightning_sound: weather["lightningSound"].as_str().map(str::to_owned),
         })
     }
@@ -221,8 +229,12 @@ impl RaceEnvironmentPlan {
 
 fn section_camera_effects(surfaces: &[String]) -> (bool, bool) {
     (
-        surfaces.iter().any(|surface| process_fx::shake_parameters(surface).is_some()),
-        surfaces.iter().any(|surface| process_fx::wave_parameters(surface).is_some()),
+        surfaces
+            .iter()
+            .any(|surface| process_fx::shake_parameters(surface).is_some()),
+        surfaces
+            .iter()
+            .any(|surface| process_fx::wave_parameters(surface).is_some()),
     )
 }
 
@@ -430,6 +442,16 @@ impl BevyRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placement_av_weather_keeps_rain_switch_independent() {
+        let display = json!({"lightningEffect":{"name":"LightningEffect","attributes":[{"name":"uvRect","value":"0 0 64 64"},{"name":"rainVolume","value":"0.5"}]}});
+        let plan =
+            RaceEnvironmentPlan::from_display(&display, "track.1s", None, true, &[]).unwrap();
+        assert_eq!(plan.lightning_uv_rect, Some([0., 0., 64., 64.]));
+        assert_eq!(plan.rain_volume, Some(0.5));
+        assert!(!plan.rain && !plan.rain_on_start);
+    }
 
     #[test]
     fn drift_admits_authored_section_camera_effects_with_no_classic_images() {

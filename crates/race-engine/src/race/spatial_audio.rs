@@ -28,6 +28,8 @@ struct Config {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SoundInput {
+    #[serde(default)]
+    placement: bool,
     config: Config,
     position: [f64; 3],
     duration: f64,
@@ -49,6 +51,7 @@ struct Input {
     sounds: Vec<SoundInput>,
 }
 struct Spec {
+    ambient: bool,
     config: Config,
     position: [f64; 3],
     repeat: u32,
@@ -66,7 +69,6 @@ struct Frame {
     committed: usize,
 }
 struct Owner {
-    ambient: bool,
     specs: Vec<Spec>,
     states: Vec<State>,
     last_tick: Option<u32>,
@@ -140,13 +142,15 @@ pub fn create(world: &mut World, source: &str) -> Result<u32, RuntimeError> {
     }
     let input: Input =
         serde_json::from_str(source).map_err(|_| fail("Invalid spatial sound resources"))?;
-    if !["ambient", "dummy"].contains(&input.kind.as_str()) || input.sounds.len() > 10000 {
+    if !["ambient", "dummy", "course"].contains(&input.kind.as_str()) || input.sounds.len() > 10000
+    {
         return Err(fail("Invalid spatial sound kind/count"));
     }
-    let ambient = input.kind == "ambient";
+
     let mut specs = Vec::new();
     let mut states = Vec::new();
     for sound in input.sounds {
+        let ambient = input.kind == "ambient" || input.kind == "course" && !sound.placement;
         let c = &sound.config;
         if ![
             c.min_radius,
@@ -182,12 +186,13 @@ pub fn create(world: &mut World, source: &str) -> Result<u32, RuntimeError> {
                     0.0
                 },
         );
-        let position = if ambient {
+        let position = if ambient && input.kind != "course" {
             sound.position
         } else {
             [sound.position[0], sound.position[2], -sound.position[1]]
         };
         specs.push(Spec {
+            ambient,
             config: sound.config,
             position,
             repeat,
@@ -210,7 +215,6 @@ pub fn create(world: &mut World, source: &str) -> Result<u32, RuntimeError> {
     owners.rows.insert(
         id,
         Owner {
-            ambient,
             specs,
             states,
             last_tick: None,
@@ -220,6 +224,15 @@ pub fn create(world: &mut World, source: &str) -> Result<u32, RuntimeError> {
     Ok(id)
 }
 pub fn update(world: &mut World, id: u32, input: &[f64]) -> Result<Vec<f64>, RuntimeError> {
+    update_with_right(world, id, input, None)
+}
+
+pub(crate) fn update_with_right(
+    world: &mut World,
+    id: u32,
+    input: &[f64],
+    listener_right: Option<[f64; 3]>,
+) -> Result<Vec<f64>, RuntimeError> {
     let mut owners = world
         .get_resource_mut::<Owners>()
         .ok_or_else(|| fail("No spatial sound owner"))?;
@@ -229,6 +242,7 @@ pub fn update(world: &mut World, id: u32, input: &[f64]) -> Result<Vec<f64>, Run
         .ok_or_else(|| fail("Stale spatial sound owner"))?;
     if input.len() != 8 + owner.specs.len()
         || input.iter().any(|v| !v.is_finite())
+        || listener_right.is_some_and(|axis| axis.iter().any(|v| !v.is_finite()))
         || input[8..].iter().any(|v| *v != 0.0 && *v != 1.0)
     {
         return Err(fail("Invalid spatial sound host state"));
@@ -246,12 +260,12 @@ pub fn update(world: &mut World, id: u32, input: &[f64]) -> Result<Vec<f64>, Run
     }
     owner.last_tick = Some(time);
     let listener = [input[1], input[2], input[3]];
-    let right = right([input[4], input[5], input[6], input[7]]);
+    let right = listener_right.unwrap_or_else(|| right([input[4], input[5], input[6], input[7]]));
     let mut staged = owner.states.clone();
     let mut out = Vec::new();
     for (i, (spec, state)) in owner.specs.iter().zip(staged.iter_mut()).enumerate() {
         let c = &spec.config;
-        if owner.ambient {
+        if spec.ambient {
             let d = ambient_distance(spec.position, listener);
             if d > c.min_radius {
                 command(&mut out, i, 0, 0.0, 0.0, false, time, false);

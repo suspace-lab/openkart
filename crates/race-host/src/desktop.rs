@@ -1180,7 +1180,7 @@ impl Desktop {
             }
             audio.load_map_item_cues(&mut client, &boot.map_items);
             let result = world
-                .course_audio_plan(&boot.admitted_events)
+                .course_audio_plan(&boot.admitted_events, &boot.course_sounds)
                 .and_then(|(view, plan)| {
                     audio.load_course(
                         &mut client,

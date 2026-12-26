@@ -974,7 +974,10 @@ fn parsed_admission_course_with_map_item(
     object(&mut bytes, 0x0e07033c, 2, "scene");
     bytes.extend(0_u32.to_le_bytes()); // Children.
     bytes.extend([0; 15 * 4 + 6 * 4 + 1 + 4 + 6 * 4 + 4 + 1 + 11 + 1]);
-    bytes.extend((4_u32 + if surfaces.is_some() { 4 } else { 0 }).to_le_bytes());
+    bytes.extend(
+        (4_u32 + if kind == "audio" { 3 } else { 0 } + if surfaces.is_some() { 4 } else { 0 })
+            .to_le_bytes(),
+    );
     object(&mut bytes, 0x2e6105e0, 3, "");
     property(
         &mut bytes,
@@ -1030,6 +1033,32 @@ fn parsed_admission_course_with_map_item(
         bytes.extend([0; 15 * 4]);
         reference(&mut bytes, 2);
         bytes.extend(82_u32.to_le_bytes());
+    }
+    if kind == "audio" {
+        object(&mut bytes, 0x2e6105e0, 9, "door");
+        property(
+            &mut bytes,
+            43,
+            "sound",
+            &[
+                ("filename", "impact"),
+                ("timeLine1", "2700"),
+                ("timeLine2", "5995"),
+                ("maxVolume", ".7"),
+                ("panning", "true"),
+            ],
+        );
+        bytes.extend([0; 15 * 4]);
+        reference(&mut bytes, 2);
+        bytes.extend(83_u32.to_le_bytes());
+        reference(&mut bytes, 9);
+        object(&mut bytes, 0x1953044c, 10, "track");
+        property(
+            &mut bytes,
+            44,
+            "LightningEffect",
+            &[("rainVolume", "0.5"), ("uvRect", "0 0 64 64")],
+        );
     }
     crate::object_parser::parse_track(&bytes).unwrap()
 }
@@ -2414,4 +2443,22 @@ fn runtime_features_admit_shared_map_items_and_factory_force_zone_by_track() {
     let item_only = parsed_admission_course_with_map_item(Some(&[]), "banana", true);
     let omitted = runtime_features_for_track(&item_only, "time-attack", "factory_I02").unwrap();
     assert!(omitted["mapItemDescriptors"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn placement_av_sources_keep_one_voice_per_object() {
+    let graph = parsed_admission_course_with_map_item(Some(&[]), "audio", false);
+    let features = runtime_features(&graph, "time-attack").unwrap();
+    let sounds = &features["courseSounds"];
+    assert_eq!(sounds[0]["config"]["filename"], "sample.wav");
+    assert_eq!(sounds[1]["config"]["timeLine"], json!([2700., 5995.]));
+    assert_eq!(sounds[1]["config"]["maxVolume"], 0.7);
+    assert_eq!(sounds.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn placement_av_weather_comes_from_track_object() {
+    let graph = parsed_admission_course_with_map_item(Some(&[]), "audio", false);
+    let display = crate::track_summary::run(&graph, "display", None, false, false).unwrap();
+    assert_eq!(display["lightningEffect"]["name"], "LightningEffect");
 }

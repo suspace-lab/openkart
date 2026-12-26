@@ -232,9 +232,16 @@ pub fn run(operation: &str, input: &Value) -> Result<Value> {
         "snow" => json!(filename == "track_xmas" || filename == "track_xmas_rvs"),
         "weather" => {
             let snow = filename == "track_xmas" || filename == "track_xmas_rvs";
-            let track = find(root, filename)?;
+            let track = if root.is_null() && input["authoritativeAbsence"] == true {
+                None
+            } else {
+                find(root, filename)?
+            };
             let rain = child(track, filename, "rainEffect")?;
-            let lightning = child(track, filename, "LightningEffect")?;
+            let lightning = input
+                .get("lightningEffect")
+                .filter(|node| node["name"] == "LightningEffect")
+                .or(child(track, filename, "LightningEffect")?);
             let enabled = rain
                 .map(|v| boolean(v, "enable"))
                 .transpose()?
@@ -253,6 +260,13 @@ pub fn run(operation: &str, input: &Value) -> Result<Value> {
                         "LightningEffect rainVolume={} is not a finite float",
                         raw.unwrap_or("undefined")
                     ));
+                }
+                if let Some(rect) = attr(lightning, "uvRect", true)? {
+                    let values = rect.split_whitespace().map(number).collect::<Vec<_>>();
+                    if values.len() != 4 || !values.iter().all(|n| n.is_finite()) {
+                        return Err("LightningEffect uvRect requires four finite values".into());
+                    }
+                    v["lightningUvRect"] = json!(values);
                 }
                 v["lightningSound"] = lightning["text"].clone();
                 v["rainVolume"] = json!(volume as f64)
