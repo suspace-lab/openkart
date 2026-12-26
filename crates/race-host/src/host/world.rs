@@ -220,6 +220,28 @@ struct DriverAppearance {
     paths: (String, String, String, Vec<String>),
 }
 
+pub(super) fn kart_layers(
+    client: &mut Client<'_>,
+    kart_root: &str,
+    shared: Option<&str>,
+) -> Result<(String, Vec<String>, String), String> {
+    let mut mask = format!("{kart_root}/0.png");
+    let mut overlay = format!("{kart_root}/2.png");
+    let mut details = ["1.png", "body.dds", "body.tga"]
+        .map(|name| format!("{kart_root}/{name}"))
+        .to_vec();
+    if let Some(shared) = shared {
+        for (path, filename) in [(&mut mask, "0.png"), (&mut overlay, "2.png")] {
+            let candidates = [path.clone(), format!("{shared}/{filename}")];
+            if let Some((found, _)) = client.find_first(&candidates)? {
+                *path = found;
+            }
+        }
+        details.extend(["1.png", "body.dds", "body.tga"].map(|name| format!("{shared}/{name}")));
+    }
+    Ok((mask, details, overlay))
+}
+
 impl TextureUploader<'_, '_> {
     fn skydome(
         &mut self,
@@ -245,22 +267,7 @@ impl TextureUploader<'_, '_> {
         kart_root: &str,
         shared: Option<&str>,
     ) -> Result<(String, Vec<String>, String), String> {
-        let mut mask = format!("{kart_root}/0.png");
-        let mut overlay = format!("{kart_root}/2.png");
-        let mut details = ["1.png", "body.dds", "body.tga"]
-            .map(|name| format!("{kart_root}/{name}"))
-            .to_vec();
-        if let Some(shared) = shared {
-            for (path, filename) in [(&mut mask, "0.png"), (&mut overlay, "2.png")] {
-                let candidates = [path.clone(), format!("{shared}/{filename}")];
-                if let Some((found, _)) = self.client.find_first(&candidates)? {
-                    *path = found;
-                }
-            }
-            details
-                .extend(["1.png", "body.dds", "body.tga"].map(|name| format!("{shared}/{name}")));
-        }
-        Ok((mask, details, overlay))
+        kart_layers(self.client, kart_root, shared)
     }
 
     fn linked_assets(

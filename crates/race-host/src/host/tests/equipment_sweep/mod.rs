@@ -147,11 +147,17 @@ fn read_actor_texture(
     paint: Option<crate::ActorPaint>,
     kart: bool,
 ) -> Result<Vec<u8>, String> {
+    let shared = if kart {
+        client.shared_model_folder(root)?
+    } else {
+        None
+    };
+    let (mask, details, overlay) = super::world::kart_layers(client, root, shared.as_deref())?;
     let (_, rgba, _) = compose_layered_actor(
         client,
-        &format!("{root}/0.png"),
-        &["1.png", "body.dds", "body.tga"].map(|file| format!("{root}/{file}")),
-        kart.then(|| format!("{root}/2.png")).as_deref(),
+        &mask,
+        &details,
+        kart.then_some(overlay.as_str()),
         paint,
         None,
         None,
@@ -1517,5 +1523,125 @@ fn equipment_mode_resolves_plant_parts_for_each_race() -> Result<(), String> {
         };
         assert_eq!(pump.words[i].0[308], expected, "{mode:?}");
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_shared_kart_layers() -> Result<(), String> {
+    let path = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let mut client = Client::open(&path)?;
+    for (id, name) in [
+        (645, "plasma13"),
+        (1210, "tank2R"),
+        (1218, "bike58"),
+        (1170, "dragonSaberX"),
+    ] {
+        let rig = read_rig(&mut client, id, name)?;
+        assert!(!read_actor_texture(&mut client, &rig.root, None, true)?.is_empty());
+    }
+    let local = "kart_/dragonSaberX";
+    let (mask, details, _) = super::world::kart_layers(&mut client, local, Some("kart_/tank2"))?;
+    assert_eq!(mask, format!("{local}/0.png"));
+    assert_eq!(
+        client.find_first(&details)?.unwrap().0,
+        format!("{local}/1.png")
+    );
+    let (mask, details, overlay) = super::world::kart_layers(
+        &mut client,
+        "kart_/absent_fixture",
+        Some("kart_/absent_shared"),
+    )?;
+    assert!(compose_layered_actor(
+        &mut client,
+        &mask,
+        &details,
+        Some(&overlay),
+        None,
+        None,
+        None
+    )
+    .unwrap_err()
+    .contains("Missing actor texture"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_table_plate_paths() -> Result<(), String> {
+    let path = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let mut client = Client::open(&path)?;
+    let inventory = Inventory::load(&mut client)?.ok_or("missing ItemTable")?;
+    let rig = choose_rig(&mut client, &inventory, "any")?.ok_or("missing kart")?;
+    let mut decoded = 0;
+    for ((category, key), item) in &inventory.items {
+        if category != "plate" || !item.name.contains(['@', '.']) {
+            continue;
+        }
+        let id = key.parse::<u16>().unwrap();
+        let assembly = resolved_assembly(
+            &mut client,
+            &inventory,
+            &rig,
+            json!({"kartItemId": rig.id, "plateId": id}),
+            None,
+        )?;
+        if matches!(id, 131 | 192 | 198) {
+            assert!(assembly.cosmetics["plate"].is_null());
+            continue;
+        }
+        let path = assembly.cosmetics["plate"]
+            .as_str()
+            .ok_or_else(|| format!("missing plate {id}"))?;
+        assert!(path.ends_with(&format!("/plate/texture/{}.png", item.name)));
+        let bytes = client.find(path)?.ok_or("missing selected plate")?;
+        super::textures::decode_image(path, &bytes)?;
+        decoded += 1;
+    }
+    assert_eq!(decoded, 48);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_uniform_model_case() -> Result<(), String> {
+    let path = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let mut client = Client::open(&path)?;
+    for (id, character) in [
+        (34, "devilKim"),
+        (44, "devilKim"),
+        (109, "Lingling"),
+        (118, "Lingling"),
+        (129, "renewalRick"),
+        (139, "Reto_Raincoat"),
+        (140, "renewalRick"),
+    ] {
+        let name = character.to_ascii_lowercase();
+        let (model, _) = client.read_character(&name)?;
+        let costume =
+            cosmetics::resolve_uniform(&mut client, &name, &model, &crate::EquipmentItem::Id(id))?
+                .ok_or("missing costume")?;
+        assert_eq!(costume.fixed_face, id == 34 || id == 44);
+        for asset in [costume.model, costume.body, costume.mask] {
+            assert!(client.find_exact(&asset)?.is_some(), "{asset}");
+        }
+    }
+    let (model, _) = client.read_character("dao")?;
+    assert!(
+        cosmetics::resolve_uniform(&mut client, "dao", &model, &crate::EquipmentItem::Id(88))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P219_DATA"]
+fn p219_stock_actor_textures() -> Result<(), String> {
+    let path = PathBuf::from(std::env::var_os("OPENKART_TEST_P219_DATA").unwrap());
+    let mut client = Client::open(&path)?;
+    let (kart, _) = client.read_kart("practice0")?;
+    let (rider, _) = client.read_character("dao")?;
+    read_actor_texture(&mut client, parent(&kart), None, true)?;
+    read_actor_texture(&mut client, parent(&rider), None, false)?;
     Ok(())
 }

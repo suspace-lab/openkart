@@ -315,7 +315,10 @@ pub(crate) fn resolve(
             {
                 return Err(format!("{kart_dir} requires fixed plate {fixed}"));
             }
-            let name = resource(item)?;
+            let name = item
+                .internal
+                .filter(|name| plate_name(name))
+                .ok_or_else(|| format!("plate:{} has no valid resource identity", item.id))?;
             let candidates =
                 ["stuff2_", "stuff"].map(|dir| format!("{dir}/plate/texture/{name}.png"));
             let path = client.find_first(&candidates)?.map(|(path, _)| path);
@@ -354,6 +357,23 @@ pub(crate) struct RiderDecoration {
     pub balloon_motion: Option<[f64; 6]>,
     pub slot: openkart_race_engine::DriverDecorationSlot,
     pub paths: Vec<String>,
+}
+
+fn plate_name(name: &str) -> bool {
+    let stem = match name.split_once('@') {
+        Some((stem, "cn" | "tw" | "th" | "zz")) => stem,
+        Some(_) => return false,
+        None => name,
+    };
+    match stem.split_once('.') {
+        Some((left, right)) => {
+            decoration_name(left)
+                && decoration_name(right)
+                && left.as_bytes().last().is_some_and(u8::is_ascii_digit)
+                && right.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        }
+        None => decoration_name(stem),
+    }
 }
 
 pub(crate) fn decoration_name(s: &str) -> bool {
@@ -611,6 +631,44 @@ pub(crate) struct RiderCostume {
     pub fixed_face: bool,
 }
 
+fn uniform_descriptor<'a>(
+    tables: &'a [(Value, bool)],
+    character: &str,
+    uniform: &str,
+) -> Result<(&'a Value, bool), String> {
+    let mut matches = Vec::new();
+    for (tree, is_set) in tables {
+        for node in tree["children"].as_array().into_iter().flatten() {
+            let Some(name) = node["name"]
+                .as_str()
+                .filter(|name| name.eq_ignore_ascii_case(character))
+            else {
+                continue;
+            };
+            matches.extend(
+                node["children"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|row| row["name"].as_str() == Some(uniform))
+                    .map(|row| (name == character, row, *is_set)),
+            );
+        }
+    }
+    if matches.iter().any(|(exact, ..)| *exact) {
+        matches.retain(|(exact, ..)| *exact);
+    }
+    match matches.as_slice() {
+        [(_, row, is_set)] => Ok((row, *is_set)),
+        [] => Err(format!(
+            "uniform {uniform} is incompatible with character {character}"
+        )),
+        _ => Err(format!(
+            "ambiguous costume descriptor for {character}/{uniform}"
+        )),
+    }
+}
+
 pub(crate) fn resolve_uniform(
     client: &mut Client<'_>,
     character: &str,
@@ -621,31 +679,21 @@ pub(crate) fn resolve_uniform(
     let item = catalog.select(EquipmentSlot::Uniform, selector, 0., character)?;
     let uniform = item.internal.ok_or("uniform item has no authored name")?;
     let root = base_model.rsplit_once('/').map_or("", |(root, _)| root);
-    let mut matches = Vec::new();
+    let model_name = root
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(character);
+    let mut tables = Vec::new();
     for (table, is_set) in [("costume", false), ("costumeSet", true)] {
         let candidates = ["character_", "character"].map(|folder| format!("{folder}/{table}.bml"));
         let Some((path, bytes)) = client.find_first(&candidates)? else {
             continue;
         };
         let tree = super::bootstrap::parse_pack_table_root(&path, &bytes)?;
-        matches.extend(
-            tree["children"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|node| node["name"].as_str() == Some(character))
-                .flat_map(|node| node["children"].as_array().into_iter().flatten())
-                .filter(|node| node["name"].as_str() == Some(&uniform))
-                .map(|node| (node.clone(), is_set)),
-        );
+        tables.push((tree, is_set));
     }
-    let [(row, is_set)] = matches.as_slice() else {
-        return Err(if matches.is_empty() {
-            format!("uniform {uniform} is incompatible with character {character}")
-        } else {
-            format!("ambiguous costume descriptor for {character}/{uniform}")
-        });
-    };
+    let (row, is_set) = uniform_descriptor(&tables, model_name, &uniform)?;
     let token = |key| {
         let token = table_attr(row, key);
         if token.is_some_and(|s| {
@@ -658,7 +706,7 @@ pub(crate) fn resolve_uniform(
         }
         Ok(token)
     };
-    let costume = if *is_set {
+    let costume = if is_set {
         let set = token("set")?.ok_or("costumeSet entry has no set directory")?;
         let folder = format!("{root}/costume/set/{set}");
         RiderCostume {
@@ -715,6 +763,36 @@ pub(crate) fn resolve_uniform(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_plate_stems_accept_regional_suffixes_and_decimal_points() {
+        for name in [
+            "curvy_plate@zz",
+            "사자번호판@cn",
+            "pointcat@tw",
+            "굿게임번호판@th",
+            "5.1번호판",
+        ] {
+            assert!(plate_name(name));
+            assert!(!decoration_name(name));
+        }
+        for name in [
+            "", "@zz", "p@zz@cn", "p@xx", "p@", "p.png", "1.2.3", ".1", "1.", "../p", "a/b",
+            r"a\b", "p:1",
+        ] {
+            assert!(!plate_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn uniform_character_case_requires_a_unique_fallback() {
+        let table = |name| json!({"children":[{"name":name,"children":[{"name":"coat"}]}]});
+        let tables = [(table("Rider"), false), (table("RIDER"), true)];
+        assert!(uniform_descriptor(&tables, "RIDER", "coat").unwrap().1);
+        assert!(uniform_descriptor(&tables, "rider", "coat").is_err());
+        assert!(uniform_descriptor(&tables[..1], "rider", "coat").is_ok());
+        assert!(uniform_descriptor(&tables[..1], "Rider", "Coat").is_err());
+    }
 
     #[test]
     fn decoration_path_component() {
