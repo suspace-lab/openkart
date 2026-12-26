@@ -95,6 +95,33 @@ pub struct BoostGaugeFrame {
     pub full_alpha: u32,
 }
 
+impl BoostGaugeFrame {
+    pub fn from_team_settlement(tick: u32, settled_at: u32, ratio: f64) -> Self {
+        let elapsed = tick.wrapping_sub(settled_at);
+        if settled_at != 0 && elapsed < 1000 {
+            Self::draining(elapsed)
+        } else {
+            Self {
+                ratio,
+                full_visible: false,
+                full_alpha: 255,
+            }
+        }
+    }
+
+    fn draining(elapsed: u32) -> Self {
+        let remaining = f(1.0 - f(f(f64::from(elapsed)) / 1000.0)).max(0.0);
+        let wave =
+            f(native_sine(f(f(f64::from(elapsed)) * f(0.005)))
+                .expect("elapsed is below one second"));
+        Self {
+            ratio: remaining,
+            full_visible: true,
+            full_alpha: (f(f(wave.abs()) * 255.0) as i64 as u32) & 255,
+        }
+    }
+}
+
 impl BoostGaugeController {
     pub fn request_main_full(&mut self) {
         self.main_full_active = true;
@@ -131,15 +158,7 @@ impl BoostGaugeController {
                 full_alpha: 255,
             };
         }
-        let remaining = f(1.0 - f(f(f64::from(elapsed)) / 1000.0)).max(0.0);
-        let wave =
-            f(native_sine(f(f(f64::from(elapsed)) * f(0.005)))
-                .expect("elapsed is below one second"));
-        BoostGaugeFrame {
-            ratio: remaining,
-            full_visible: true,
-            full_alpha: (f(f(wave.abs()) * 255.0) as i64 as u32) & 255,
-        }
+        BoostGaugeFrame::draining(elapsed)
     }
 
     pub fn main_frame(&mut self, tick: u32, ratio: f64) -> Result<BoostGaugeFrame, String> {

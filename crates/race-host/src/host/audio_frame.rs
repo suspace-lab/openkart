@@ -21,6 +21,7 @@ pub struct AudioFrame {
     pub race_generation: u32,
     pub finish_outcome: Option<FinishOutcome>,
     pub finish_count_second: Option<u32>,
+    pub room_first_crossing: Option<bool>,
     pub wrong_way_since: Option<f64>,
     pub collision: f64,
     pub landing_strength: Option<f64>,

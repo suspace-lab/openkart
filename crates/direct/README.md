@@ -69,10 +69,11 @@ target/debug/direct-client 127.0.0.1:4555 YOUR_TRACK "$OPENKART_TEST_P3563_DATA"
 ```
 
 A spectator can join with `watch.json` and the same native command.
-Spectators follow the first car and cannot drive. A room admits 2–8 drivers
+Spectators initially follow the first car and cannot drive. With P3563, use
+1–8 to follow a grid seat and Backspace to toggle a fixed view. A room admits 2–8 drivers
 and one spectator. With the default native controls, press Ctrl, S or
 right Alt to use a held item. Losing focus releases
-the controls while the race continues. The window title reports the followed
+the controls while the race continues. The driver window title reports that
 driver’s team, held item and final team scores when applicable.
 
 With P3563, the native window lists drivers in race order on the left.
@@ -82,6 +83,7 @@ profile for the seat. Without a nickname from either source the display uses
 `Player 1`, `Player 2`, etc. Overtaking never changes that number. Drivers with
 the same name keep separate rows. Driver and spectator invitations carry
 the roster across reconnects. Retired drivers drop out of the list.
+Use the backquote key to toggle overhead names. Team markers stay visible.
 The server receipt determines final places.
 
 ### Results and leaving a room
@@ -99,15 +101,22 @@ modes show kart names when available. The second
 page lists riders individually or by team and shows the winning team
 when there is one. In team item races the first finisher decides the win.
 An unfinished teammate of the last live leader also plays the finish
-gesture in that mode and keeps their DNF. Direct rooms have no account
-rewards or perfect-win flag.
+gesture in that mode and keeps their DNF.
 
-The window closes after the second page, about 18 seconds after the
-receipt. Esc, Enter or Space exits early once the results arrive. Use the
-next invitation to join another round.
+Use matching protocol v4 clients and servers. The host may set a `guild` per
+rider and add `"awards":[{"rp":35,"lucci":100},{"rp":20,"lucci":75}]` to
+the room rules to show RP and Lucci by final place. Both values are optional.
+These labels do not credit accounts. The direct server leaves perfect wins
+unspecified.
+
+The window closes after the second page. The sequence takes about 18
+seconds and can take longer at low frame rates. Press Esc to leave once
+the results arrive. Use the next invitation to join another round.
 
 P3563 shows a waiting message in the game and the ready count in the
-title bar. Press Esc or close the window to ask to leave. Click a button
+title bar. After nine seconds the message shows the remaining lobby time.
+Spectators can leave the ready screen directly with Esc. During a race,
+press Esc or close the window to ask to leave. Click a button
 or use Enter to confirm and Esc to cancel. Driving inputs are released
 while the room keeps running. If the connection ends without a receipt,
 click OK or press Esc to dismiss the notice. Rerun with the latest invitation

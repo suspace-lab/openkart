@@ -106,8 +106,27 @@ fn project_label(camera: &[f64; 53], [x, y, z]: [f64; 3]) -> Option<[f64; 2]> {
     })
 }
 
+pub(super) fn live_label(
+    (view, projection): &([f64; 16], [f64; 16]),
+    [x, y, z]: [f64; 3],
+    linked: bool,
+) -> Option<[f64; 2]> {
+    let y = y + 2.5 + f64::from(linked);
+    let eye: [f64; 4] =
+        std::array::from_fn(|i| view[i] * x + view[i + 4] * y + view[i + 8] * z + view[i + 12]);
+    let clip: [f64; 4] = std::array::from_fn(|i| {
+        projection[i] * eye[0]
+            + projection[i + 4] * eye[1]
+            + projection[i + 8] * eye[2]
+            + projection[i + 12] * eye[3]
+    });
+    let [x, y, z, w] = clip;
+    ((0.00001..200.).contains(&w) && (-1.0..=1.0).contains(&(z / w)))
+        .then(|| [0.5 + 0.5 * x / w, 0.5 - 0.5 * y / w])
+}
+
 impl Podium {
-    fn rider(&self, index: usize) -> &Rider {
+    pub(super) fn rider(&self, index: usize) -> &Rider {
         &self.riders[if self.riders.len() == 1 { 0 } else { index }]
     }
 

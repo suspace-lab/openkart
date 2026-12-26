@@ -33,6 +33,7 @@ mod loading_text;
 pub mod match_rules;
 pub mod options;
 pub mod session;
+pub use session::ResultDetail;
 pub mod story;
 mod world_session;
 pub use openkart_race_engine::{ContactEvent, GateEvent};

@@ -1,4 +1,4 @@
-//! Screen-space name cards for the riders on the results podium.
+//! Screen-space name cards for live riders and riders on the results podium.
 use super::{load_bml_xml, DisplayLayout, FontBank, HashMap, Value};
 use crate::{assets::Client, desktop::room::Results};
 use openkart_native_ui::host_tree::{find_xml_mut, set_xml_attr as set, xml_attr};
@@ -36,6 +36,7 @@ pub(super) fn window(client: &mut Client<'_>, count: usize) -> Result<Value, Str
         set(team, "name", &format!("podium.team.{slot}"));
         set(team, "visible", "false");
         let team_color = find_xml_mut(&mut card, "teamColor").ok_or("Missing podium teamColor")?;
+        set(team_color, "name", &format!("podium.teamColor.{slot}"));
         set(team_color, "visible", "false");
         cards.push(card);
     }
@@ -55,12 +56,15 @@ struct Card {
     root: u32,
     rider: u32,
     team: u32,
+    team_color: u32,
     size: [f64; 2],
 }
 
 pub(in crate::host::hud) struct Bindings {
     root: u32,
     cards: Vec<Card>,
+    live_names: [String; 8],
+    show_names: bool,
 }
 
 fn node_id(row: &Value) -> Result<u32, String> {
@@ -74,10 +78,20 @@ impl Bindings {
     pub(super) fn bind(
         doc: &mut HudUiDocument,
         fonts: &FontBank,
-        roster_text: &str,
+        primary_slot: usize,
+        driver_name: &str,
+        participant_names: &[String],
     ) -> Result<Self, String> {
         doc.roots.push(ROOT.into());
-        Self::bind_source(&mut doc.source, fonts, roster_text)
+        let roster_text = format!("{driver_name}{}", participant_names.join(""));
+        let mut bindings = Self::bind_source(&mut doc.source, fonts, &roster_text)?;
+        for (row, name) in std::iter::once(driver_name)
+            .chain(participant_names.iter().map(String::as_str))
+            .enumerate()
+        {
+            bindings.live_names[crate::desktop::room::grid_slot(primary_slot, row)] = name.into();
+        }
+        Ok(bindings)
     }
 
     fn bind_source(
@@ -135,26 +149,61 @@ impl Bindings {
                     .find(|row| is_named(row, &name))
                     .ok_or("Missing podium team node")?,
             )?;
+            let name = format!("podium.teamColor.{slot}");
+            let team_color = node_id(
+                rows.iter()
+                    .find(|row| is_named(row, &name))
+                    .ok_or("Missing rider team color node")?,
+            )?;
             cards.push(Card {
                 root,
                 rider,
                 team,
+                team_color,
                 size,
             });
         }
-        Ok(Self { root, cards })
+        Ok(Self {
+            root,
+            cards,
+            live_names: Default::default(),
+            show_names: true,
+        })
+    }
+
+    pub(in crate::host::hud) fn toggle_names(&mut self) {
+        self.show_names = !self.show_names;
     }
 
     pub(super) fn patch(
         &self,
         room: &Results,
+        live: &[Option<[f64; 2]>; 8],
+        teams: &[u8; 8],
         layout: &DisplayLayout,
         pending: &mut HashMap<(u32, &'static str), String>,
     ) {
+        let podium = room.page().is_some();
         let mut any_visible = false;
         for (slot, card) in self.cards.iter().enumerate() {
-            let mark = room.podium_positions[slot].and_then(|[x, y]| {
-                let place = room.rows.iter().find(|row| row.slot == slot)?;
+            let (position, name, color) = if podium {
+                let place = room.rows.iter().find(|row| row.slot == slot);
+                (
+                    room.podium_positions[slot],
+                    place.map(|row| row.name.as_str()),
+                    place.and_then(|row| row.team).and_then(team_color),
+                )
+            } else {
+                let name = &self.live_names[slot];
+                (
+                    live[slot],
+                    (!name.is_empty()).then_some(name.as_str()),
+                    team_color(teams[slot]),
+                )
+            };
+            let show_name = podium || self.show_names;
+            let mark = position.and_then(|[x, y]| {
+                let name = name.filter(|_| show_name || color.is_some())?;
                 let [width, height] = card.size;
                 let left =
                     x * layout.physical[0] / layout.ratio - layout.origin_x - width * 0.5 - 0.5;
@@ -164,10 +213,10 @@ impl Bindings {
                 {
                     return None;
                 }
-                Some((place, [left, top, left + width, top + height]))
+                Some((name, [left, top, left + width, top + height]))
             });
             pending.insert((card.root, "visible"), mark.is_some().to_string());
-            let Some((place, [left, top, right, bottom])) = mark else {
+            let Some((name, [left, top, right, bottom])) = mark else {
                 continue;
             };
             any_visible = true;
@@ -175,15 +224,27 @@ impl Bindings {
                 (card.root, "windowRect"),
                 format!("{left} {top} {right} {bottom}"),
             );
-            pending.insert((card.rider, "text"), place.name.clone());
+            pending.insert((card.rider, "visible"), show_name.to_string());
+            pending.insert((card.rider, "text"), name.into());
             // The team spot is a child of the auto-sized label. It needs
             // the same text for measurement as for drawing.
-            pending.insert((card.rider, "layoutText"), place.name.clone());
-            pending.insert((card.rider, "displayText"), place.name.clone());
-            let color = place.team.and_then(team_color);
-            pending.insert((card.team, "visible"), color.is_some().to_string());
+            pending.insert((card.rider, "layoutText"), name.into());
+            pending.insert((card.rider, "displayText"), name.into());
+            pending.insert(
+                (card.team, "visible"),
+                (show_name && color.is_some()).to_string(),
+            );
+            pending.insert(
+                (card.team_color, "visible"),
+                (!show_name && color.is_some()).to_string(),
+            );
             if let Some([r, g, b]) = color {
-                pending.insert((card.team, "hudTint"), format!("255 {r} {g} {b}"));
+                let dot = if show_name {
+                    card.team
+                } else {
+                    card.team_color
+                };
+                pending.insert((dot, "hudTint"), format!("255 {r} {g} {b}"));
             }
         }
         pending.insert((self.root, "visible"), any_visible.to_string());
@@ -210,9 +271,10 @@ mod tests {
         tree.emit(&window, None);
         let mut source = json!({"nodes": tree.nodes});
         let fonts = super::super::load_hud_fonts(&mut client, true, true)?;
-        let labels = Bindings::bind_source(&mut source, &fonts, "飞鱼Nova")?;
+        let mut labels = Bindings::bind_source(&mut source, &fonts, "飞鱼Nova")?;
         assert_eq!(labels.cards[0].size, [200., 30.]);
         let mut room = Results::default();
+        room.native_pages = true;
         room.rows = vec![
             Row {
                 slot: 2,
@@ -229,11 +291,12 @@ mod tests {
                 finish: Some(1800.),
             },
         ];
+        assert!(!room.advance(Results::RACE_OVER_MS));
         room.podium_positions[2] = Some([0.75, 0.5]);
         room.podium_positions[0] = Some([0.5, 0.25]);
         let layout = DisplayLayout::from_metrics([1024, 768], 1., [1024., 768.], true);
         let mut patches = HashMap::new();
-        labels.patch(&room, &layout, &mut patches);
+        labels.patch(&room, &[None; 8], &[0; 8], &layout, &mut patches);
         let [nova, spare, fish] = labels.cards.as_slice() else {
             panic!("Expected three cards")
         };
@@ -255,7 +318,7 @@ mod tests {
         room.podium_positions[2] = Some([0.625, 0.625]);
         room.podium_positions[0] = Some([0.01, 0.25]);
         patches.clear();
-        labels.patch(&room, &layout, &mut patches);
+        labels.patch(&room, &[None; 8], &[0; 8], &layout, &mut patches);
         assert_eq!(
             patches[&(fish.root, "windowRect")],
             "539.5 449.5 739.5 479.5"
@@ -263,9 +326,32 @@ mod tests {
         assert_eq!(patches[&(nova.root, "visible")], "false");
         room.podium_positions.fill(None);
         patches.clear();
-        labels.patch(&room, &layout, &mut patches);
+        labels.patch(&room, &[None; 8], &[0; 8], &layout, &mut patches);
         assert_eq!(patches[&(labels.root, "visible")], "false");
         assert_eq!(patches[&(fish.root, "visible")], "false");
+
+        labels.live_names[0] = "Nova".into();
+        labels.live_names[2] = "飞鱼".into();
+        let mut projected = [None; 8];
+        projected[0] = Some([0.4, 0.3]);
+        projected[2] = Some([0.7, 0.4]);
+        let teams = [0, 0, 2, 0, 0, 0, 0, 0];
+        let room = Results::default();
+        patches.clear();
+        labels.patch(&room, &projected, &teams, &layout, &mut patches);
+        assert_eq!(patches[&(nova.rider, "displayText")], "Nova");
+        assert_eq!(patches[&(fish.rider, "displayText")], "飞鱼");
+        assert_eq!(patches[&(fish.team, "visible")], "true");
+        labels.toggle_names();
+        let [nova, _, fish] = labels.cards.as_slice() else {
+            unreachable!()
+        };
+        patches.clear();
+        labels.patch(&room, &projected, &teams, &layout, &mut patches);
+        assert_eq!(patches[&(nova.root, "visible")], "false");
+        assert_eq!(patches[&(fish.rider, "visible")], "false");
+        assert_eq!(patches[&(fish.team_color, "visible")], "true");
+        assert_eq!(patches[&(fish.team_color, "hudTint")], "255 84 160 255");
         Ok(())
     }
 }

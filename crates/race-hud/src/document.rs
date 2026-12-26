@@ -67,6 +67,7 @@ pub struct VehicleHudArt {
 
 #[derive(Clone, Copy)]
 pub enum RoomHudStage {
+    Observer,
     SpeedSolo,
     SpeedTeam,
     ItemSolo,
@@ -76,6 +77,7 @@ pub enum RoomHudStage {
 impl RoomHudStage {
     fn path(self) -> &'static str {
         match self {
+            Self::Observer => "stage_/observerGame/stage_window@zz.bml",
             Self::SpeedSolo => "stage_/speedIndiGame/mq_window@zz.bml",
             Self::SpeedTeam => "stage_/speedTeamGame/mq_window@zz.bml",
             Self::ItemSolo => "stage_/itemIndiGame/mq_window@zz.bml",
@@ -518,11 +520,17 @@ fn bind_classic_count(root: &mut Value, ghost_count: usize) {
 // indicators and equipment overlays are separate from a local race roster.
 fn pack_rider_row(slot: usize, numbered: bool, template: Option<&Value>) -> Option<Value> {
     let mut row = template?.clone();
+    for key in ["observerSelect", "observerSelect_line", "observerSelect2"] {
+        if let Some(marker) = find_xml_mut(&mut row, key) {
+            set_xml_attr(marker, "observerSeat", &slot.to_string());
+            set_xml_attr(marker, "visible", if slot == 0 { "true" } else { "false" });
+        }
+    }
     row["children"].as_array_mut()?.retain(|child| {
         !matches!(
             xml_attr(child, "name"),
             Some("ping" | "logout" | "exceedCon")
-        ) && xml_attr(child, "visible") != Some("false")
+        ) && (xml_attr(child, "visible") != Some("false") || xml_attr(child, "observerSeat").is_some())
             && (numbered || slot != 0 || xml_attr(child, "name") != Some("spot"))
             && child["name"] != "RiderPanel"
     });
@@ -886,7 +894,9 @@ pub fn build_solo_hud_document_with_ghost_count(
     slot_item_ids: &[u32],
 ) -> Result<HudUiDocument, Box<dyn std::error::Error>> {
     let early_monocoque = modern_layout && pack == "p2626";
-    let room_stage = art.room_stage.filter(|_| modern_layout && pack == "p3563");
+    // The caller has already identified the archive. P3563 reports the
+    // shared p3553 layout family, not the archive revision.
+    let room_stage = art.room_stage.filter(|_| modern_layout);
     let mut load = |paths: &[String]| {
         load(paths).map(|asset| {
             asset.map(|(path, mut tree)| {
@@ -914,6 +924,7 @@ pub fn build_solo_hud_document_with_ghost_count(
     } else {
         ("item/slot/slot.png".into(), SlotDefinitions::classic())
     };
+    let observer = matches!(room_stage, Some(RoomHudStage::Observer));
     let candidates: Vec<String> = if let Some(stage) = room_stage {
         vec![stage.path().into()]
     } else if modern_layout {
@@ -994,59 +1005,71 @@ pub fn build_solo_hud_document_with_ghost_count(
         let children = screen["children"]
             .as_array_mut()
             .ok_or_else(|| format!("{stage_path}: invalid ScreenUI children"))?;
-        let mut tacho_paths = vec![
-            "stage_/speedIndiGame/tachometer.bml".into(),
-            "stage_/speedIndiGame/tachometer@zz.bml".into(),
-        ];
-        if let Some(path) = tachometer {
-            tacho_paths = vec![path.to_owned()];
-        }
-        let (tacho_path, mut tacho) = load(&tacho_paths)?.ok_or_else(|| {
-            format!(
-                "required tachometer UI missing: {}",
-                tacho_paths.join(" | ")
-            )
-        })?;
-        if let Some(dir) = tacho_path.strip_suffix("/tacho.bml") {
-            roots.insert(0, dir.to_owned());
-        }
-        if early_monocoque {
-            if let Some(index) = p2626_slot_frame_index(&tacho_path) {
-                let path = "item/slot/slot_frameResource.bml";
-                let (_, frames) = load(&[path.into()])?
-                    .ok_or_else(|| format!("required slot frames {path} missing"))?;
-                let texture = frames["children"].get(index)
-                    .and_then(|frame| xml_attr(frame, "texture"))
-                    .ok_or_else(|| format!("{path}: frame {index} has no texture"))?;
-                slot_frame = format!("item/slot/{texture}.png");
+        if !observer {
+            let mut tacho_paths = vec![
+                "stage_/speedIndiGame/tachometer.bml".into(),
+                "stage_/speedIndiGame/tachometer@zz.bml".into(),
+            ];
+            if let Some(path) = tachometer {
+                tacho_paths = vec![path.to_owned()];
             }
-        }
-        gauge_template = tacho_path;
-        rename_dashboard_panels(&mut tacho);
-        let retained_nine = early_monocoque && find_xml_mut(&mut tacho, "sideEffect").is_some();
-        children.push(tacho);
-        solo_boost_template = if art.item_mode {
-            None
-        } else if retained_nine {
-            Some(crate::retained_boost::NINE_SOLO_TEMPLATE)
+            let (tacho_path, mut tacho) = load(&tacho_paths)?.ok_or_else(|| {
+                format!(
+                    "required tachometer UI missing: {}",
+                    tacho_paths.join(" | ")
+                )
+            })?;
+            if let Some(dir) = tacho_path.strip_suffix("/tacho.bml") {
+                roots.insert(0, dir.to_owned());
+            }
+            if early_monocoque {
+                if let Some(index) = p2626_slot_frame_index(&tacho_path) {
+                    let path = "item/slot/slot_frameResource.bml";
+                    let (_, frames) = load(&[path.into()])?
+                        .ok_or_else(|| format!("required slot frames {path} missing"))?;
+                    let texture = frames["children"].get(index)
+                        .and_then(|frame| xml_attr(frame, "texture"))
+                        .ok_or_else(|| format!("{path}: frame {index} has no texture"))?;
+                    slot_frame = format!("item/slot/{texture}.png");
+                }
+            }
+            gauge_template = tacho_path;
+            rename_dashboard_panels(&mut tacho);
+            let retained_nine = early_monocoque && find_xml_mut(&mut tacho, "sideEffect").is_some();
+            children.push(tacho);
+            solo_boost_template = if art.item_mode {
+                None
+            } else if retained_nine {
+                Some(crate::retained_boost::NINE_SOLO_TEMPLATE)
+            } else {
+                art.solo_boost_template
+            };
+            if let Some(template) = solo_boost_template {
+                let (_, boost) = load(&[template.into()])?
+                    .ok_or_else(|| format!("Missing authored solo boost template {template}"))?;
+                children.push(boost);
+            }
+            let board = modern_rank_board(ghost_count, || load(&[RANK_TEMPLATE.into()]))?;
+            children.extend(board);
+            let timing_paths = [
+                "stage_/speedIndiGame/timeInfo@zz.bml".into(),
+                "stage_/speedIndiGame/timeInfo.bml".into(),
+            ];
+            let (path, timing) = load(&timing_paths)?
+                .ok_or_else(|| format!("required timing UI missing: {}", timing_paths.join(" | ")))?;
+            timing_template = Some(path);
+            children.push(timing);
         } else {
-            art.solo_boost_template
-        };
-        if let Some(template) = solo_boost_template {
-            let (_, boost) = load(&[template.into()])?
-                .ok_or_else(|| format!("Missing authored solo boost template {template}"))?;
-            children.push(boost);
+            // The observation stage supplies its own timer, hidden dashboard and rank list.
+            // Resolve its external minimap through the shared race templates.
+            children.retain(|node| xml_attr(node, "name") != Some("dashboard"));
+            let map = root["children"].as_array_mut().and_then(|nodes| nodes.iter_mut()
+                .find(|n| xml_attr(n, "file") == Some("minimap_observer")))
+                .ok_or("Missing observer minimap mount")?;
+            *map = load(&["stage_/speedIndiGame/minimap_observer.bml".into()])?
+                .ok_or("Missing observer minimap")?.1;
+            set_xml_attr(map, "name", "minimap");
         }
-        let board = modern_rank_board(ghost_count, || load(&[RANK_TEMPLATE.into()]))?;
-        children.extend(board);
-        let timing_paths = [
-            "stage_/speedIndiGame/timeInfo@zz.bml".into(),
-            "stage_/speedIndiGame/timeInfo.bml".into(),
-        ];
-        let (path, timing) = load(&timing_paths)?
-            .ok_or_else(|| format!("required timing UI missing: {}", timing_paths.join(" | ")))?;
-        timing_template = Some(path);
-        children.push(timing);
 
         let action_path = "stage_/speedIndiGame/action2d@zz.bml";
         let (path, mut actions) = load(&[action_path.into()])?
@@ -1058,6 +1081,7 @@ pub fn build_solo_hud_document_with_ghost_count(
             node["name"] == "ControlWindow"
                 && xml_attr(node, "name").is_some_and(|name| {
                     matches!(name, "start@zz" | "finish@zz" | "newRecord@zz")
+                        || (room_stage.is_some() && name == "winner@zz")
                         || (art.story_actions && name == "retire@zz")
                         || (art.race_roster && !art.story_actions && name == "raceover@zz")
                         || LAP_ACTIONS.contains(&name.trim_end_matches("@zz"))
@@ -1071,7 +1095,7 @@ pub fn build_solo_hud_document_with_ghost_count(
                 Some("finish@zz") => "openkartFinishWindow",
                 Some("newRecord@zz") => "openkartRecordWindow",
                 Some(name)
-                    if matches!(name, "retire@zz" | "raceover@zz")
+                    if matches!(name, "retire@zz" | "raceover@zz" | "winner@zz")
                         || LAP_ACTIONS.contains(&name.trim_end_matches("@zz")) =>
                 {
                     let name = name.trim_end_matches("@zz").to_owned();
@@ -1147,8 +1171,10 @@ pub fn build_solo_hud_document_with_ghost_count(
                 })?))
             };
             has_rank_rows = true;
-            let local = template("mySpot")?;
-            let other = template("spot")?;
+            let other = template(if observer { "spot_observer" } else { "spot" })?;
+            let local = if observer {
+                Some(other.clone().ok_or("Missing observer rank row")?)
+            } else { template("mySpot")? };
             list["children"] = Value::Array(
                 (0..=ghost_count)
                     .map(|slot| {
@@ -1227,7 +1253,7 @@ pub fn build_solo_hud_document_with_ghost_count(
     } else {
         HudStyle::from_modern_layout(modern_layout).slot_style()
     };
-    append_overlay_hud_nodes(&mut root, slot_style, slot_item_ids, ghost_count + 1);
+    if !observer { append_overlay_hud_nodes(&mut root, slot_style, slot_item_ids, ghost_count + 1); }
     if !modern_layout {
         bind_classic_count(&mut root, ghost_count);
         classic_finish_overlays(&mut root, logical_size[0])
@@ -1266,20 +1292,22 @@ pub fn build_solo_hud_document_with_ghost_count(
     } else {
         (speed_hand, "speed hand")
     };
-    AuthoredSource {
-        layout,
-        widget: gauge_name.into(),
-        template: gauge_template,
-        token: if gauge_name == "kmh" {
-            "kmh"
-        } else if modern_layout {
-            "speedGauge"
-        } else {
-            "hand | speedHand | needle"
+    if !observer {
+        AuthoredSource {
+            layout,
+            widget: gauge_name.into(),
+            template: gauge_template,
+            token: if gauge_name == "kmh" {
+                "kmh"
+            } else if modern_layout {
+                "speedGauge"
+            } else {
+                "hand | speedHand | needle"
+            }
+            .into(),
         }
-        .into(),
+        .resolve(pack, Ok(gauge))?;
     }
-    .resolve(pack, Ok(gauge))?;
 
     let lap_node = builder
         .first_named("myLap")
@@ -1452,6 +1480,7 @@ pub fn build_solo_hud_document_with_ghost_count(
         .into_iter()
         .chain(art.story_actions.then_some("retire"))
         .chain((art.race_roster && !art.story_actions).then_some("raceover"))
+        .chain(room_stage.is_some().then_some("winner"))
         .filter_map(|name| builder.first_named(name).map(|node| (name, node)))
         .filter(|_| modern_layout)
         .collect();
@@ -1525,7 +1554,7 @@ pub fn build_solo_hud_document_with_ghost_count(
                 .collect(),
         })
         .collect();
-    let rank_board = modern_layout.then(|| builder.first_named("rankboard")).flatten();
+    let rank_board = (modern_layout && !observer).then(|| builder.first_named("rankboard")).flatten();
     let overlay_nodes = OverlayNodes {
         slot_frames,
         slot_icons,
@@ -1572,6 +1601,9 @@ pub fn build_solo_hud_document_with_ghost_count(
         "seconds",
         "milliseconds",
     ]) {
+        if observer && component == "speed" {
+            continue;
+        }
         if node.is_none() && (component != "total lap" || !combined_lap) {
             return Err(format!("{stage_path}: required HUD {component} node missing").into());
         }

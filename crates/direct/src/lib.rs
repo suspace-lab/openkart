@@ -15,8 +15,8 @@ pub use world::*;
 
 /// Direct stream and datagram envelope. Independent of input logs, .okr
 /// recordings and gameplay revisions. Check before decoding the payload.
-/// A v2 predictor would ignore the reconnect mask and retire a live peer.
-pub const VERSION: u16 = 3;
+/// v4 carries the host's lobby clock and optional settlement details.
+pub const VERSION: u16 = 4;
 
 #[derive(Deserialize)]
 #[serde(try_from = "u16")]
@@ -176,11 +176,17 @@ pub struct Finish {
     pub teams: Vec<TeamScore>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub winning_team: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perfect: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details_by_seat: Vec<openkart_race_host::ResultDetail>,
 }
 impl From<&Results> for Finish {
     fn from(r: &Results) -> Self {
         Self {
             teams: r.teams.clone(),
+            perfect: None,
+            details_by_seat: vec![],
             winning_team: r.winning_team(),
             steps: r.steps,
             ranked: r.finishers.iter().map(Event::from).collect(),
@@ -205,6 +211,7 @@ pub enum Reliable {
     Lobby {
         ready: u8,
         total: u8,
+        remaining_ms: u32,
     },
     Start {
         first: u64,
@@ -644,8 +651,9 @@ mod tests {
         for bytes in [
             "[1,7,\"Resync\"]",
             "[2,7,\"Resync\"]",
-            "[3,7,{\"Start\":{\"go\":10}}]",
-            "[3,7,{\"Loaded\":{}}]",
+            "[3,7,\"Resync\"]",
+            "[4,7,{\"Start\":{\"go\":10}}]",
+            "[4,7,{\"Loaded\":{}}]",
         ] {
             assert!(decode::<Reliable>(RaceId(7), bytes.as_bytes()).is_err());
         }

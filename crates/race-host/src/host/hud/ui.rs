@@ -1,6 +1,7 @@
 pub(super) mod podium_names;
 pub(super) mod results;
 pub(super) mod room_notice;
+pub(super) mod team_boost;
 use super::*;
 use openkart_race_hud::assets::{resolve, Requirement};
 use openkart_race_hud::document::{
@@ -456,7 +457,8 @@ fn build_ui_hud(
     build: &mut UiBuild,
 ) -> Result<UiHud, String> {
     let pack = client.resource_version()?.to_owned();
-    let tachometer = vehicle.path;
+    let observer = vehicle.observer && client.is_p3563();
+    let tachometer = vehicle.path.filter(|_| !observer);
     let roster = vehicle.has_live_peers || vehicle.story.is_some_and(|m| !m.actors.is_empty());
     let final_mode = vehicle.room_mode.filter(|_| client.is_p3563());
     let art = if pack == "p2626" {
@@ -469,7 +471,11 @@ fn build_ui_hud(
     let art = art
         .with_race_roster(roster)
         .with_story_actions(vehicle.story.is_some())
-        .with_room_stage(final_mode.and_then(room_hud_stage))
+        .with_room_stage(if observer {
+            Some(RoomHudStage::Observer)
+        } else {
+            final_mode.and_then(room_hud_stage)
+        })
         .with_item_mode(vehicle.item_mode);
     let mut slot_item_ids = available_slot_items(client)?;
     if vehicle.animal_icon.is_some() && !slot_item_ids.contains(&31) {
@@ -484,6 +490,13 @@ fn build_ui_hud(
         windows.push(results::window(client, mode, participant_names.len() + 1)?);
         windows.extend(room_notice::windows(client)?);
     }
+    let mut standalone_team_boost = false;
+    if !observer && final_mode == Some(crate::RaceMode::SpeedTeam) {
+        if let Some(window) = team_boost::window(client, tachometer)? {
+            standalone_team_boost = true;
+            windows.push(window);
+        }
+    }
     let mut doc = vehicle_document(
         &windows,
         client,
@@ -495,6 +508,9 @@ fn build_ui_hud(
         art,
         &slot_item_ids,
     )?;
+    if standalone_team_boost {
+        doc.roots.push(team_boost::ROOT.into());
+    }
     if let Some(icon) = vehicle.animal_icon {
         openkart_race_hud::assets::prefer_animal_booster(&mut doc.images, icon);
     }
@@ -549,13 +565,19 @@ fn build_ui_hud(
         .transpose()?;
     let podium_names = final_mode
         .map(|_| {
-            let roster = format!("{}{}", vehicle.driver_name, participant_names.join(""));
-            podium_names::Bindings::bind(&mut doc, &fonts, &roster)
+            podium_names::Bindings::bind(
+                &mut doc,
+                &fonts,
+                vehicle.primary_slot,
+                vehicle.driver_name,
+                participant_names,
+            )
         })
         .transpose()?;
     let room_notices = final_mode
         .map(|_| room_notice::Bindings::bind(&mut doc, &fonts))
         .transpose()?;
+    let mut observer_nodes = Vec::new();
     let mut rank_team_nodes = Vec::new();
     if show_rows {
         let mut labels = format!(
@@ -565,6 +587,7 @@ fn build_ui_hud(
             results.as_ref().map_or("", |v| v.retire.as_str())
         );
         if let Some(bindings) = &results {
+            labels.push_str(&bindings.reward_glyphs);
             for name in bindings.kart_names.iter().flatten() {
                 labels.push_str(name);
             }
@@ -573,6 +596,12 @@ fn build_ui_hud(
             .as_array_mut()
             .ok_or("Missing HUD nodes")?
         {
+            if let Some(slot) = openkart_race_hud::document::row_attr(row, "observerSeat") {
+                observer_nodes.push((
+                    slot.parse::<usize>().map_err(|_| "Bad observer seat")?,
+                    row["id"].as_u64().ok_or("Missing observer marker")? as u32,
+                ));
+            }
             if let Some(slot) = openkart_race_hud::document::row_attr(row, "rankTintSlot") {
                 let index = slot
                     .parse::<usize>()
@@ -880,6 +909,14 @@ fn build_ui_hud(
         }
         hud.bind_retained_boost(boost);
     }
+    let team_boost = standalone_team_boost
+        .then(|| {
+            team_boost::Bindings::bind(
+                &doc.source,
+                &renderer.ui_tree_geometry(tree_id).map_err(msg)?,
+            )
+        })
+        .transpose()?;
     hud.slot_definitions = doc.slots;
     hud.slot_style = doc.slot_style;
     let layout = DisplayLayout::from_metrics([1, 1], 1.0, doc.logical_size, true);
@@ -926,7 +963,9 @@ fn build_ui_hud(
         rank_board,
         results,
         podium_names,
+        team_boost,
         room_notices,
+        observer_nodes,
         rank_team_nodes,
         scan_rows,
         rank_layout: openkart_race_hud::rank::BoardLayout::live(),
@@ -1032,6 +1071,7 @@ impl HudNodeValues {
         &mut self,
         mut horizontal: BTreeMap<u32, f64>,
         score_roll: Option<results::ScoreRoll>,
+        fonts: &FontBank,
         commit: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<(), String> {
         self.pending_attrs
@@ -1045,10 +1085,20 @@ impl HudNodeValues {
         let mut rows = BTreeMap::<u32, Value>::new();
         for (&(id, key), value) in &self.pending_attrs {
             let row = rows.entry(id).or_insert_with(|| json!({"id": id}));
-            if matches!(key, "displayText" | "layoutText") {
-                row["metaPatch"][key] = json!(value);
-            } else {
-                row["attrsPatch"][key] = json!(value);
+            match key {
+                "displayText" | "layoutText" => row["metaPatch"][key] = json!(value),
+                "guildText" => {
+                    let font = ["outline16", "outline", "default"]
+                        .into_iter()
+                        .find_map(|font| fonts.text_metrics(font, value).map(|m| (font, m)));
+                    if let Some((font, metrics)) = font {
+                        row["attrsPatch"]["text"] = json!(value);
+                        row["attrsPatch"]["textRender"] = json!(font);
+                        row["metaPatch"]["displayText"] = json!(value);
+                        row["metaPatch"]["font"] = metrics;
+                    }
+                }
+                _ => row["attrsPatch"][key] = json!(value),
             }
         }
         for (&id, &offset) in &horizontal {
@@ -1056,7 +1106,7 @@ impl HudNodeValues {
             row["metaPatch"]["horizontal"] = json!(offset);
         }
         if let Some(roll) = &score_roll {
-            for (id, glyphs) in roll {
+            for (id, glyphs) in roll.iter().flatten() {
                 let row = rows.entry(*id).or_insert_with(|| json!({"id": id}));
                 row["metaPatch"]["digitRoll"] = json!(glyphs);
             }
@@ -1176,6 +1226,7 @@ impl UiHud {
         let input = HudInput {
             gauge_full,
             rank: progress[0].1,
+            lap: participant_progress.observed_lap.unwrap_or(obs.lap),
             slot_lock: participant_progress.slot_lock,
             ..obs.hud_input(presentation, total_laps)
         };
@@ -1199,6 +1250,9 @@ impl UiHud {
         let pending = &mut self.node_values.pending_attrs;
         pending.clear();
         self.opening.update(obs, &self.layout, pending)?;
+        if let Some(boost) = &self.team_boost {
+            boost.patch(&obs.dashboard, presentation.screen_visible, pending)?;
+        }
         scanner::patch(
             &self.scan_rows,
             participant_progress,
@@ -1209,6 +1263,12 @@ impl UiHud {
 
         for patch in plan.patches {
             pending.insert((patch.node, patch.attribute_name()), patch.value);
+        }
+        for &(seat, id) in &self.observer_nodes {
+            pending.insert(
+                (id, "visible"),
+                (room.observed_seat == Some(seat)).to_string(),
+            );
         }
         if let Some(board) = board {
             self.classic_rider_y = board.local_y;
@@ -1249,7 +1309,13 @@ impl UiHud {
             bindings.patch(room, pending, &mut horizontal_by_node)
         });
         if let Some(names) = &self.podium_names {
-            names.patch(room, &self.layout, pending);
+            names.patch(
+                room,
+                &participant_progress.rider_name_positions,
+                &participant_progress.teams,
+                &self.layout,
+                pending,
+            );
         }
         if let Some(bindings) = &self.room_notices {
             bindings.patch(room.notice, &self.layout, pending);
@@ -1259,7 +1325,7 @@ impl UiHud {
             .and_then(|node| horizontal_by_node.get(&node).copied())
             .unwrap_or(0.);
         self.node_values
-            .submit(horizontal_by_node, score_roll, |patch| {
+            .submit(horizontal_by_node, score_roll, &self.fonts, |patch| {
                 renderer.ui_tree_patch(self.tree_id, patch).map_err(msg)?;
                 Ok(())
             })?;
@@ -1501,15 +1567,20 @@ mod tests {
         values.pending_attrs.insert((4, "displayText"), "2".into());
         values.pending_attrs.insert((4, "text"), "2".into());
         values
-            .submit(BTreeMap::from([(4, 12.)]), None, |patch| {
-                let v: Value = serde_json::from_str(patch).unwrap();
-                assert_eq!(
-                    v["nodes"][0]["metaPatch"],
-                    json!({"horizontal":12.,"displayText":"2"})
-                );
-                assert_eq!(v["nodes"][0]["attrsPatch"]["text"], "2");
-                Ok(())
-            })
+            .submit(
+                BTreeMap::from([(4, 12.)]),
+                None,
+                &FontBank::new(),
+                |patch| {
+                    let v: Value = serde_json::from_str(patch).unwrap();
+                    assert_eq!(
+                        v["nodes"][0]["metaPatch"],
+                        json!({"horizontal":12.,"displayText":"2"})
+                    );
+                    assert_eq!(v["nodes"][0]["attrsPatch"]["text"], "2");
+                    Ok(())
+                },
+            )
             .unwrap();
     }
 
@@ -1520,7 +1591,7 @@ mod tests {
         values.pending_attrs.insert((4, "text"), "last".into());
         values.pending_attrs.insert((4, "visible"), "true".into());
         values
-            .submit(BTreeMap::from([(4, 3.)]), None, |patch| {
+            .submit(BTreeMap::from([(4, 3.)]), None, &FontBank::new(), |patch| {
                 let patch: Value = serde_json::from_str(patch).unwrap();
                 assert_eq!(
                     patch["nodes"],
@@ -1533,18 +1604,21 @@ mod tests {
 
         values.pending_attrs.insert((4, "text"), "last".into());
         values
-            .submit(BTreeMap::from([(4, 3.)]), None, |_| panic!("unchanged HUD"))
+            .submit(BTreeMap::from([(4, 3.)]), None, &FontBank::new(), |_| {
+                panic!("unchanged HUD")
+            })
             .unwrap();
         for _ in 0..2 {
             values.pending_attrs.insert((4, "text"), "new".into());
-            let result = values.submit(BTreeMap::from([(4, 3.)]), None, |patch| {
-                let patch: Value = serde_json::from_str(patch).unwrap();
-                assert_eq!(
-                    patch["nodes"],
-                    json!([{"id": 4, "attrsPatch": {"text": "new"}}])
-                );
-                Err("commit failed".into())
-            });
+            let result =
+                values.submit(BTreeMap::from([(4, 3.)]), None, &FontBank::new(), |patch| {
+                    let patch: Value = serde_json::from_str(patch).unwrap();
+                    assert_eq!(
+                        patch["nodes"],
+                        json!([{"id": 4, "attrsPatch": {"text": "new"}}])
+                    );
+                    Err("commit failed".into())
+                });
             assert!(result.is_err());
         }
 
@@ -1552,7 +1626,7 @@ mod tests {
         values.pending_attrs.clear();
         values.pending_attrs.insert((4, "text"), "last".into());
         values
-            .submit(BTreeMap::from([(4, 3.)]), None, |patch| {
+            .submit(BTreeMap::from([(4, 3.)]), None, &FontBank::new(), |patch| {
                 let patch: Value = serde_json::from_str(patch).unwrap();
                 assert_eq!(
                     patch["nodes"],
@@ -1702,7 +1776,7 @@ mod tests {
             }
             let mut submitted = None;
             node_values
-                .submit(BTreeMap::new(), None, |wire| {
+                .submit(BTreeMap::new(), None, &FontBank::new(), |wire| {
                     let patch: Value = serde_json::from_str(wire).unwrap();
                     let rows = patch["nodes"].as_array().unwrap();
                     assert_eq!(
@@ -1963,6 +2037,24 @@ mod tests {
         assert!(cache
             .resolve("missing", &extra, &FontBank::new(), |_, _| panic!())
             .is_err());
+    }
+
+    #[test]
+    fn guild_text_patch_measures_receipt_glyphs_in_the_authored_font() {
+        let mut fonts = FontBank::new();
+        fonts.insert_bitmap("outline16", synthetic_bitmap_font());
+        let mut values = HudNodeValues::default();
+        values.pending_attrs.insert((4, "guildText"), "A1".into());
+        values
+            .submit(BTreeMap::new(), None, &fonts, |wire| {
+                let patch: Value = serde_json::from_str(wire).unwrap();
+                let row = &patch["nodes"][0];
+                assert_eq!(row["attrsPatch"]["textRender"], "outline16");
+                assert_eq!(row["metaPatch"]["displayText"], "A1");
+                assert_eq!(row["metaPatch"]["font"]["advances"], json!({"1":3,"A":3}));
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]
@@ -2306,7 +2398,37 @@ fn p3563_direct_hud_loads_each_authored_room_stage() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("Missing P3563 Data")?;
     let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
     assert!(client.is_p3563());
+    let pack = client.resource_version()?;
     let tacho = Some("gui_/tachometer/dual/tacho.bml");
+    let observer = vehicle_document(
+        &[],
+        &mut client,
+        pack,
+        true,
+        None,
+        3,
+        None,
+        VehicleHudArt::modern(None, "", "")
+            .with_room_stage(Some(RoomHudStage::Observer))
+            .with_race_roster(true),
+        &[],
+    )?;
+    assert_eq!(
+        observer.stage_path,
+        "stage_/observerGame/stage_window@zz.bml"
+    );
+    assert!(observer.minimap_node.is_some() && observer.has_rank_rows);
+    assert!(observer.pack_nodes.speed_hand.is_none());
+    assert!(observer.pack_nodes.speed_text.is_none());
+    assert_eq!(
+        observer.source["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| row_attr(n, "observerSeat").is_some())
+            .count(),
+        12
+    );
     for (mode, folder, cloud, second_cut) in [
         (crate::RaceMode::SpeedSolo, "speedIndiGame", false, false),
         (crate::RaceMode::SpeedTeam, "speedTeamGame", false, true),
@@ -2318,7 +2440,7 @@ fn p3563_direct_hud_loads_each_authored_room_stage() -> Result<(), String> {
         let doc = vehicle_document(
             &windows,
             &mut client,
-            "p3563",
+            pack,
             true,
             tacho,
             1,
@@ -2347,6 +2469,7 @@ fn p3563_direct_hud_loads_each_authored_room_stage() -> Result<(), String> {
         assert!(!has("trainingResultPanel") && !has("pause"), "{mode:?}");
         assert!(has("final.window") && has("room.notice.leave"), "{mode:?}");
         assert!(doc.minimap_node.is_some() && doc.has_rank_rows, "{mode:?}");
+        assert!(doc.lap_action_nodes.contains_key("winner"), "{mode:?}");
     }
     Ok(())
 }

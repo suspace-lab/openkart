@@ -24,7 +24,7 @@ type Update = Option<Result<NativeFrame, String>>;
 pub(super) struct Output {
     pub first_poll: Option<mpsc::Receiver<()>>,
     pub manifest: Arc<OnceLock<Manifest>>,
-    pub lobby_ready: Arc<AtomicU8>,
+    pub lobby_ready: LobbyState,
     pub keys: mpsc::Receiver<Transition>,
     pub frames: watch::Sender<Update>,
 }
@@ -78,7 +78,7 @@ pub struct NativeClient {
     rules: Arc<Rules>,
     nicknames: Vec<String>,
     manifest: Arc<OnceLock<Manifest>>,
-    lobby_ready: Arc<AtomicU8>,
+    lobby_ready: LobbyState,
     seat: u8,
     count: u8,
     connection: Option<Connection>,
@@ -178,7 +178,7 @@ impl NativeClient {
             rules: connection.rules.clone(),
             nicknames: connection.invite.nicknames.clone(),
             manifest: Default::default(),
-            lobby_ready: Arc::new(AtomicU8::new(NO_LOBBY)),
+            lobby_ready: watch::Sender::new(None),
             seat: connection.invite.seat,
             count: connection.invite.count,
             connection: Some(connection),
@@ -205,8 +205,16 @@ impl NativeClient {
 
     /// Authenticated driver's loading progress until countdown starts.
     pub fn lobby_ready(&self) -> Option<(u8, u8)> {
-        let ready = self.lobby_ready.load(Ordering::Relaxed);
-        (ready != NO_LOBBY).then_some((ready, self.count))
+        self.lobby_ready
+            .borrow()
+            .map(|(ready, _)| (ready, self.count))
+    }
+
+    /// Remaining host loading budget, anchored to receipt of the lobby report.
+    pub fn lobby_remaining(&self) -> Option<Duration> {
+        self.lobby_ready
+            .borrow()
+            .map(|(_, deadline)| deadline.saturating_duration_since(Instant::now()))
     }
 
     /// Host labels in grid order. An empty list uses the display fallback.
@@ -590,6 +598,12 @@ impl FrameSink {
         {
             return Err("final team scores disagree with the receipt".into());
         }
+        result.validate_details(frame.frames.len())?;
+        frame.status.perfect = result.perfect;
+        frame
+            .status
+            .details_by_seat
+            .clone_from(&result.details_by_seat);
         frame.receipt = Some(result);
         self.tx.send_replace(Some(Ok(frame)));
         Ok(())

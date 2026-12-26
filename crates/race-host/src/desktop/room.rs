@@ -81,23 +81,106 @@ fn project(
 
 #[derive(Default)]
 pub(crate) struct Results {
+    pub observed_seat: Option<usize>,
+    pub fixed_camera: bool,
     pub rows: Vec<Row>,
     pub scores: Vec<TeamScore>,
+    pub perfect: Option<bool>,
+    pub details_by_seat: Vec<crate::ResultDetail>,
     pub slot: Option<usize>,
     pub age_ms: f64,
+    pub pages: ResultPages,
     pub native_pages: bool,
     pub podium_positions: [Option<[f64; 2]>; 8],
     pub notice: Option<crate::host::hud::RoomNotice>,
     pub(crate) live_item_leading_team: Option<u8>,
+    pub(crate) finish_countdown_seen: bool,
+    pub(crate) first_crossing: Option<bool>,
+}
+
+#[derive(Default)]
+pub(crate) struct ResultPages {
+    second: bool,
+    phase: PagePhase,
+    started_at: Option<f64>,
+    hold_started_at: Option<f64>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum PagePhase {
+    #[default]
+    Waiting,
+    Entering,
+    Holding,
+    Leaving,
+    Closed,
+}
+
+impl ResultPages {
+    fn advance(&mut self, now: f64) -> bool {
+        use PagePhase::*;
+        if matches!(self.phase, Waiting) {
+            if now >= Results::RACE_OVER_MS {
+                self.phase = Entering;
+                self.started_at = Some(now);
+            }
+            return false;
+        }
+        let start = *self.started_at.get_or_insert(now);
+        let elapsed = now - start;
+        self.phase = match self.phase {
+            Entering if elapsed > Results::SLIDE_MS => Holding,
+            Holding if elapsed > Results::HOLD_MS => Leaving,
+            Leaving if elapsed > Results::SLIDE_MS && !self.second => {
+                self.second = true;
+                self.hold_started_at = None;
+                Entering
+            }
+            Leaving if elapsed > Results::SLIDE_MS => Closed,
+            Holding => {
+                self.hold_started_at.get_or_insert(now);
+                return false;
+            }
+            Closed => return true,
+            _ => return false,
+        };
+        self.started_at = None;
+        matches!(self.phase, Closed)
+    }
+
+    fn current(&self, now: f64) -> Option<(bool, f64)> {
+        let travel = ((now - self.started_at.unwrap_or(now)) / Results::SLIDE_MS).min(1.);
+        let slide = match self.phase {
+            PagePhase::Entering => 1. - travel,
+            PagePhase::Holding => 0.,
+            PagePhase::Leaving => travel,
+            PagePhase::Waiting | PagePhase::Closed => return None,
+        };
+        Some((self.second, slide))
+    }
 }
 
 impl Results {
     pub const SLIDE_MS: f64 = 250.;
 
     const HOLD_MS: f64 = 7000.;
-    const PAGE_MS: f64 = Self::SLIDE_MS * 2. + Self::HOLD_MS;
     // Direct races use the final receipt as the race-over signal.
     pub(crate) const RACE_OVER_MS: f64 = 3000.;
+
+    fn observe_crossing(&mut self, frames: &[RolloutFrame], countdown: Option<u32>) {
+        self.finish_countdown_seen |= countdown.is_some();
+        if let [local, peers @ ..] = frames {
+            if let Some(crossed) = local.finish_ms {
+                self.first_crossing.get_or_insert_with(|| {
+                    // A coalesced update can skip the countdown before this car crosses.
+                    !self.finish_countdown_seen
+                        && !peers
+                            .iter()
+                            .any(|peer| peer.finish_ms.is_some_and(|ms| ms < crossed))
+                });
+            }
+        }
+    }
 
     pub(crate) fn on_podium(&self, slot: usize) -> bool {
         self.rows
@@ -111,23 +194,20 @@ impl Results {
 
     /// Both columns travel their own width. The left column owns advancement.
     pub(crate) fn page(&self) -> Option<(bool, f64)> {
-        let t = self.age_ms - Self::RACE_OVER_MS;
-        if self.rows.is_empty() || !(0.0..=2. * Self::PAGE_MS).contains(&t) {
-            return None;
-        }
-        let second = t > Self::PAGE_MS;
-        let elapsed = if second { t - Self::PAGE_MS } else { t };
-        let travel = elapsed.min(Self::PAGE_MS - elapsed);
-        Some((second, 1. - (travel / Self::SLIDE_MS).min(1.)))
+        self.pages.current(self.age_ms)
     }
 
-    pub(super) fn advance(&mut self, elapsed_ms: f64) -> bool {
+    pub(crate) fn score_roll_age(&self) -> Option<f64> {
+        self.pages.hold_started_at.map(|start| self.age_ms - start)
+    }
+
+    pub(crate) fn advance(&mut self, elapsed_ms: f64) -> bool {
         self.age_ms += elapsed_ms;
         if !self.native_pages {
             self.age_ms = self.age_ms.min(Self::RACE_OVER_MS);
             return false;
         }
-        !self.rows.is_empty() && self.age_ms > Self::RACE_OVER_MS + 2. * Self::PAGE_MS
+        !self.rows.is_empty() && self.pages.advance(self.age_ms)
     }
 
     fn item_reference_team(
@@ -173,6 +253,9 @@ impl Results {
         feed: &crate::session::feed::Subscription,
         names: &[String],
     ) -> Option<FinishOutcome> {
+        if feed.slot.is_some() {
+            self.observe_crossing(frames, feed.status.finish_count_second);
+        }
         let focus = feed.slot.unwrap_or(0);
         let winner = TeamScore::winner(&feed.status.scores);
         let teams = feed.teams();
@@ -190,8 +273,12 @@ impl Results {
             .outcome(winner);
         self.rows = rows;
         self.scores.clone_from(&feed.status.scores);
+        self.perfect = feed.status.perfect;
+        self.details_by_seat
+            .clone_from(&feed.status.details_by_seat);
         self.slot = feed.slot;
         self.age_ms = 0.;
+        self.pages = ResultPages::default();
         Some(outcome)
     }
 }
@@ -199,6 +286,27 @@ impl Results {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crossing_prefers_the_room_countdown_and_recovers_a_skipped_update() {
+        let mut frames = [RolloutFrame::default(), RolloutFrame::default()];
+        let mut room = Results::default();
+        room.observe_crossing(&frames, Some(0));
+        frames[0].finish_ms = Some(2000.);
+        room.observe_crossing(&frames, None);
+        assert_eq!(room.first_crossing, Some(false));
+
+        let mut room = Results::default();
+        frames[1].finish_ms = Some(1900.);
+        room.observe_crossing(&frames, None);
+        assert_eq!(room.first_crossing, Some(false));
+
+        let mut room = Results::default();
+        frames[1].finish_ms = Some(2000.);
+        room.observe_crossing(&frames, None);
+        room.observe_crossing(&frames, Some(1));
+        assert_eq!(room.first_crossing, Some(true));
+    }
     use openkart_race_engine::RiderPose;
 
     fn driver(time: Option<f64>) -> RolloutFrame {
@@ -374,17 +482,50 @@ mod tests {
             for (ms, slide) in [
                 (125., 0.5),
                 (125., 0.),
+                (1., 0.),
+                (1., 0.),
                 (7000., 0.),
+                (1., 0.),
+                (1., 0.),
                 (125., 0.5),
                 (125., 1.),
             ] {
                 assert!(!r.advance(ms));
                 assert_eq!(r.page(), Some((second, slide)));
             }
+            if !second {
+                assert!(!r.advance(1.));
+                assert_eq!(r.page(), Some((true, 1.)));
+                assert!(!r.advance(1.));
+            }
         }
         assert!(r.advance(1.));
         assert_eq!(r.page(), None);
         r.native_pages = false;
         assert!(!r.advance(30000.));
+    }
+
+    #[test]
+    fn native_result_phases_survive_a_frame_longer_than_a_page() {
+        let mut room = Results {
+            native_pages: true,
+            rows: project(
+                &mut [driver(None)],
+                0,
+                Some(&[None]),
+                None,
+                &["A".into()],
+                None,
+            ),
+            ..Default::default()
+        };
+        assert!(!room.advance(20_000.));
+        assert_eq!(room.page(), Some((false, 1.)));
+        assert!(!room.advance(20_000.));
+        assert_eq!(room.page(), Some((false, 0.)));
+        assert_eq!(room.score_roll_age(), None);
+        assert!(!room.advance(20_000.));
+        assert_eq!(room.score_roll_age(), Some(0.));
+        assert_eq!(room.page(), Some((false, 0.)));
     }
 }

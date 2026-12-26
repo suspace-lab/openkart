@@ -368,6 +368,7 @@ impl Desktop {
             Some(RoomNoticeAction::ConfirmLeave) => Ok(Some(Outcome::Quit)),
             Some(RoomNoticeAction::CancelLeave) => {
                 self.confirm_leave = false;
+                self.reset_room_notice_pointer();
                 Ok(None)
             }
             Some(RoomNoticeAction::AcknowledgeDisconnect) => Err(self.room_error.take().unwrap()),
@@ -1032,6 +1033,7 @@ impl Desktop {
                     &race.driver_names()?,
                     primary_slot,
                     race.feed.as_ref().map(|_| race.mode),
+                    race.feed.as_ref().is_some_and(|f| f.slot.is_none()),
                 ),
                 race.feed.as_ref().map_or(&[], |f| f.peers.as_slice()),
                 race.story.as_ref(),
@@ -1289,11 +1291,14 @@ impl Desktop {
                     title.push_str(" — Enter to leave · Esc to stay");
                 } else if let Some((ready, total)) = feed.lobby_ready().filter(|_| feed.waiting()) {
                     title.push_str(&format!(" · Ready {ready}/{total}"));
+                    if let Some(seconds) = feed.waiting_seconds() {
+                        title.push_str(&format!(" · Loading timeout in {seconds}s"));
+                    }
                 }
-                if let Some(team) = feed.status.team {
+                if let Some(team) = feed.status.team.filter(|_| feed.slot.is_some()) {
                     title.push_str(&format!(" · Team {team}"));
                 }
-                if let Some(item) = feed.status.item {
+                if let Some(item) = feed.status.item.filter(|_| feed.slot.is_some()) {
                     title.push_str(&format!(" · [{item:?}]"));
                 }
                 if let Some(ranks) = &race.ranks {
@@ -1306,9 +1311,12 @@ impl Desktop {
                     for score in &feed.status.scores {
                         title.push_str(&format!(" · T{} {} pts", score.team_id, score.points));
                     }
-                    let result = ranks[feed.slot.unwrap_or(0)]
-                        .map_or_else(|| "DNF".to_owned(), |rank| format!("Rank {rank}"));
-                    title.push_str(&format!(" — {result} · Esc to exit"));
+                    if let Some(slot) = feed.slot {
+                        let result = ranks[slot]
+                            .map_or_else(|| "DNF".to_owned(), |rank| format!("Rank {rank}"));
+                        title.push_str(&format!(" — {result}"));
+                    }
+                    title.push_str(" · Esc to exit");
                 }
             } else if self.results_ready() {
                 title.push_str(" — Enter: race again · Esc: exit");
@@ -1349,11 +1357,52 @@ impl Desktop {
         window.request_redraw();
     }
 
+    fn observer_key(&mut self, key: KeyCode) -> bool {
+        let Some(feed) = self.race.as_ref().and_then(|r| r.feed.as_ref()) else {
+            return false;
+        };
+        if feed.slot.is_some() {
+            return false;
+        }
+        let Some(world) = self.world.as_mut() else {
+            return false;
+        };
+        let room = world.room();
+        if !room.native_pages {
+            return false;
+        }
+        if key == KeyCode::Backspace {
+            room.fixed_camera = !room.fixed_camera;
+        } else {
+            let keys = [
+                KeyCode::Digit1,
+                KeyCode::Digit2,
+                KeyCode::Digit3,
+                KeyCode::Digit4,
+                KeyCode::Digit5,
+                KeyCode::Digit6,
+                KeyCode::Digit7,
+                KeyCode::Digit8,
+            ];
+            let Some(index) = keys.iter().take(feed.count).position(|&k| k == key) else {
+                return false;
+            };
+            room.observed_seat = Some(index);
+            room.fixed_camera = false;
+        }
+        true
+    }
+
     fn escape_pressed(&mut self, repeat: bool) -> Result<Option<Outcome>, String> {
         if let Some(feed) = self.race.as_mut().and_then(|race| race.feed.as_mut()) {
             if !repeat {
                 self.input.clear();
                 feed.release()?;
+                if !confirm_room_exit(feed.slot, feed.waiting() && feed.lobby_ready().is_some()) {
+                    return Ok(Some(Outcome::Quit));
+                }
+                // Direct rooms can still be left mid-race. Never pause the host
+                // clock or keep driving while the confirmation is visible.
                 self.confirm_leave = true;
                 self.reset_room_notice_pointer();
             }
@@ -1835,7 +1884,6 @@ impl Desktop {
                     Ok(update) => update,
                     Err(error) if self.window.is_some() => {
                         self.input.clear();
-                        self.confirm_leave = false;
                         eprintln!("Room stopped before settlement: {error}");
                         self.room_error = Some(error);
                         None
@@ -1870,12 +1918,18 @@ impl Desktop {
                         .project(&update.frames[0], update.step, update.receipt.is_some());
                     session.last.finish_outcome = outcome;
                     if update.receipt.is_some() {
-                        self.confirm_leave = false;
                         self.input.clear();
                     }
                     race.ranks = update.receipt;
                     if let Some(observer) = &mut self.observer {
                         observer.hud(&session.last, self.clock.sim_ms());
+                    }
+                }
+                if self.confirm_leave && (self.room_error.is_some() || race.ranks.is_some()) {
+                    self.confirm_leave = false;
+                    self.room_notice_pressed = None;
+                    if let Scene::Legacy(scene) = world {
+                        scene.hud.set_room_notice_interaction(None, None);
                     }
                 }
             }
@@ -2023,7 +2077,10 @@ impl Desktop {
             } else if self.confirm_leave {
                 Some(RoomNotice::Leave)
             } else {
-                feed.waiting().then_some(RoomNotice::Waiting)
+                feed.waiting().then(|| {
+                    feed.waiting_seconds()
+                        .map_or(RoomNotice::Waiting, RoomNotice::WaitingForDrivers)
+                })
             };
         }
         let mut client = self.client.as_mut();
@@ -2108,6 +2165,9 @@ impl Desktop {
                 frame.slipstream_charging = feed.status.draft.charging;
                 frame.draft_active = feed.status.draft.hud_active;
                 frame.finish_count_second = feed.status.finish_count_second;
+                if world.room().native_pages {
+                    frame.room_first_crossing = world.room().first_crossing;
+                }
                 frame.drifting = feed.drifting;
                 frame.boost_state = obs.booster_state;
                 frame.reset = reset;
@@ -2251,6 +2311,12 @@ fn story_result_over(elapsed: Duration) -> bool {
     elapsed.as_millis() > 5000
 }
 
+// Only a spectator in the ready room leaves immediately. An unconfirmed
+// lobby state (such as a reconnect) must not bypass the live-room dialog.
+fn confirm_room_exit(slot: Option<usize>, in_lobby: bool) -> bool {
+    slot.is_some() || !in_lobby
+}
+
 // A live room keeps ticking through the confirmation. Repeated keys and
 // the driving controls must never accept it.
 fn leave_key(
@@ -2270,15 +2336,15 @@ fn leave_key(
     None
 }
 
-// A DNF has a receipt but no personal finish time. After settlement the
-// feed stops polling, so neither presses nor releases may queue driving input.
+fn disconnect_key(state: ElementState, key: KeyCode) -> bool {
+    state == ElementState::Pressed
+        && matches!(key, KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter)
+}
+
+// Keep the explicit Direct exit shortcut, including after a DNF. A key
+// intended for the lobby dialog must not accidentally skip the result pages.
 fn field_result_key(state: ElementState, key: KeyCode) -> Option<Outcome> {
-    (state == ElementState::Pressed
-        && matches!(
-            key,
-            KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space
-        ))
-    .then_some(Outcome::Finished)
+    (state == ElementState::Pressed && key == KeyCode::Escape).then_some(Outcome::Finished)
 }
 
 fn audio_hotkey(config: &mut AudioConfig, key: KeyCode) -> bool {
@@ -2532,18 +2598,20 @@ impl ApplicationHandler for Desktop {
                         }
                     }
                     _ if self.room_error.is_some() => {
-                        if !event.repeat && field_result_key(event.state, key).is_some() {
+                        if !event.repeat && disconnect_key(event.state, key) {
                             Err(self.room_error.take().unwrap())
                         } else {
                             Ok(None)
                         }
                     }
-                    _ if self.confirm_leave => Ok(leave_key(
-                        &mut self.confirm_leave,
-                        event.state,
-                        event.repeat,
-                        key,
-                    )),
+                    _ if self.confirm_leave => {
+                        let result =
+                            leave_key(&mut self.confirm_leave, event.state, event.repeat, key);
+                        if !self.confirm_leave {
+                            self.reset_room_notice_pointer();
+                        }
+                        Ok(result)
+                    }
                     _ if self.settlement_complete
                         && self.race.as_ref().is_some_and(|r| r.feed.is_some()) =>
                     {
@@ -2551,11 +2619,18 @@ impl ApplicationHandler for Desktop {
                             .then(|| field_result_key(event.state, key))
                             .flatten())
                     }
+                    ElementState::Pressed if !event.repeat && self.observer_key(key) => Ok(None),
                     ElementState::Pressed if key == KeyCode::Escape => {
                         self.escape_pressed(event.repeat)
                     }
                     ElementState::Pressed if self.pause_menu_open() && plan.prompt.is_none() => {
                         self.pause_menu_key(key, event.state, event.repeat)
+                    }
+                    ElementState::Pressed if key == KeyCode::Backquote && !event.repeat => {
+                        if let Some(Scene::Legacy(world)) = &mut self.world {
+                            world.toggle_rider_names();
+                        }
+                        Ok(None)
                     }
                     ElementState::Pressed => {
                         if !self.settlement_complete
@@ -2768,6 +2843,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn room_exit_skips_confirmation_only_for_waiting_spectators() {
+        assert!(!confirm_room_exit(None, true));
+        assert!(confirm_room_exit(None, false));
+        assert!(confirm_room_exit(Some(0), true));
+        assert!(confirm_room_exit(Some(0), false));
+    }
+
+    #[test]
     fn room_exit_requires_explicit_confirmation_and_escape_cancels() {
         let mut confirm = true;
         for (state, repeat, key) in [
@@ -2788,21 +2871,27 @@ mod tests {
     }
 
     #[test]
-    fn field_result_accepts_only_exit_keys_even_after_a_dnf() {
-        for key in [KeyCode::ArrowUp, KeyCode::ArrowLeft, KeyCode::KeyR] {
-            assert!(field_result_key(ElementState::Pressed, key).is_none());
-            assert!(field_result_key(ElementState::Released, key).is_none());
-        }
+    fn receipt_and_disconnect_use_distinct_keys() {
         for key in [
-            KeyCode::Escape,
-            KeyCode::Enter,
-            KeyCode::NumpadEnter,
+            KeyCode::ArrowUp,
+            KeyCode::ArrowLeft,
+            KeyCode::KeyR,
             KeyCode::Space,
+            KeyCode::Backspace,
         ] {
-            assert!(matches!(
-                field_result_key(ElementState::Pressed, key),
-                Some(Outcome::Finished)
-            ));
+            assert!(field_result_key(ElementState::Pressed, key).is_none());
+            assert!(!disconnect_key(ElementState::Pressed, key));
+        }
+        for key in [KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Escape] {
+            assert!(disconnect_key(ElementState::Pressed, key));
+            assert!(!disconnect_key(ElementState::Released, key));
+            assert_eq!(
+                matches!(
+                    field_result_key(ElementState::Pressed, key),
+                    Some(Outcome::Finished)
+                ),
+                key == KeyCode::Escape
+            );
             assert!(field_result_key(ElementState::Released, key).is_none());
         }
     }

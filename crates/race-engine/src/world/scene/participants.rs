@@ -36,6 +36,8 @@ impl Binding {
 /// A published observation overrides pose sampling only. It never writes to
 /// the local simulation, replays input or obtains a second race clock.
 pub(crate) struct Projection {
+    // Camera selection never reorders vehicles, item ownership or the receipt.
+    pub(super) observer: Option<(usize, bool, crate::RolloutFrame)>,
     pub(crate) primary: crate::RolloutFrame,
     pub(crate) finish_at_ms: Option<f64>,
     peers: Vec<[f64; 64]>,
@@ -743,7 +745,18 @@ pub(crate) fn project(
     view: u32,
     frames: &[crate::RolloutFrame],
     step: u32,
+    observer: Option<(usize, bool)>,
 ) -> Result<(), RuntimeError> {
+    let observer = match observer {
+        Some((index, fixed)) => Some((
+            index,
+            fixed,
+            *frames
+                .get(index)
+                .ok_or_else(|| error("Invalid observed driver"))?,
+        )),
+        None => None,
+    };
     let model = super::get_model(world, view).ok_or_else(|| error("Stale projected view"))?;
     crate::simulation::validate(world, model.session)?;
     let rigid = world
@@ -807,7 +820,17 @@ pub(crate) fn project(
     for (out, frame) in drafts.iter_mut().zip(frames) {
         *out = draft_flags(frame);
     }
+    let old_focus = model
+        .instance
+        .projection
+        .as_ref()
+        .and_then(|p| p.observer.as_ref().map(|o| o.0));
+    if old_focus != observer.as_ref().map(|o| o.0) {
+        model.instance.follow.reset();
+        model.instance.race_camera_frame.clear();
+    }
     let previous = model.instance.projection.replace(Projection {
+        observer,
         drafts,
         primary,
         peers,

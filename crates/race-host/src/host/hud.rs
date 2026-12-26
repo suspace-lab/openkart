@@ -132,7 +132,9 @@ struct UiHud {
     rank_sizes: BTreeMap<u32, [f64; 2]>,
     rank_board: Option<openkart_race_hud::rank::Board>,
     podium_names: Option<ui::podium_names::Bindings>,
+    team_boost: Option<ui::team_boost::Bindings>,
     room_notices: Option<ui::room_notice::Bindings>,
+    observer_nodes: Vec<(usize, u32)>,
     rank_team_nodes: Vec<(usize, u32)>,
     results: Option<ui::results::Bindings>,
     rank_layout: openkart_race_hud::rank::BoardLayout,
@@ -164,7 +166,9 @@ struct UiHud {
 }
 
 pub(crate) struct VehicleDashboard<'a> {
+    pub observer: bool,
     pub room_mode: Option<crate::RaceMode>,
+    pub primary_slot: usize,
     pub kart_items_by_seat: &'a [Option<u16>],
     pub item_mode: bool,
     pub animal_icon: Option<u16>,
@@ -210,11 +214,14 @@ pub(crate) struct ParticipantProgress {
     pub(crate) receipt: Option<[Option<u8>; 8]>,
     pub(crate) dnf: [bool; 8],
     pub(crate) teams: [u8; 8],
+    pub(crate) rider_name_positions: [Option<[f64; 2]>; 8],
     primary_slot: usize,
     pub(crate) scanned: Vec<Vec<f64>>,
     pub(crate) slot_lock: Option<openkart_race_hud::slots::SlotLockOverlay>,
     rows: Vec<ProgressRow>,
     markers: Vec<Option<MarkerPose>>,
+    observed_marker: Option<MarkerPose>,
+    observed_lap: Option<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -248,11 +255,14 @@ impl ParticipantProgress {
             receipt: None,
             dnf: [false; 8],
             teams: [0; 8],
+            rider_name_positions: [None; 8],
             primary_slot,
             scanned: vec![],
             slot_lock: None,
             rows: Vec::with_capacity(count),
             markers: Vec::new(),
+            observed_marker: None,
+            observed_lap: None,
         }
     }
 
@@ -289,6 +299,26 @@ impl ParticipantProgress {
             forward: f.forward,
             up: f.up,
         }));
+    }
+
+    /// Only swap the minimap poses. Rank rows and actor indices stay in grid order.
+    pub(crate) fn observe(&mut self, focus: usize, drivers: &[crate::RolloutFrame]) {
+        let Some(target) = drivers.get(focus) else {
+            return;
+        };
+        self.observed_lap = Some(target.lap);
+        if focus == 0 {
+            return;
+        }
+        let primary = &drivers[0];
+        if let Some(marker) = self.markers.get_mut(focus - 1).filter(|m| m.is_some()) {
+            self.observed_marker = marker.replace(MarkerPose {
+                position: primary.position,
+                right: primary.right,
+                forward: primary.forward,
+                up: primary.up,
+            });
+        }
     }
 
     /// Return driver ranks in grid order. Projected frames arrive camera-first.
@@ -627,6 +657,7 @@ impl HudRenderer {
         diagnostics: bool,
         participant_names: &[String],
     ) -> Result<Self, String> {
+        let observer = dashboard.observer;
         let item_mode = dashboard.item_mode;
         let story = dashboard.story.is_some();
         let stay = dashboard.story.is_some_and(|m| m.report.kind == "StayZone");
@@ -669,7 +700,10 @@ impl HudRenderer {
                 }
                 None => None,
             };
-            hud.boost = if item_mode || ui.hud.dashboard_owns_boost() || ui.hud.has_retained_boost()
+            hud.boost = if observer
+                || item_mode
+                || ui.hud.dashboard_owns_boost()
+                || ui.hud.has_retained_boost()
             {
                 None
             } else {
@@ -726,6 +760,12 @@ impl HudRenderer {
         self.ghost_markers = markers;
     }
 
+    pub(crate) fn toggle_rider_names(&mut self) {
+        if let Some(names) = self.ui.as_mut().and_then(|ui| ui.podium_names.as_mut()) {
+            names.toggle_names();
+        }
+    }
+
     pub(crate) fn prepare(
         &mut self,
         renderer: &mut BevyRenderer,
@@ -748,6 +788,16 @@ impl HudRenderer {
             finish.stage = openkart_race_hud::finish::FinishStage::Racing;
             finish.finish_at_ms.map(|start| ("retire", start))
         });
+        let winner = (self.room.native_pages && self.room.first_crossing == Some(true))
+            .then(|| {
+                let finish = presentation.finish.as_mut()?;
+                if finish.stage != openkart_race_hud::finish::FinishStage::Finish {
+                    return None;
+                }
+                finish.stage = openkart_race_hud::finish::FinishStage::Racing;
+                finish.finish_at_ms.map(|start| ("winner", start))
+            })
+            .flatten();
         let mut request_gauge_full = false;
         let gauge_full_revision = obs.gauge_full_after(self.last_gauge_full_revision);
         if let Some(start) = &mut self.classic_start {
@@ -765,7 +815,7 @@ impl HudRenderer {
             // presentation clock advances during the race-over action.
             self.room.page().is_none().then_some(("raceover", now))
         } else {
-            retire.or(lap_action)
+            retire.or(winner).or(lap_action)
         };
         for (name, scene) in &mut self.lap_scenes {
             scene.update_feedback(
@@ -819,12 +869,12 @@ impl HudRenderer {
             group: map.group_id,
             ghosts: &self.ghost_markers,
             tint: map.local_tint,
-            local: MarkerPose {
+            local: participant_progress.observed_marker.unwrap_or(MarkerPose {
                 position: obs.position,
                 right: obs.right,
                 forward: obs.forward,
                 up: obs.up,
-            },
+            }),
         });
         let boost = self.boost.as_ref().map(|boost| boost.group_id);
         // Surface retries can redraw the accepted frame without its interpolation remainder.

@@ -15,10 +15,6 @@ use std::{
     collections::VecDeque,
     io::Write,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicU8, Ordering},
-        Arc,
-    },
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -158,6 +154,9 @@ pub struct Rules {
     // Local display defaults. Never open paths supplied through rules or replay.
     #[serde(skip)]
     profile_names: Vec<Option<String>>,
+    /// Optional host-defined awards by finish rank. No implied server economy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    awards: Vec<Award>,
     #[serde(skip_serializing_if = "Option::is_none")]
     rider: Option<Rider>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -172,6 +171,8 @@ pub struct Rules {
 struct Rider {
     #[serde(skip_serializing_if = "Option::is_none")]
     nickname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guild: Option<String>,
     kart: Option<String>,
     character: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -184,7 +185,69 @@ struct Rider {
     flying_pet_id: Option<u16>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Award {
+    rp: Option<u32>,
+    lucci: Option<u32>,
+}
+
+impl Finish {
+    pub(crate) fn validate_details(&self, count: usize) -> Result<(), String> {
+        if (!self.details_by_seat.is_empty() && self.details_by_seat.len() != count)
+            || (self.perfect == Some(true) && self.winning_team.is_none())
+        {
+            return Err("Invalid room result details".into());
+        }
+        for d in &self.details_by_seat {
+            if let Some(guild) = &d.guild {
+                openkart_race_host::rider_nickname(guild)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Rules {
+    fn finish(&self, results: &openkart_race_host::authority::Results) -> Finish {
+        let mut result = Finish::from(results);
+        result.details_by_seat =
+            self.result_details(results.manifest.roster.entries().len(), &result.ranked);
+        result
+    }
+
+    fn result_details(
+        &self,
+        count: usize,
+        ranked: &[Event],
+    ) -> Vec<openkart_race_host::ResultDetail> {
+        let mut details: Vec<_> = (0..count)
+            .map(|seat| openkart_race_host::ResultDetail {
+                guild: self
+                    .rider_at(seat)
+                    .and_then(|r| r.guild.as_deref())
+                    .map(str::trim)
+                    .filter(|g| !g.is_empty())
+                    .map(str::to_owned),
+                ..Default::default()
+            })
+            .collect();
+        for event in ranked {
+            if let Some(award) = event
+                .rank
+                .checked_sub(1)
+                .and_then(|i| self.awards.get(i as usize))
+            {
+                let detail = &mut details[event.slot as usize];
+                detail.rp = award.rp;
+                detail.lucci = award.lucci;
+            }
+        }
+        if details.iter().all(|d| d == &Default::default()) {
+            details.clear();
+        }
+        details
+    }
     pub fn mode(&self) -> RaceMode {
         RaceMode::grid(self.items.is_some(), self.teams.is_some())
     }
@@ -220,6 +283,14 @@ impl Rules {
     fn validate_grid(&self, count: u8) -> Result<(), String> {
         if !(2..=8).contains(&count) {
             return Err("Expected 2–8 driving seats".into());
+        }
+        if self.awards.len() > usize::from(count) {
+            return Err("More awards than room seats".into());
+        }
+        for seat in 0..usize::from(count) {
+            if let Some(guild) = self.rider_at(seat).and_then(|r| r.guild.as_deref()) {
+                openkart_race_host::rider_nickname(guild)?;
+            }
         }
         if self.profile_names.len() > usize::from(count) {
             return Err("Seat profile outside the room grid".into());
@@ -261,7 +332,7 @@ impl Rules {
     fn rider_at(&self, slot: usize) -> Option<&Rider> {
         self.riders
             .as_ref()
-            .map(|rows| &rows[slot])
+            .and_then(|rows| rows.get(slot))
             .or(self.rider.as_ref())
     }
 
@@ -1073,6 +1144,7 @@ fn serve(
                     link.send(Reliable::Lobby {
                         ready: loaded,
                         total: n,
+                        remaining_ms: (m.limits.loading_steps - now as u32) * m.rules.tick_ms,
                     });
                 }
             }
@@ -1275,11 +1347,12 @@ fn serve(
     );
     let results = a.pending().ok_or("missing result")?;
 
-    let receipt = store.commit(results.clone())?;
-    if receipt != store.commit(results)? {
+    let result = rules.finish(&results);
+    let receipt = store.commit_room(results.clone(), &result)?;
+    if receipt != store.commit_room(results, &result)? {
         return Err("duplicate settlement".into());
     }
-    let result = Finish::from(a.acknowledge(receipt)?.results());
+    a.acknowledge(receipt)?;
     println!("result={}", serde_json::to_string(&result)?);
     for l in links.iter().flatten().chain(&watch) {
         l.send(Reliable::Result(result.clone()));
@@ -1334,20 +1407,23 @@ enum ClientMode {
     Native(native::Output),
 }
 
-const NO_LOBBY: u8 = u8::MAX;
+// Publish a single read-only snapshot to the desktop. The timer belongs to
+// the room, even for a spectator joining after the room was created.
+type LobbyState = tokio::sync::watch::Sender<Option<(u8, Instant)>>;
 
 struct Lobby {
     count: u8,
-    published: Option<Arc<AtomicU8>>,
+    published: Option<LobbyState>,
 }
 
 impl Lobby {
-    fn report(&self, ready: u8, total: u8) -> Outcome<()> {
-        if total != self.count || ready > total {
+    fn report(&self, ready: u8, total: u8, remaining_ms: u32) -> Outcome<()> {
+        let remaining = Duration::from_millis(u64::from(remaining_ms));
+        if total != self.count || ready > total || remaining > TICK * LIMITS.loading_steps {
             return Err("invalid room loading status".into());
         }
         if let Some(published) = &self.published {
-            published.store(ready, Ordering::Relaxed);
+            published.send_replace(Some((ready, Instant::now() + remaining)));
         } else {
             println!("ready={ready}/{total}");
         }
@@ -1356,7 +1432,7 @@ impl Lobby {
 
     fn started(&self) {
         if let Some(published) = &self.published {
-            published.store(NO_LOBBY, Ordering::Relaxed);
+            published.send_replace(None);
         }
     }
 }
@@ -1477,10 +1553,13 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
     loop {
         while let Some(msg) = l.poll() {
             match msg {
-                Reliable::Lobby { ready, total } if clock.is_none() => {
-                    lobby.report(ready, total)?
-                }
+                Reliable::Lobby {
+                    ready,
+                    total,
+                    remaining_ms,
+                } if clock.is_none() => lobby.report(ready, total, remaining_ms)?,
                 Reliable::Start { first, go } => {
+                    lobby.started();
                     println!("start first={first} go={go}");
                     clock = Some(Instant::now())
                 }
@@ -1690,9 +1769,11 @@ fn follow(
                         d.applied(seat, step, reloading, &commands);
                     }
                 }
-                Reliable::Lobby { ready, total } if start.is_none() => {
-                    lobby.report(ready, total)?
-                }
+                Reliable::Lobby {
+                    ready,
+                    total,
+                    remaining_ms,
+                } if start.is_none() => lobby.report(ready, total, remaining_ms)?,
                 Reliable::Start { first, go } => {
                     lobby.started();
                     start = Some((first, go));
@@ -1932,6 +2013,7 @@ mod tests {
         let dir = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
         let path = dir.clone();
         let (tx, rx) = std::sync::mpsc::channel();
+        let source = Source::legacy(&data);
         let server = std::thread::spawn(move || {
             serve(
                 &Rules::default(),
@@ -1945,13 +2027,13 @@ mod tests {
         });
         let addr = rx.recv_timeout(Duration::from_secs(60))?;
         let rt = runtime()?;
-        let mut p = crate::m3::load()?;
+        let watch = Invite::load(&dir.join("watch.json"))?;
+        let race = RaceId(watch.race);
+        let (_, a) = prepare(&Rules::default(), source, "village_R01", watch.count, race)?;
         let mut peers = vec![];
         for name in ["1", "2", "watch"] {
-            let inv: Invite =
-                serde_json::from_slice(&std::fs::read(dir.join(format!("{name}.json")))?)?;
-            let race = RaceId(inv.race);
-            let a = build(&mut p, 2, race)?;
+            let inv = Invite::load(&dir.join(format!("{name}.json")))?;
+            assert_eq!(inv.race, race.0);
             let h = Hello {
                 predict_grid: false,
                 render_grid: false,
@@ -1967,10 +2049,31 @@ mod tests {
                 h,
             ))?);
         }
-        let race =
-            RaceId(serde_json::from_slice::<Invite>(&std::fs::read(dir.join("watch.json"))?)?.race);
         let mut baseline = false;
-        let mut attacked = false;
+        let mut attempted = false;
+        // Shared-world rooms send periodic reliable baselines instead of
+        // datagrams. Exercise the same spectator restriction on either path.
+        let mut inspect = |i: usize, link: &Link, s: &NetworkSnapshot, full: bool| -> Outcome<()> {
+            assert_eq!(s.cars.len(), 2);
+            assert!(s.cars.iter().all(|c| c.2 == 0));
+            if i == 2 {
+                assert_eq!((s.owner, s.held), (0, 0));
+                assert!(s.history.is_empty() && s.ahead.is_none());
+                if baseline {
+                    let t = s.end + 5;
+                    link.datagram(encode(
+                        race,
+                        &Inputs {
+                            participant: 1,
+                            rows: vec![(t, u64::from(t) + 1, Controls::default())],
+                        },
+                    )?);
+                    attempted = true;
+                }
+                baseline |= full;
+            }
+            Ok(())
+        };
         let mut results = vec![None; 3];
         let until = Instant::now() + Duration::from_secs(20);
         while results.iter().any(Option::is_none) {
@@ -1978,37 +2081,18 @@ mod tests {
             for (i, (_, link, _)) in peers.iter_mut().enumerate() {
                 while let Some(m) = link.poll() {
                     match m {
-                        Reliable::Baseline(s) if i == 2 => {
-                            assert_eq!(s.cars.len(), 2);
-                            assert_eq!((s.owner, s.held), (0, 0));
-                            assert!(s.history.is_empty() && s.ahead.is_none());
-                            baseline = true;
-                        }
+                        Reliable::Baseline(s) => inspect(i, link, &s, true)?,
                         Reliable::Result(r) => results[i] = Some(r),
                         _ => (),
                     }
                 }
                 while let Some(b) = link.packet() {
-                    let s: NetworkSnapshot = decode(race, &b)?;
-                    assert!(s.cars.iter().all(|c| c.2 == 0));
-                    if i == 2 && baseline {
-                        assert_eq!((s.owner, s.held), (0, 0));
-                        assert!(s.history.is_empty() && s.ahead.is_none());
-                        let t = s.end + 5;
-                        link.datagram(encode(
-                            race,
-                            &Inputs {
-                                participant: 1,
-                                rows: vec![(t, u64::from(t) + 1, Controls::default())],
-                            },
-                        )?);
-                        attacked = true;
-                    }
+                    inspect(i, link, &decode(race, &b)?, false)?;
                 }
             }
             sleep(Duration::from_millis(2));
         }
-        assert!(attacked);
+        assert!(attempted);
         assert!(results.iter().all(|r| r == &results[0]));
         assert_eq!(results[0].as_ref().unwrap().dnf, [1, 2]);
         for (_, link, _) in &peers {

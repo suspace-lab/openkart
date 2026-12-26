@@ -3,6 +3,7 @@
 use super::{Action, FieldStatus};
 use crate::{FrameObservation, Race, RolloutFrame};
 use openkart_race_hud::orchestrator::RaceResults;
+use std::time::{Duration, Instant};
 
 /// Frames stay in starting order. A receipt lists the final rank at each
 /// slot, with None for a driver who did not finish.
@@ -26,6 +27,10 @@ pub trait RaceFeed: Send + Sync {
     }
     /// Count only ready drivers, never spectators.
     fn lobby_ready(&self) -> Option<(u8, u8)> {
+        None
+    }
+    /// Host loading budget, if the room has published its deadline.
+    fn lobby_remaining(&self) -> Option<Duration> {
         None
     }
     fn item_teams(&self) -> bool;
@@ -84,7 +89,7 @@ pub(crate) struct Subscription {
     pub count: usize,
     pub slot: Option<usize>,
     held: Action,
-    started: bool,
+    started: Option<Instant>,
     last: Option<u32>,
     pub drifting: bool,
     pub status: FieldStatus,
@@ -232,7 +237,7 @@ impl Race {
             count,
             slot,
             held: Action::default(),
-            started: false,
+            started: None,
             last: None,
             drifting: false,
             status: FieldStatus::default(),
@@ -278,6 +283,13 @@ impl Subscription {
         self.source.lobby_ready()
     }
 
+    pub(crate) fn waiting_seconds(&self) -> Option<u32> {
+        if !self.waiting() {
+            return None;
+        }
+        waiting_seconds(self.started?.elapsed(), self.source.lobby_remaining()?)
+    }
+
     pub fn resume_during_mount(&mut self) -> Result<(), String> {
         if self.slot.is_some() && self.source.reconnecting() {
             self.start()?;
@@ -286,9 +298,9 @@ impl Subscription {
     }
 
     pub fn start(&mut self) -> Result<(), String> {
-        if !self.started {
+        if self.started.is_none() {
             self.source.start()?;
-            self.started = true;
+            self.started = Some(Instant::now());
         }
         Ok(())
     }
@@ -312,7 +324,7 @@ impl Subscription {
     }
 
     pub fn request_reset(&mut self, input: &mut super::live::DrivingInput) -> Result<bool, String> {
-        if self.slot.is_none() || !self.started {
+        if self.slot.is_none() || self.started.is_none() {
             return Ok(false);
         }
         // Keep earlier key transitions ahead of this request, even when
@@ -405,6 +417,12 @@ impl Subscription {
     }
 }
 
+// The local delay gates the message, not the deadline. A late join must
+// not grant the room another full loading window.
+fn waiting_seconds(waited: Duration, remaining: Duration) -> Option<u32> {
+    (waited.as_millis() > 9_000).then(|| remaining.as_millis().div_ceil(1000) as u32)
+}
+
 fn validate_receipt(ranks: &[Option<u8>], frames: &[RolloutFrame]) -> Result<(), String> {
     let mut ordered: Vec<_> = ranks.iter().flatten().copied().collect();
     ordered.sort_unstable();
@@ -479,6 +497,21 @@ impl FrameObservation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waiting_countdown_only_appears_after_nine_seconds_and_uses_the_host_budget() {
+        let left = Duration::from_millis(2_001);
+        for ms in [8_999, 9_000] {
+            assert_eq!(waiting_seconds(Duration::from_millis(ms), left), None);
+        }
+        let waited = Duration::from_millis(9_001);
+        for (ms, second) in [(2_001, 3), (2_000, 2), (1, 1), (0, 0)] {
+            assert_eq!(
+                waiting_seconds(waited, Duration::from_millis(ms)),
+                Some(second)
+            );
+        }
+    }
 
     #[test]
     fn content_projection_replaces_mini_boost_feedback_even_at_the_same_step() {

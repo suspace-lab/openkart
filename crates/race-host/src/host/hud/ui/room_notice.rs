@@ -8,13 +8,15 @@ use openkart_race_hud::{
 
 const ROOTS: [&str; 3] = [
     "stage_/mqReady",
-    "dialog2_/confirmReadyStageOut",
+    "stage_/common",
     "dialog2_/customMessageBox",
 ];
 const WAITING: &str = "room.notice.waiting";
 const LEAVE: &str = "room.notice.leave";
 const DISCONNECTED: &str = "room.notice.disconnected";
 const WAITING_TEXT: &str = "room.notice.waiting.text";
+const COUNTDOWN: &str = "room.notice.waiting.countdown";
+const LEAVE_CAPTION: &str = "room.notice.leave.caption";
 const LEAVE_TEXT: &str = "room.notice.leave.text";
 const LEAVE_OK: &str = "room.notice.leave.ok";
 const LEAVE_CANCEL: &str = "room.notice.leave.cancel";
@@ -25,6 +27,7 @@ const DISCONNECTED_OK: &str = "room.notice.disconnected.ok";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RoomNotice {
     Waiting,
+    WaitingForDrivers(u32),
     Leave,
     Disconnected,
 }
@@ -74,7 +77,9 @@ pub(super) fn windows(client: &mut Client<'_>) -> Result<[Value; 3], String> {
     let waiting_text = text("#sb(ssWaiting)")?;
     let leave_text = text("#sb(gameOutWarning)")?;
     let disconnect_text = text("#sb(disconnectError)")?;
-    let title = text("#sb(notice)")?;
+    let countdown = text("#sb(waitingForOtherPlayers)")?;
+    let leave_title = text("#sb(notice)")?;
+    let disconnect_title = text("#sb(communicationErrorCaption)")?;
     let ok = text("#sb(ok)")?;
     let cancel = text("#sb(cancel)")?;
 
@@ -94,38 +99,84 @@ pub(super) fn windows(client: &mut Client<'_>) -> Result<[Value; 3], String> {
         waiting_text,
     );
 
-    let mut leave = load(client, &format!("{}/mq_dialog.bml", ROOTS[1]))?;
-    for (key, name, value) in [
-        ("textLabel", LEAVE_TEXT, leave_text),
-        ("ok", LEAVE_OK, ok),
-        ("cancel", LEAVE_CANCEL, cancel),
-    ] {
-        bind_text(
-            find_xml_mut(&mut leave, key).ok_or("Missing leave dialog control")?,
-            name,
-            "text",
-            value,
-        );
-    }
+    // The delayed race-stage timer is drawn separately from the ready-room
+    // status. Anchor its original (10, 575) position to the 600-high frame.
+    waiting["children"]
+        .as_array_mut()
+        .ok_or("Missing waiting container")?
+        .push(json!({
+            "name": "Label", "text": "", "children": [],
+            "attributes": [
+                {"name": "name", "value": COUNTDOWN},
+                {"name": "leftTopWH", "value": "10 0 600 25"},
+                {"name": "align", "value": "bottom"},
+                {"name": "textRender", "value": "outline16"},
+                {"name": "textColor", "value": "white"},
+                {"name": "textColor2", "value": "black"},
+                {"name": "text", "value": countdown},
+                {"name": "literalText", "value": "true"}
+            ]
+        }));
 
-    let mut disconnected = load(client, &format!("{}/mq_dialog@zz.bml", ROOTS[2]))?;
-    let caption =
-        find_xml_mut(&mut disconnected, "captionWnd").ok_or("Missing disconnect dialog caption")?;
-    bind_text(caption, DISCONNECTED_CAPTION, "caption", title);
-    for (key, name, value) in [
-        ("textLabel", DISCONNECTED_TEXT, disconnect_text),
-        ("okButton", DISCONNECTED_OK, ok),
+    let dialog = load(client, &format!("{}/mq_dialog@zz.bml", ROOTS[2]))?;
+    // Resolve the pack's primary button frame before localizing and assigning
+    // unique action names to the two instances of the same dialog.
+    let packet = json!({
+        "dialect": "Monocoque",
+        "root": dialog,
+        "theme": load(client, "gui_/monocoque/config.bml")?,
+    });
+    let mut compiled = openkart_native_ui::dialect::template(
+        &serde_json::to_vec(&packet).map_err(|e| e.to_string())?,
+    )?;
+    let dialog = compiled
+        .get_mut("tree")
+        .ok_or("Missing themed room dialog")?
+        .take();
+    let mut leave = dialog.clone();
+    let mut disconnected = dialog;
+    for (window, heading, body, button) in [
+        (
+            &mut leave,
+            (LEAVE_CAPTION, leave_title),
+            (LEAVE_TEXT, leave_text),
+            LEAVE_OK,
+        ),
+        (
+            &mut disconnected,
+            (DISCONNECTED_CAPTION, disconnect_title),
+            (DISCONNECTED_TEXT, disconnect_text),
+            DISCONNECTED_OK,
+        ),
     ] {
+        let caption = find_xml_mut(window, "captionWnd").ok_or("Missing room dialog caption")?;
+        bind_text(caption, heading.0, "caption", heading.1);
+        let confirm = button == LEAVE_OK;
+        if confirm {
+            set(
+                find_xml_mut(caption, "iconPanel").ok_or("Missing warning icon")?,
+                "texture",
+                "대화상자경고",
+            );
+        }
         bind_text(
-            find_xml_mut(caption, key).ok_or("Missing disconnect dialog control")?,
-            name,
+            find_xml_mut(caption, "textLabel").ok_or("Missing dialog text")?,
+            body.0,
             "text",
-            value,
+            body.1,
         );
-    }
-    for key in ["cancelButton", "errorButton"] {
+        let accept = find_xml_mut(caption, "okButton").ok_or("Missing confirmation button")?;
+        bind_text(accept, button, "text", ok);
+        set(accept, "adjust", if confirm { "-75 0" } else { "0 0" });
+        let dismiss = find_xml_mut(caption, "cancelButton").ok_or("Missing cancel button")?;
+        if confirm {
+            bind_text(dismiss, LEAVE_CANCEL, "text", cancel);
+            set(dismiss, "adjust", "75 0");
+        } else {
+            set(dismiss, "visible", "false");
+        }
         set(
-            find_xml_mut(caption, key).ok_or("Missing disconnect dialog button")?,
+            find_xml_mut(caption, "errorButton").ok_or("Missing error button")?,
             "visible",
             "false",
         );
@@ -141,6 +192,9 @@ pub(super) fn windows(client: &mut Client<'_>) -> Result<[Value; 3], String> {
 
 pub(in crate::host::hud) struct Bindings {
     windows: [(u32, RoomNotice); 3],
+    waiting_text: u32,
+    countdown: u32,
+    countdown_prefix: String,
     leave_ok: u32,
     leave_cancel: u32,
     disconnect_ok: u32,
@@ -157,9 +211,9 @@ impl Bindings {
             .ok_or("Missing room notice nodes")?;
         for row in rows.iter_mut() {
             let (field, action) = match row_attr(row, "name") {
-                Some(DISCONNECTED_CAPTION) => ("caption", false),
+                Some(LEAVE_CAPTION | DISCONNECTED_CAPTION) => ("caption", false),
                 Some(LEAVE_OK | LEAVE_CANCEL | DISCONNECTED_OK) => ("text", true),
-                Some(WAITING_TEXT | LEAVE_TEXT | DISCONNECTED_TEXT) => ("text", false),
+                Some(COUNTDOWN | WAITING_TEXT | LEAVE_TEXT | DISCONNECTED_TEXT) => ("text", false),
                 _ => continue,
             };
             let text = row_attr(row, field).unwrap_or_default().to_owned();
@@ -171,12 +225,17 @@ impl Bindings {
                     }
                 }
             }
+            let glyphs = if row_attr(row, "name") == Some(COUNTDOWN) {
+                format!("{text} 0123456789")
+            } else {
+                text.clone()
+            };
             let (font, metrics) = row_attr(row, "textRender")
                 .into_iter()
                 .chain(["default", "outline"])
                 .find_map(|font| {
                     fonts
-                        .text_metrics(font, &text)
+                        .text_metrics(font, &glyphs)
                         .map(|m| (font.to_owned(), m))
                 })
                 .ok_or_else(|| format!("Missing font for room notice {text}"))?;
@@ -202,6 +261,14 @@ impl Bindings {
                 (node(LEAVE)?, RoomNotice::Leave),
                 (node(DISCONNECTED)?, RoomNotice::Disconnected),
             ],
+            waiting_text: node(WAITING_TEXT)?,
+            countdown: node(COUNTDOWN)?,
+            countdown_prefix: rows
+                .iter()
+                .find(|row| row_attr(row, "name") == Some(COUNTDOWN))
+                .and_then(|row| row_attr(row, "text"))
+                .ok_or("Missing countdown text")?
+                .to_owned(),
             leave_ok: node(LEAVE_OK)?,
             leave_cancel: node(LEAVE_CANCEL)?,
             disconnect_ok: node(DISCONNECTED_OK)?,
@@ -236,6 +303,22 @@ impl Bindings {
         layout: &DisplayLayout,
         pending: &mut HashMap<(u32, &'static str), String>,
     ) {
+        let countdown = if let Some(RoomNotice::WaitingForDrivers(seconds)) = notice {
+            let text = format!("{} {seconds}", self.countdown_prefix);
+            for field in ["text", "displayText", "layoutText"] {
+                pending.insert((self.countdown, field), text.clone());
+            }
+            true
+        } else {
+            false
+        };
+        pending.insert((self.waiting_text, "visible"), (!countdown).to_string());
+        pending.insert((self.countdown, "visible"), countdown.to_string());
+        let notice = if countdown {
+            Some(RoomNotice::Waiting)
+        } else {
+            notice
+        };
         for (node, kind) in self.windows {
             pending.insert((node, "visible"), (notice == Some(kind)).to_string());
             if notice == Some(kind) {
@@ -258,6 +341,9 @@ mod tests {
         ];
         let bindings = Bindings {
             windows: [(1, notices[0]), (2, notices[1]), (3, notices[2])],
+            waiting_text: 7,
+            countdown: 8,
+            countdown_prefix: "Waiting".into(),
             leave_ok: 4,
             leave_cancel: 5,
             disconnect_ok: 6,
@@ -272,7 +358,7 @@ mod tests {
             let mut pending = HashMap::new();
             let layout = DisplayLayout::from_metrics([960, 600], 1., [800., 600.], true);
             bindings.patch(active, &layout, &mut pending);
-            assert_eq!(pending.len(), 3 + usize::from(active.is_some()));
+            assert_eq!(pending.len(), 5 + usize::from(active.is_some()));
             for (node, kind) in bindings.windows {
                 if active == Some(kind) {
                     assert_eq!(pending[&(node, "windowRect")], "0 0 960 600");
@@ -283,6 +369,19 @@ mod tests {
                 );
             }
         }
+        let mut pending = HashMap::new();
+        let layout = DisplayLayout::from_metrics([960, 600], 1., [800., 600.], true);
+        bindings.patch(
+            Some(RoomNotice::WaitingForDrivers(27)),
+            &layout,
+            &mut pending,
+        );
+        assert_eq!(pending[&(1, "visible")], "true");
+        assert_eq!(pending[&(7, "visible")], "false");
+        assert_eq!(pending[&(8, "visible")], "true");
+        assert_eq!(pending[&(8, "text")], "Waiting 27");
+        bindings.patch(Some(RoomNotice::Leave), &layout, &mut pending);
+        assert_eq!(pending[&(8, "visible")], "false");
         assert_eq!(bindings.action(RoomNotice::Waiting, 4), None);
         assert_eq!(bindings.action(RoomNotice::Disconnected, 5), None);
         assert_eq!(
@@ -307,6 +406,33 @@ mod tests {
         let label = find_xml_mut(&mut waiting, WAITING_TEXT).unwrap();
         assert_eq!(xml_attr(label, "leftTopWH"), Some("800 0 150 50"));
         assert_eq!(xml_attr(label, "text"), Some("游戏正在准备中…"));
+        for (window, id, field, value) in [
+            (&mut waiting, COUNTDOWN, "text", "等待其他车手"),
+            (&mut leave, LEAVE_CAPTION, "caption", "提示"),
+            (
+                &mut disconnected,
+                DISCONNECTED_CAPTION,
+                "caption",
+                "通信出错",
+            ),
+        ] {
+            assert_eq!(
+                xml_attr(find_xml_mut(window, id).unwrap(), field),
+                Some(value)
+            );
+        }
+        for (id, field, value) in [
+            ("iconPanel", "texture", "대화상자경고"),
+            (LEAVE_OK, "adjust", "-75 0"),
+            (LEAVE_OK, "frame", "DefaultFocusedButton"),
+            (LEAVE_CANCEL, "adjust", "75 0"),
+            ("errorButton", "visible", "false"),
+        ] {
+            assert_eq!(
+                xml_attr(find_xml_mut(&mut leave, id).unwrap(), field),
+                Some(value)
+            );
+        }
         let label = find_xml_mut(&mut leave, LEAVE_TEXT).unwrap();
         assert_eq!(xml_attr(label, "text"), Some("确定要离开队友退出房间吗"));
         let cancel = find_xml_mut(&mut leave, LEAVE_CANCEL).unwrap();

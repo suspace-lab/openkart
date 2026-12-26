@@ -216,6 +216,22 @@ fn only_authenticated_peers_get_details_and_rejections_preserve_retries() -> Out
 }
 
 #[test]
+fn lobby_reports_require_the_remaining_loading_budget() -> Outcome<()> {
+    let race = RaceId(7);
+    let message = Reliable::Lobby {
+        ready: 1,
+        total: 2,
+        remaining_ms: 9_001,
+    };
+    assert_eq!(decode::<Reliable>(race, &encode(race, &message)?)?, message);
+    let missing = json!([VERSION, 7, {"Lobby": {"ready": 1, "total": 2}}]);
+    assert!(decode::<Reliable>(race, &serde_json::to_vec(&missing)?)
+        .unwrap_err()
+        .contains("remaining_ms"));
+    Ok(())
+}
+
+#[test]
 fn python_round_trips_unsigned_ids_and_rule_vector() -> Outcome<()> {
     let race = RaceId(9_007_199_254_740_993);
     let mut m = manifest();
@@ -228,7 +244,7 @@ import hashlib, json, sys
 def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
 version, race, agreement = json.loads(sys.argv[1])
-assert version == 3 and race == 2**53 + 1
+assert version == 4 and race == 2**53 + 1
 assert agreement['roster'][0][0] == 2**64 - 1
 digest = hashlib.sha256(b'openkart.match/1\0' + encode(agreement['rules'])).digest()
 assert list(digest) == agreement['rules_digest']

@@ -172,6 +172,7 @@ pub enum AudioEvent {
     Lap,
     FinalLap,
     Finish,
+    RoomCrossing { first: bool },
     FinishCount,
     DriftStart,
     DriftStop,
@@ -248,7 +249,13 @@ impl AudioDirector {
             }
         }
         if frame.finished && !self.prev_finished && !frame.retired {
-            events.push(AudioEvent::Finish);
+            events.push(
+                frame
+                    .room_first_crossing
+                    .map_or(AudioEvent::Finish, |first| AudioEvent::RoomCrossing {
+                        first,
+                    }),
+            );
         }
         // Teams may settle several seconds after this car crossed the line.
         if frame.finished && !self.result_played {
@@ -638,6 +645,8 @@ enum ClipKind {
     Lap,
     FinalLap,
     Finish,
+    RoomWinner,
+    RoomFinish,
     FinishCount,
     Motor,
     Drift,
@@ -738,6 +747,7 @@ impl EncodedBank {
             false
         });
         let mut clips = Vec::new();
+        let original_room = client.is_p3563();
         let mut queue = |kind, path: Option<&str>| {
             if let Some(path) = path {
                 if let Some(bytes) = read_audio(client, path, &mut bank.issues) {
@@ -767,6 +777,10 @@ impl EncodedBank {
             (ClipKind::Reset, paths.reset.as_deref()),
         ] {
             queue(kind, path);
+        }
+        if original_room {
+            queue(ClipKind::RoomWinner, Some("sound_/bgm/main/game_win.ogg"));
+            queue(ClipKind::RoomFinish, Some("sound_/bgm/main/game_end.ogg"));
         }
         for (kind, path) in state_audio_paths(&entries, engine) {
             queue(kind, path.as_deref());
@@ -1400,6 +1414,19 @@ impl AudioOutput {
             AudioEvent::Lap => self.play_clip(ClipKind::Lap, fx),
             AudioEvent::FinalLap => self.play_clip(ClipKind::FinalLap, fx),
             AudioEvent::Finish => self.play_clip(ClipKind::Finish, fx),
+            AudioEvent::RoomCrossing { first } => {
+                let kind = if first {
+                    ClipKind::RoomWinner
+                } else {
+                    ClipKind::RoomFinish
+                };
+                if let Some(clip) = self.bank.clip(kind) {
+                    stop_player(&mut self.bgm);
+                    self.bgm = Some(new_clip_player(&self.music_mixer, clip, config.bgm_gain()));
+                } else {
+                    self.play_clip(ClipKind::Finish, fx);
+                }
+            }
             AudioEvent::FinishCount => self.play_clip(ClipKind::FinishCount, fx),
             AudioEvent::WrongWay(active) => {
                 stop_player(&mut self.wrong_way);
@@ -2514,6 +2541,28 @@ mod tests {
             director.frame(&frame),
             [AudioEvent::Retry, AudioEvent::FinishCount]
         );
+    }
+
+    #[test]
+    fn direct_crossing_uses_one_authored_cue_before_the_result_music() {
+        for first in [true, false] {
+            let mut director = AudioDirector::default();
+            let mut frame = AudioFrame {
+                finished: true,
+                room_first_crossing: Some(first),
+                ..Default::default()
+            };
+            assert_eq!(
+                director.frame(&frame),
+                vec![AudioEvent::RoomCrossing { first }]
+            );
+            assert!(director.frame(&frame).is_empty());
+            frame.finish_outcome = Some(FinishOutcome::MissedTarget);
+            assert_eq!(
+                director.frame(&frame),
+                vec![AudioEvent::ResultMusic(FinishOutcome::MissedTarget)]
+            );
+        }
     }
 
     #[test]

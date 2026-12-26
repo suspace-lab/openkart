@@ -97,6 +97,9 @@ impl RaceFeed for Connection {
     fn lobby_ready(&self) -> Option<(u8, u8)> {
         self.0.lobby_ready()
     }
+    fn lobby_remaining(&self) -> Option<std::time::Duration> {
+        self.0.lobby_remaining()
+    }
 
     fn nicknames(&self) -> &[String] {
         self.0.nicknames()

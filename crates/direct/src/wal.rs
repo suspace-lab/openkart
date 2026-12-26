@@ -83,6 +83,7 @@ impl Wal {
                     .map_err(|e| format!("Incompatible WAL record: {e}"))?;
                 p.manifest.check_rules()?;
                 let roster = p.manifest.roster(RaceId(p.race))?;
+                p.result.validate_details(roster.entries().len())?;
                 let teams = TeamScore::from_ranked_slots(
                     &roster,
                     p.manifest.rules.items.is_some(),
@@ -121,12 +122,23 @@ impl Wal {
         Ok(hash)
     }
     pub fn commit(&mut self, r: Arc<Results>) -> Outcome<Receipt> {
+        let result = Finish::from(r.as_ref());
+        self.commit_room(r, &result)
+    }
+
+    pub(crate) fn commit_room(&mut self, r: Arc<Results>, result: &Finish) -> Outcome<Receipt> {
         if self.poisoned {
             return Err("reopen WAL after failed write".into());
         }
         // Check team standings before writing either part of the record.
         let receipt = MemoryResults::default().commit(r.clone())?;
-        let p = Pending::from(r.as_ref());
+        let mut p = Pending::from(r.as_ref());
+        result.validate_details(r.manifest.roster.entries().len())?;
+        p.result.details_by_seat.clone_from(&result.details_by_seat);
+        p.result.perfect = result.perfect;
+        if &p.result != result {
+            return Err("Room result disagrees with authority".into());
+        }
         p.manifest.check_rules()?;
         if let Some(old) = self.records.get(&p.race) {
             if old != &p {
@@ -193,6 +205,8 @@ mod tests {
                         best_rank: Some(2),
                     },
                 ],
+                perfect: None,
+                details_by_seat: vec![],
                 winning_team: Some(1),
             },
             passes: vec![([0; 3], true); 3],

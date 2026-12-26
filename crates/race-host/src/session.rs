@@ -31,9 +31,23 @@ pub const SCHEMA: &str = "openkart.drive/1";
 pub const DISTANCES: [f64; 4] = [10., 25., 50., 100.];
 pub const WIDTH: usize = 32 + 4 * DISTANCES.len();
 
+/// Public result fields, indexed by original grid seat. None means unreported.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResultDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guild: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rp: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lucci: Option<u32>,
+}
+
 /// Public room data for the camera driver, in the authority's scoring order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FieldStatus {
+    pub perfect: Option<bool>,
+    pub details_by_seat: Vec<ResultDetail>,
     /// Elapsed whole seconds of the room's active finish window.
     pub finish_count_second: Option<u32>,
     /// Confirmed drafting state for the listener. Vehicle frames may predict it.

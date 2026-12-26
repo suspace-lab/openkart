@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn result_awards_follow_rank_but_guilds_stay_with_the_original_seat() -> Outcome<()> {
+    let rules: Rules = serde_json::from_str(
+        r#"{"riders":[{"guild":" A "},{},{"guild":"B"}],"awards":[{"rp":0,"lucci":21},{"rp":4}]}"#,
+    )?;
+    rules.validate_grid(3)?;
+    let winner = Event {
+        id: 1,
+        step: 1,
+        slot: 2,
+        gate: 0,
+        lap: 1,
+        time_ms: 2.,
+        rank: 1,
+    };
+    let order = [
+        winner,
+        Event {
+            slot: 1,
+            rank: 2,
+            ..winner
+        },
+    ];
+    let rows = rules.result_details(3, &order);
+    assert_eq!(rows[0].guild.as_deref(), Some("A"));
+    assert_eq!(rows[0].rp, None);
+    assert_eq!(rows[1].rp, Some(4));
+    assert_eq!(rows[1].lucci, None);
+    assert_eq!(rows[2].guild.as_deref(), Some("B"));
+    assert_eq!((rows[2].rp, rows[2].lucci), (Some(0), Some(21)));
+    assert!(Rules::default().result_details(3, &order).is_empty());
+    assert!(rules.validate_grid(4).is_err());
+    Ok(())
+}
+
+#[test]
 fn seat_profiles_only_supply_invitation_names() -> Outcome<()> {
     let root = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
     std::fs::create_dir(&root)?;
@@ -452,7 +487,7 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
         history: vec![],
     };
     let mut client = NativeClient {
-        lobby_ready: Arc::new(AtomicU8::new(NO_LOBBY)),
+        lobby_ready: watch::Sender::new(None),
         rules: Default::default(),
         nicknames: Vec::new(),
         manifest: Default::default(),
@@ -471,12 +506,18 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
         published: Some(client.lobby_ready.clone()),
     };
     assert_eq!(client.lobby_ready(), None);
-    lobby.report(1, 2)?;
+    assert_eq!(client.lobby_remaining(), None);
+    lobby.report(1, 2, 37_000)?;
+    assert!(client.lobby_remaining().unwrap() <= Duration::from_secs(37));
+    assert!(lobby.report(1, 2, u32::MAX).is_err());
     assert_eq!(client.lobby_ready(), Some((1, 2)));
-    assert!(lobby.report(3, 2).is_err());
-    assert!(lobby.report(1, 4).is_err());
+    assert!(lobby.report(3, 2, 1).is_err());
+    assert!(lobby.report(1, 4, 1).is_err());
     assert_eq!(client.lobby_ready(), Some((1, 2)));
+    lobby.report(1, 2, 0)?;
+    assert_eq!(client.lobby_remaining(), Some(Duration::ZERO));
     lobby.started();
+    assert_eq!(client.lobby_remaining(), None);
     assert_eq!(client.lobby_ready(), None);
     assert!(sink.baseline(&snap, 1).is_err());
     sink.teams = Some(vec![1, 2]);
@@ -539,12 +580,21 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
         ranked: vec![],
         dnf: vec![1, 2],
         teams: vec![],
+        perfect: None,
+        details_by_seat: vec![
+            openkart_race_host::ResultDetail {
+                guild: Some("红".into()),
+                ..Default::default()
+            },
+            Default::default(),
+        ],
         winning_team: None,
     };
     sink.receipt(result.clone())?;
     drop(sink);
     let last = client.poll()?.unwrap();
     assert_eq!(last.frames[1], frame);
+    assert_eq!(last.status.details_by_seat, result.details_by_seat);
     assert_eq!(last.receipt, Some(result));
     assert!(client.poll()?.is_none());
     Ok(())
@@ -608,6 +658,7 @@ fn native_client_and_automatic_driver_agree_through_team_settlement() -> Outcome
     check_room(
         "desert_I01",
         Some(Rules {
+            awards: vec![],
             profile_names: Vec::new(),
             riders: None,
             rider: Some(serde_json::from_str(r#"{"petId":87}"#)?),

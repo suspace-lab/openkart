@@ -112,6 +112,7 @@ fn prepare_kart(
     }
     let model = get_model(world, view).ok_or_else(|| error("Stale kart map"))?;
     let session = model.session;
+    let observer = model.instance.projection.as_ref().and_then(|p| p.observer);
     let sample = if model.instance.projection.is_some() {
         get_model_mut(world, view)
             .unwrap()
@@ -125,7 +126,11 @@ fn prepare_kart(
     let mut native = crate::race_lifecycle::closed::presentation(world, session, simulation_time);
     if let (Some(f), Some(actor)) = (&sample, &mut native) {
         // A settlement may close the race without a finish-camera action.
-        actor.mode = f.camera_mode;
+        actor.mode = if observer.is_some() && f.phase >= 2 {
+            1
+        } else {
+            f.camera_mode
+        };
         actor.paused = f.phase == 5;
         if let Some(rider) = f.rider {
             actor.rider = rider;
@@ -222,7 +227,18 @@ fn prepare_kart(
         let projection = if let Some((projection, _)) = cached {
             projection
         } else {
-            let mut camera = camera_input(&v, &flags, packet, native.is_some());
+            let mut camera = if let Some((_, _, target)) = observer {
+                let mut values = [0.; 512];
+                let mut bits = [0; 36];
+                project_observation(&mut values, &mut bits, &target);
+                let mut lens = *packet;
+                if let Some(rider) = &target.rider {
+                    fill_rider_packet(&mut lens, rider);
+                }
+                camera_input(&values, &bits.map(f64::from), &lens, true)
+            } else {
+                camera_input(&v, &flags, packet, native.is_some())
+            };
             camera[26] = if (v[265] != 0. || v[266] != 0.)
                 && rigid.is_none()
                 && super::actor(world, view, 0)?.entering_transform()
@@ -266,7 +282,7 @@ fn prepare_kart(
                 get_model_mut(world, view).unwrap().instance.race_camera = camera_owner;
                 result.map_err(error)?
             } else if packet[3] != 0. {
-                if packet[4] != 0.
+                if (packet[4] != 0. || observer.is_some_and(|o| o.1))
                     && get_model(world, view).unwrap().instance.follow.camera.len() == 53
                 {
                     let previous = &mut get_model_mut(world, view).unwrap().instance.follow.camera;
@@ -967,19 +983,20 @@ mod tests {
                     .unwrap()
             })
         };
-        project(&mut world, view, &[frame, peer], 200).unwrap();
+        project(&mut world, view, &[frame, peer], 200, None).unwrap();
         assert_eq!(drafts(&world), [(true, false), (false, true)]);
         let mut corrected = frame;
         corrected.reset_kart_action = true;
-        project(&mut world, view, &[corrected, peer], 200).unwrap();
+        project(&mut world, view, &[corrected, peer], 200, None).unwrap();
         assert_eq!(drafts(&world), [(false, false), (false, true)]);
-        project(&mut world, view, &[frame, peer], 200).unwrap();
-        assert!(project(&mut world, view, &[frame], 201).is_err());
+        project(&mut world, view, &[frame, peer], 200, None).unwrap();
+        assert!(project(&mut world, view, &[frame], 201, None).is_err());
         assert!(project(
             &mut world,
             view,
             &[frame, crate::RolloutFrame::default()],
-            201
+            201,
+            None
         )
         .is_err());
         let viewport = [800., 600., 250., 1., 0., 0.];
@@ -992,7 +1009,26 @@ mod tests {
             &actor(&world, view, 1).unwrap().input[24..27],
             &peer.position
         );
-        project(&mut world, view, &[peer, frame], 201).unwrap();
+        // Following a different kart changes only the camera. A locked lens
+        // must keep its transform while a newer sample moves the tracked car.
+        assert!(project(&mut world, view, &[frame, peer], 200, Some((2, false))).is_err());
+        project(&mut world, view, &[frame, peer], 200, Some((1, false))).unwrap();
+        let followed = native_prepare(&mut world, view, 3000, &viewport).unwrap();
+        assert_ne!(&a[..53], &followed[..53]);
+        let mut moved = peer;
+        moved.position[0] += 15.;
+        project(&mut world, view, &[frame, moved], 201, Some((1, true))).unwrap();
+        let fixed = native_prepare(&mut world, view, 3016, &viewport).unwrap();
+        assert_eq!(&followed[..53], &fixed[..53]);
+        assert_eq!(
+            &actor(&world, view, 0).unwrap().input[24..27],
+            &frame.position
+        );
+        assert_eq!(
+            &actor(&world, view, 1).unwrap().input[24..27],
+            &moved.position
+        );
+        project(&mut world, view, &[peer, frame], 201, None).unwrap();
         assert_eq!(drafts(&world), [(false, true), (true, false)]);
         let b = native_prepare(&mut world, view, 3016, &viewport).unwrap();
         assert_ne!(&a[..53], &b[..53]);
@@ -1060,7 +1096,7 @@ mod tests {
         };
         let project = crate::world_scene::participants::project;
         let viewport = [800., 600., 250., 1., 0., 0.];
-        project(&mut world, view, &[frame, peer], 20).unwrap();
+        project(&mut world, view, &[frame, peer], 20, None).unwrap();
         native_prepare(&mut world, view, 350, &viewport).unwrap();
         for (i, rider) in [hidden, visible].into_iter().enumerate() {
             let input = &actor(&world, view, i).unwrap().input;
@@ -1078,7 +1114,7 @@ mod tests {
             ..frame
         };
         for (time, event) in [(5_000, f64::from(finish.finish_motion)), (5_016, 0.)] {
-            project(&mut world, view, &[arrived, arrived], 21).unwrap();
+            project(&mut world, view, &[arrived, arrived], 21, None).unwrap();
             native_prepare(&mut world, view, time, &viewport).unwrap();
             for i in 0..2 {
                 assert_eq!(actor(&world, view, i).unwrap().input[9], event);

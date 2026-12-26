@@ -162,8 +162,15 @@ impl BevyRenderer {
         view: u32,
         frames: &[crate::RolloutFrame],
         step: u32,
+        observer: Option<(usize, bool)>,
     ) -> Result<(), RuntimeError> {
-        world_scene::participants_owner::project(&mut *self.main_world()?, view, frames, step)
+        world_scene::participants_owner::project(
+            &mut *self.main_world()?,
+            view,
+            frames,
+            step,
+            observer,
+        )
     }
 
     pub fn map_race_participants(

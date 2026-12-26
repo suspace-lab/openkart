@@ -216,7 +216,9 @@ pub(super) fn verify(path: &str, source: Source) -> Outcome<()> {
             return Err(format!("replay divergence at step {step}").into());
         }
     }
-    let result = Finish::from(a.pending().ok_or("missing replay result")?.as_ref());
+    let result = r
+        .rules
+        .finish(a.pending().ok_or("missing replay result")?.as_ref());
     if result != r.result {
         return Err("replay settlement mismatch".into());
     }
@@ -395,6 +397,8 @@ fn recording_checks_rules_independently_of_file_checksum() -> Outcome<()> {
             ranked: vec![],
             dnf: vec![1, 2],
             teams: vec![],
+            perfect: None,
+            details_by_seat: vec![],
             winning_team: None,
         },
     };

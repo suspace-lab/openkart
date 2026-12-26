@@ -304,7 +304,7 @@ finish order, zero for DNF. Best rank then lower team ID break ties.
 M6 carries these rules through [direct rooms](../../crates/direct/README.md),
 spectating and settlement recovery. Peers compare dynamic and contact flags,
 grid and team assignments, shared kart, character, protective gear, pet,
-seed and ordered box digest. The standalone client uses version 3
+seed and ordered box digest. The standalone client uses version 4
 datagrams, prediction and replay for a static individual race without
 interactions or draft capability. Multiplayer rooms with a shared draft-capable
 kart use full-grid baselines because local inputs cannot reconstruct other

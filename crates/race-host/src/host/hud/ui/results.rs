@@ -1,5 +1,5 @@
 //! Direct races mount the pack's mqGameFinal pages in the existing HUD tree.
-//! There is no inventory/rewards transaction in a direct room.
+//! Optional receipts supply reward labels after the authority settles.
 use super::*;
 use crate::{desktop::room::Results, RaceMode};
 use openkart_native_ui::host_tree::{find_xml_mut, set_xml_attr as set, xml_attr};
@@ -11,7 +11,20 @@ use openkart_race_hud::{
 
 const ROOT: &str = "stage_/mqGameFinal";
 const TEAMS: [&str; 4] = ["red", "blue", "green", "yellow"];
+const TWO_TEAMS: [&str; 2] = ["red", "blue"];
+const FOUR_TEAMS: [&str; 4] = ["red", "yellow", "green", "blue"];
+const PERSONAL_RANK_TINT: &str = "255 152 241 25";
 const MAX_SCORE_STEP_MS: u32 = 50;
+
+fn four_teams(room: &Results) -> bool {
+    room.scores.len() == 4
+        && (1..=4).all(|team| room.scores.iter().any(|score| score.team_id == team))
+}
+
+fn team_color(team: u8, four: bool) -> Option<&'static str> {
+    let names = if four { &FOUR_TEAMS } else { &TEAMS };
+    names.get(usize::from(team.checked_sub(1)?)).copied()
+}
 
 fn load(client: &mut Client<'_>, name: &str) -> Result<Value, String> {
     let path = format!("{ROOT}/{name}@zz.bml");
@@ -28,6 +41,29 @@ fn children(n: &mut Value) -> Result<&mut Vec<Value>, String> {
     n["children"]
         .as_array_mut()
         .ok_or("Invalid mqGameFinal children".into())
+}
+
+fn image_size(client: &mut Client<'_>, token: &str) -> Result<[u32; 2], String> {
+    let candidate = format!("{ROOT}/{token}.png");
+    let (path, bytes) = client
+        .find_ui(std::slice::from_ref(&candidate))?
+        .ok_or_else(|| format!("Missing {candidate}"))?;
+    decode_image(&path, &bytes).map(|(size, _)| size)
+}
+
+fn resize_width_or_height(node: &mut Value, index: usize, size: u32) -> Result<(), String> {
+    let mut rect: [u32; 4] = xml_attr(node, "leftTopWH")
+        .into_iter()
+        .flat_map(str::split_whitespace)
+        .map(str::parse::<u32>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()
+        .and_then(|parts| parts.try_into().ok())
+        .ok_or("Invalid result panel rectangle")?;
+    rect[index] = size;
+    let [x, y, w, h] = rect;
+    set(node, "leftTopWH", &format!("{x} {y} {w} {h}"));
+    Ok(())
 }
 
 pub(super) fn is_window(n: &Value) -> bool {
@@ -65,6 +101,7 @@ pub(super) fn window(
     }
     for i in 0..count {
         let mut row = line.clone();
+        bind_highlight_names(&mut row, &i.to_string())?;
         let bg = node(&mut row, "bg")?;
         set(bg, "visible", "true");
         set(bg, "image", &background(i, 1));
@@ -98,23 +135,10 @@ pub(super) fn window(
     set(list, "name", "final.list");
     children(&mut stage)?.push(left);
     if speed_team {
-        let mut right = load(client, "speedTeam_RightPage1")?;
-        set(&mut right, "name", "final.scores");
-        set(&mut right, "align", "right");
-        let template = node(&mut right, "tpBoardTemplate")?.clone();
-        let boards = children(node(&mut right, "scoreBox")?)?;
-        boards.clear();
-        for i in 0..2 {
-            let mut score = template.clone();
-            set(node(&mut score, "board")?, "centerAlign", "true");
-            set(
-                node(&mut score, "board")?,
-                "name",
-                &format!("final.score{i}"),
-            );
-            boards.push(score);
+        let right = load(client, "speedTeam_RightPage1")?;
+        for four in [false, true] {
+            children(&mut stage)?.push(score_window(client, right.clone(), four)?);
         }
-        children(&mut stage)?.push(right);
     }
     details(
         client,
@@ -123,6 +147,54 @@ pub(super) fn window(
         count,
     )?;
     Ok(stage)
+}
+
+fn score_window(client: &mut Client<'_>, mut page: Value, four: bool) -> Result<Value, String> {
+    let prefix = if four {
+        "final.scores4"
+    } else {
+        "final.scores"
+    };
+    set(&mut page, "name", prefix);
+    set(&mut page, "align", "right");
+    let template = node(&mut page, "tpBoardTemplate")?.clone();
+    let mut widths = [None; 4];
+    if four {
+        let backgrounds = node(&mut page, "background")?;
+        let panel = node(backgrounds, "bgTemplate")?.clone();
+        children(backgrounds)?.clear();
+        for (i, color) in FOUR_TEAMS.into_iter().enumerate() {
+            let mut panel = panel.clone();
+            let token = format!("scoreBox_{color}@zz");
+            let [width, height] = image_size(client, &token)?;
+            set(&mut panel, "texture", &token);
+            set(&mut panel, "leftTopWH", &format!("0 0 {width} {height}"));
+            widths[i] = Some(width);
+            children(backgrounds)?.push(panel);
+        }
+        resize_width_or_height(backgrounds, 2, widths.iter().flatten().sum())?;
+    }
+    let list = node(&mut page, "scoreBox")?;
+    if four {
+        resize_width_or_height(list, 2, widths.iter().flatten().sum())?;
+    }
+    let boards = children(list)?;
+    boards.clear();
+    for (i, width) in widths
+        .into_iter()
+        .take(if four { 4 } else { 2 })
+        .enumerate()
+    {
+        let mut score = template.clone();
+        if let Some(width) = width {
+            resize_width_or_height(&mut score, 2, width)?;
+        }
+        let board = node(&mut score, "board")?;
+        set(board, "centerAlign", "true");
+        set(board, "name", &format!("{prefix}.{i}"));
+        boards.push(score);
+    }
+    Ok(page)
 }
 
 fn background(index: usize, page: u8) -> String {
@@ -134,30 +206,69 @@ fn background(index: usize, page: u8) -> String {
     format!("bg{part}_{page}")
 }
 
-/// Keep the pack's name, rank and local marker. A direct receipt has no
-/// guild, GP, RP or Lucci fields. Leave their examples out of the live tree.
+fn bind_highlight_names(row: &mut Value, key: &str) -> Result<(), String> {
+    let tint = node(row, "colorBg")?;
+    set(tint, "name", &format!("final.{key}.colorBg"));
+    for (i, panel) in children(tint)?.iter_mut().enumerate() {
+        set(panel, "name", &format!("final.{key}.tint{i}"));
+    }
+    Ok(())
+}
+
 fn detail_row(line: &Value, key: &str, rank: Option<usize>) -> Result<Value, String> {
     let mut row = line.clone();
     children(&mut row)?.retain_mut(|child| {
         if xml_attr(child, "name").is_some() {
             return true;
         }
-        find_xml_mut(child, "id").is_some()
+        find_xml_mut(child, "id").is_some() || find_xml_mut(child, "normalUserRp").is_some()
     });
     if let Some(parent) = children(&mut row)?.iter_mut().find(|c| {
         c["children"]
             .as_array()
             .is_some_and(|nodes| nodes.iter().any(|n| xml_attr(n, "name") == Some("id")))
     }) {
-        children(parent)?.retain(|n| xml_attr(n, "name") == Some("id"));
+        children(parent)?.retain(|n| matches!(xml_attr(n, "name"), Some("id" | "gid")));
     }
     set(&mut row, "name", key);
-    for name in ["id", "meLine"] {
+    for name in ["id", "meLine", "gid"] {
         set(
             node(&mut row, name)?,
             "name",
             &format!("final.{key}.{name}"),
         );
+    }
+    bind_highlight_names(&mut row, key)?;
+    let rewards = children(&mut row)?
+        .iter_mut()
+        .find(|parent| {
+            parent["children"].as_array().is_some_and(|nodes| {
+                nodes
+                    .iter()
+                    .any(|n| xml_attr(n, "name") == Some("normalUserRp"))
+            })
+        })
+        .ok_or("Missing result reward columns")?;
+    children(rewards)?.retain(|panel| xml_attr(panel, "name") != Some("rankUserRp"));
+    for (value, panel) in [("rp", "normalUserRp"), ("lucci", "lucci")] {
+        let group = children(rewards)?
+            .iter_mut()
+            .find(|child| {
+                child["children"]
+                    .as_array()
+                    .is_some_and(|nodes| nodes.iter().any(|n| xml_attr(n, "name") == Some(value)))
+            })
+            .ok_or("Missing result reward field")?;
+        set(group, "visible", "false");
+        set(group, "name", &format!("final.{key}.{panel}"));
+        let amount = node(group, value)?;
+        set(amount, "name", &format!("final.{key}.{value}Value"));
+        set(amount, "text", "");
+        let label = children(group)?
+            .iter_mut()
+            .find(|node| xml_attr(node, "name").is_none())
+            .ok_or("Missing result reward label")?;
+        set(label, "name", &format!("final.{key}.{value}Label"));
     }
     if let Some(i) = rank {
         set(node(&mut row, "bg")?, "image", &background(i, 2));
@@ -182,28 +293,34 @@ fn details(
     }
     children(stage)?.push(solo);
     if team {
-        let mut page = load(client, "team_page2")?;
-        let group = node(&mut page, "template")?.clone();
-        children(&mut page)?.clear();
-        set(&mut page, "name", "final.teams");
         let line = load(client, "team_page2_line")?;
-        for (i, color) in ["red", "blue"].iter().enumerate() {
-            let mut group = group.clone();
-            set(
-                node(&mut group, "backPanel")?,
-                "image",
-                &format!("{color}Box@zz"),
-            );
-            let list = node(&mut group, "list")?;
-            for slot in 0..4 {
-                children(list)?.push(detail_row(&line, &format!("team.{i}.{slot}"), None)?);
+        let page = load(client, "team_page2")?;
+        for (key, teams, suffix, slots) in [
+            ("teams", TWO_TEAMS.as_slice(), "", 4),
+            ("teams4", FOUR_TEAMS.as_slice(), "_duo", 2),
+        ] {
+            let mut page = page.clone();
+            let group = node(&mut page, "template")?.clone();
+            children(&mut page)?.clear();
+            set(&mut page, "name", &format!("final.{key}"));
+            for (i, color) in teams.iter().enumerate() {
+                let mut group = group.clone();
+                let image = format!("{color}Box{suffix}@zz");
+                let [width, height] = image_size(client, &image)?;
+                let panel = node(&mut group, "backPanel")?;
+                set(panel, "image", &image);
+                set(panel, "windowRect", &format!("0 0 {width} {height}"));
+                resize_width_or_height(&mut group, 3, height)?;
+                let list = node(&mut group, "list")?;
+                for slot in 0..slots {
+                    children(list)?.push(detail_row(&line, &format!("{key}.{i}.{slot}"), None)?);
+                }
+                children(&mut page)?.push(group);
             }
-            children(&mut page)?.push(group);
+            children(stage)?.push(page);
         }
-        children(stage)?.push(page);
         let mut right = load(client, "team_RightPage2")?;
         set(&mut right, "name", "final.winner");
-        // The perfect flag is an independent server field, absent in direct rooms.
         set(node(&mut right, "resultPerfect")?, "visible", "false");
         children(stage)?.push(right);
     }
@@ -213,7 +330,10 @@ fn details(
 struct Detail {
     root: u32,
     name: u32,
-    me: u32,
+    highlight: Highlight,
+    guild: u32,
+    rp: [u32; 2],
+    lucci: [u32; 2],
     rank: Option<u32>,
 }
 
@@ -223,23 +343,67 @@ fn text(attrs: &mut Attributes, id: u32, value: String) {
     attrs.insert((id, "text"), value);
 }
 
+struct Highlight {
+    frame: u32,
+    tint: u32,
+    panels: [u32; 2],
+}
+
+impl Highlight {
+    fn bind(field: impl Fn(&str) -> Result<u32, String>) -> Result<Self, String> {
+        Ok(Self {
+            frame: field("meLine")?,
+            tint: field("colorBg")?,
+            panels: [field("tint0")?, field("tint1")?],
+        })
+    }
+
+    fn patch(&self, attrs: &mut Attributes, local: bool, value: Option<&str>) {
+        attrs.insert((self.frame, "visible"), local.to_string());
+        let value = value.filter(|_| local);
+        attrs.insert((self.tint, "visible"), value.is_some().to_string());
+        if let Some(color) = value {
+            for id in self.panels {
+                attrs.insert((id, "hudTint"), color.into());
+            }
+        }
+    }
+}
+
 impl Detail {
     fn patch(
         &self,
         attrs: &mut Attributes,
         row: Option<&crate::desktop::room::Row>,
-        local: Option<usize>,
+        room: &Results,
+        tint: Option<&str>,
     ) {
         attrs.insert((self.root, "visible"), row.is_some().to_string());
         if let Some(row) = row {
             text(attrs, self.name, row.name.clone());
-            attrs.insert((self.me, "visible"), (local == Some(row.slot)).to_string());
+            self.highlight
+                .patch(attrs, room.slot == Some(row.slot), tint);
             if let Some(id) = self.rank {
                 text(
                     attrs,
                     id,
                     row.rank.map_or_else(|| "x".into(), |r| r.to_string()),
                 );
+            }
+            let data = room.details_by_seat.get(row.slot);
+            let guild = data.and_then(|data| data.guild.as_ref());
+            attrs.insert((self.guild, "visible"), guild.is_some().to_string());
+            if let Some(guild) = guild {
+                attrs.insert((self.guild, "guildText"), guild.clone());
+            }
+            for ([panel, value], amount) in [
+                (self.rp, data.and_then(|data| data.rp)),
+                (self.lucci, data.and_then(|data| data.lucci)),
+            ] {
+                attrs.insert((panel, "visible"), amount.is_some().to_string());
+                if let Some(amount) = amount {
+                    text(attrs, value, format!("+ {amount}"));
+                }
             }
         }
     }
@@ -266,11 +430,26 @@ impl Column {
     }
 }
 
-struct TeamDetails {
+struct TeamGroups {
     list: Column,
-    groups: [Vec<Detail>; 2],
+    groups: Vec<Vec<Detail>>,
+}
+
+struct TeamDetails {
+    two: TeamGroups,
+    four: TeamGroups,
     right: Column,
     winner: u32,
+    perfect: u32,
+    tints: [Option<String>; 4],
+}
+
+impl TeamDetails {
+    fn tint(&self, team: u8, four: bool) -> Option<&str> {
+        let color = team_color(team, four)?;
+        let index = TEAMS.iter().position(|&alias| alias == color)?;
+        self.tints[index].as_deref()
+    }
 }
 
 struct Line {
@@ -279,7 +458,7 @@ struct Line {
     time_panel: u32,
     time: u32,
     kart: Option<KartTime>,
-    me: u32,
+    highlight: Highlight,
     team: u32,
     points: Option<u32>,
 }
@@ -344,7 +523,7 @@ pub(super) struct ScoreGlyph {
     offset: f32,
 }
 
-pub(super) type ScoreRoll = [(u32, [ScoreGlyph; 3]); 2];
+pub(super) type ScoreRoll = [Option<(u32, [ScoreGlyph; 3])>; 4];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReelMotion {
@@ -409,7 +588,7 @@ impl Reel {
 }
 
 struct ScoreMotion {
-    reels: [[Reel; 3]; 2],
+    reels: [[Reel; 3]; 4],
     started_at: u32,
     last_frame: u32,
     last_stop: Option<u32>,
@@ -417,7 +596,7 @@ struct ScoreMotion {
 }
 
 impl ScoreMotion {
-    fn new(config: SpinConfig, points: [u8; 2], now: u32) -> Self {
+    fn new(config: SpinConfig, points: [u8; 4], now: u32) -> Self {
         Self {
             reels: points.map(|points| {
                 let [hundreds, tens, units] = [points / 100, points / 10 % 10, points % 10];
@@ -461,56 +640,51 @@ impl ScoreMotion {
 
 struct ScoreBoards {
     column: Column,
-    nodes: [u32; 2],
+    nodes: [Option<u32>; 4],
     config: SpinConfig,
     motion: Option<ScoreMotion>,
 }
 
 impl ScoreBoards {
-    fn sample(&mut self, age: f64, points: [u8; 2]) -> ScoreRoll {
+    fn sample(&mut self, age: Option<f64>, points: [u8; 4]) -> ScoreRoll {
         // The right page begins rolling on its hold stage. During entry the
         // native board still has its three initial zeroes.
-        let now = age as u32;
-        let hold_start = (Results::RACE_OVER_MS + Results::SLIDE_MS) as u32 + 1;
-        if now < hold_start {
+        let Some(now) = age.map(|age| age as u32) else {
             self.motion = None;
             return self.nodes.map(|id| {
-                (
-                    id,
+                Some((
+                    id?,
                     [ScoreGlyph {
                         previous: 9,
                         current: 0,
                         offset: 0.,
                     }; 3],
-                )
+                ))
             });
-        }
+        };
         let motion = self.motion.get_or_insert_with(|| {
             // Preserve the first rendered hold update at normal cadence. If
             // rendering missed the transition by a whole slow frame, catch
             // up from the start of the hold.
-            let start = if now - hold_start > MAX_SCORE_STEP_MS {
-                hold_start
-            } else {
-                now
-            };
+            let start = if now > MAX_SCORE_STEP_MS { 0 } else { now };
             ScoreMotion::new(self.config, points, start)
         });
         motion.update(self.config, now);
-        std::array::from_fn(|i| (self.nodes[i], motion.reels[i].map(|reel| reel.glyph)))
+        std::array::from_fn(|i| Some((self.nodes[i]?, motion.reels[i].map(|reel| reel.glyph))))
     }
 }
 
 pub(in crate::host::hud) struct Bindings {
     pub(super) retire: String,
     pub(super) kart_names: Vec<Option<String>>,
+    pub(super) reward_glyphs: String,
     pub(super) root: u32,
     list: Column,
     rank: u32,
     rank_group: u32,
     hide: Vec<u32>,
     lines: Vec<Line>,
-    scores: Option<ScoreBoards>,
+    scores: Option<[ScoreBoards; 2]>,
     personal: Column,
     details: Vec<Detail>,
     teams: Option<TeamDetails>,
@@ -525,13 +699,14 @@ impl Bindings {
     ) -> Result<Self, String> {
         let (_, bag) = load_bml_xml(client, &["etc_/baseStringBag.xml".into()])?
             .ok_or("Missing base string bag")?;
-        let retire = string_bag_text(
-            &bag,
-            "#sb(retire)",
-            locale(client.region(), client.pack_region()),
-        )
-        .unwrap_or("DNF")
-        .to_owned();
+        let display_text = |key| {
+            string_bag_text(&bag, key, locale(client.region(), client.pack_region()))
+                .or_else(|| string_bag_text(&bag, key, client.pack_region()))
+        };
+        let retire = display_text("#sb(retire)").unwrap_or("DNF").to_owned();
+        let rp = display_text("#sb(rp)").unwrap_or("RP");
+        let lucci = display_text("#sb(lucci)").unwrap_or("LUCCI");
+        let reward_glyphs = format!("+ {rp}{lucci}");
         doc.roots.push(ROOT.into());
         let speed_team = mode == RaceMode::SpeedTeam;
         let kart_names = if speed_team || kart_items_by_seat.iter().all(Option::is_none) {
@@ -545,13 +720,31 @@ impl Bindings {
                 .map(|&item| names.get(&("3".into(), item?.to_string())).cloned())
                 .collect()
         };
-        if speed_team || mode == RaceMode::ItemTeam {
-            let winners = TEAMS.map(|t| format!("{t}Win@zz"));
-            let images = TEAMS.map(|t| format!("{t}Bg"));
-            for n in doc.source["nodes"]
-                .as_array_mut()
-                .ok_or("Missing result nodes")?
-            {
+        let teams = speed_team || mode == RaceMode::ItemTeam;
+        let winners = TEAMS.map(|t| format!("{t}Win@zz"));
+        let images = TEAMS.map(|t| format!("{t}Bg"));
+        for n in doc.source["nodes"]
+            .as_array_mut()
+            .ok_or("Missing result nodes")?
+        {
+            if let Some(label) = row_attr(n, "name").and_then(|key| {
+                key.starts_with("final.").then_some(())?;
+                if key.ends_with(".rpLabel") {
+                    Some(rp)
+                } else if key.ends_with(".lucciLabel") {
+                    Some(lucci)
+                } else {
+                    None
+                }
+            }) {
+                let attr = n["attrs"]
+                    .as_array_mut()
+                    .and_then(|attrs| attrs.iter_mut().find(|pair| pair[0] == "text"))
+                    .ok_or("Missing result reward text")?;
+                attr[1] = label.into();
+                n["meta"]["displayText"] = label.into();
+            }
+            if teams {
                 if row_attr(n, "name") == Some("resultWinteam") {
                     for token in &winners {
                         n["meta"]["imageAliases"][token] = json!(token);
@@ -565,6 +758,8 @@ impl Bindings {
                     }
                 }
             }
+        }
+        if teams {
             doc.asset_tokens.extend(images);
             doc.asset_tokens.extend(winners);
         }
@@ -607,41 +802,73 @@ impl Bindings {
                         name: field("kartName")?,
                     })
                 },
-                me: field("meLine")?,
+                highlight: Highlight::bind(field)?,
                 team: field("team")?,
                 points: speed_team.then(|| field("tp")).transpose()?,
             });
         }
         let detail = |key: &str, ranked: bool| -> Result<Detail, String> {
+            let field = |name: &str| id(&format!("final.{key}.{name}"));
             Ok(Detail {
                 root: id(key)?,
-                name: id(&format!("final.{key}.id"))?,
-                me: id(&format!("final.{key}.meLine"))?,
+                name: field("id")?,
+                highlight: Highlight::bind(field)?,
+                guild: field("gid")?,
+                rp: [field("normalUserRp")?, field("rpValue")?],
+                lucci: [field("lucci")?, field("lucciValue")?],
                 rank: ranked.then(|| id(&format!("{key}.rank"))).transpose()?,
             })
         };
-        let group = |index: usize| {
-            (0..4)
-                .map(|i| detail(&format!("team.{index}.{i}"), false))
-                .collect::<Result<Vec<_>, _>>()
+        let groups = |key: &str, count, seats| -> Result<TeamGroups, String> {
+            let groups = (0..count)
+                .map(|index| {
+                    (0..seats)
+                        .map(|i| detail(&format!("{key}.{index}.{i}"), false))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(TeamGroups {
+                list: column(&format!("final.{key}"))?,
+                groups,
+            })
+        };
+        let scores = |key: &str, count| -> Result<ScoreBoards, String> {
+            let mut ids = [None; 4];
+            for (i, node) in ids.iter_mut().take(count).enumerate() {
+                *node = Some(id(&format!("{key}.{i}"))?);
+            }
+            Ok(ScoreBoards {
+                column: column(key)?,
+                nodes: ids,
+                config: SpinConfig::bind(find(&format!("{key}.0"))?)?,
+                motion: None,
+            })
         };
         Ok(Self {
             personal: column("final.personal")?,
             details: (0..count)
                 .map(|i| detail(&format!("detail.{i}"), true))
                 .collect::<Result<_, _>>()?,
-            teams: if speed_team || mode == RaceMode::ItemTeam {
+            teams: if teams {
+                let paints = crate::discovery::PaintTable::load(client);
                 Some(TeamDetails {
-                    list: column("final.teams")?,
-                    groups: [group(0)?, group(1)?],
+                    two: groups("teams", 2, 4)?,
+                    four: groups("teams4", 4, 2)?,
                     right: column("final.winner")?,
                     winner: id("resultWinteam")?,
+                    perfect: id("resultPerfect")?,
+                    // P3563's red, blue, green and yellow decoration dye IDs.
+                    tints: [1, 6, 4, 2].map(|id| {
+                        let [a, r, g, b] = paints.by_color_id(id)?.rank.to_be_bytes();
+                        Some(format!("{a} {r} {g} {b}"))
+                    }),
                 })
             } else {
                 None
             },
             retire,
             kart_names,
+            reward_glyphs,
             root: id("final.window")?,
             list,
             rank: id("riderRank")?,
@@ -657,12 +884,7 @@ impl Bindings {
             .collect(),
             lines,
             scores: if speed_team {
-                Some(ScoreBoards {
-                    column: column("final.scores")?,
-                    nodes: [id("final.score0")?, id("final.score1")?],
-                    config: SpinConfig::bind(find("final.score0")?)?,
-                    motion: None,
-                })
+                Some([scores("final.scores", 2)?, scores("final.scores4", 4)?])
             } else {
                 None
             },
@@ -684,7 +906,7 @@ impl Bindings {
             }
         }
         let Some((second, slide)) = page else {
-            if let Some(boards) = &mut self.scores {
+            for boards in self.scores.iter_mut().flatten() {
                 boards.motion = None;
             }
             return None;
@@ -692,30 +914,45 @@ impl Bindings {
         let local = room
             .rows
             .iter()
-            .find(|r| Some(r.slot) == room.slot)
+            .find(|r| self.teams.is_none() && Some(r.slot) == room.slot && r.finish.is_some())
             .and_then(|r| r.rank);
         attrs.insert((self.rank_group, "visible"), local.is_some().to_string());
         if let Some(rank) = local {
             text(attrs, self.rank, rank.to_string());
         }
         attrs.insert((self.list.id, "visible"), (!second).to_string());
+        let four = four_teams(room);
+        let team_count = if four { 4 } else { 2 };
+        let seats = 8 / usize::from(team_count);
         let grouped = self.teams.is_some()
-            && [1, 2].iter().all(|&team| {
-                (1..=4).contains(&room.rows.iter().filter(|r| r.team == Some(team)).count())
-            })
-            && room.rows.iter().all(|r| matches!(r.team, Some(1 | 2)));
+            && room
+                .rows
+                .iter()
+                .all(|r| r.team.is_some_and(|id| (1..=team_count).contains(&id)))
+            && (1..=team_count).all(|team| {
+                (1..=seats).contains(&room.rows.iter().filter(|r| r.team == Some(team)).count())
+            });
         attrs.insert(
             (self.personal.id, "visible"),
             (second && !grouped).to_string(),
         );
         if let Some(teams) = &self.teams {
-            attrs.insert((teams.list.id, "visible"), (second && grouped).to_string());
-            let color = crate::TeamScore::winner(&room.scores)
-                .and_then(|id| id.checked_sub(1))
-                .and_then(|i| TEAMS.get(i as usize));
+            attrs.insert(
+                (teams.two.list.id, "visible"),
+                (second && grouped && !four).to_string(),
+            );
+            attrs.insert(
+                (teams.four.list.id, "visible"),
+                (second && grouped && four).to_string(),
+            );
+            let color = crate::TeamScore::winner(&room.scores).and_then(|id| team_color(id, four));
             attrs.insert(
                 (teams.right.id, "visible"),
                 (second && color.is_some()).to_string(),
+            );
+            attrs.insert(
+                (teams.perfect, "visible"),
+                (second && color.is_some() && room.perfect == Some(true)).to_string(),
             );
             if second {
                 if let Some(color) = color {
@@ -723,25 +960,32 @@ impl Bindings {
                     offsets.insert(teams.right.id, teams.right.width * slide);
                 }
                 if grouped {
-                    offsets.insert(teams.list.id, -teams.list.width * slide);
-                    for (group, team) in teams.groups.iter().zip([1, 2]) {
+                    let list = if four { &teams.four } else { &teams.two };
+                    offsets.insert(list.list.id, -list.list.width * slide);
+                    for (group, team) in list.groups.iter().zip(1..=team_count) {
                         let mut rows = room.rows.iter().filter(|r| r.team == Some(team));
+                        let tint = teams.tint(team, four);
                         for d in group {
-                            d.patch(attrs, rows.next(), room.slot);
+                            d.patch(attrs, rows.next(), room, tint);
                         }
                     }
                 }
             }
         }
         if second {
-            if let Some(boards) = &mut self.scores {
+            for boards in self.scores.iter_mut().flatten() {
                 attrs.insert((boards.column.id, "visible"), "false".into());
                 boards.motion = None;
             }
             if !grouped {
                 offsets.insert(self.personal.id, -self.personal.width * slide);
                 for (d, r) in self.details.iter().zip(&room.rows) {
-                    d.patch(attrs, Some(r), room.slot);
+                    let tint = if let Some(team) = r.team {
+                        self.teams.as_ref().and_then(|teams| teams.tint(team, four))
+                    } else {
+                        Some(PERSONAL_RANK_TINT)
+                    };
+                    d.patch(attrs, Some(r), room, tint);
                 }
             }
             return None;
@@ -775,15 +1019,16 @@ impl Bindings {
                 line.time
             };
             text(attrs, time, elapsed);
-            attrs.insert(
-                (line.me, "visible"),
-                (room.slot == Some(row.slot)).to_string(),
-            );
-            if let Some(color) = row
-                .team
-                .and_then(|id| id.checked_sub(1))
-                .and_then(|i| TEAMS.get(i as usize))
-            {
+            let tint = if let Some(team) = row.team {
+                self.teams
+                    .as_ref()
+                    .and_then(|team_details| team_details.tint(team, four))
+            } else {
+                Some(PERSONAL_RANK_TINT)
+            };
+            line.highlight
+                .patch(attrs, room.slot == Some(row.slot), tint);
+            if let Some(color) = row.team.and_then(|id| team_color(id, four)) {
                 attrs.insert((line.team, "visible"), "true".into());
                 attrs.insert((line.team, "image"), format!("{color}Bg"));
             }
@@ -799,25 +1044,36 @@ impl Bindings {
             }
         }
         if let Some(boards) = &mut self.scores {
-            let right = boards.column;
-            offsets.insert(right.id, right.width * slide);
-            // scoreBox labels the left half blue and the right half red.
-            // Other team sets have no matching two-column score art.
-            let pair =
-                room.scores.len() == 2 && room.scores.iter().all(|s| matches!(s.team_id, 1 | 2));
-            attrs.insert((right.id, "visible"), pair.to_string());
-            if pair {
-                let points = [2, 1].map(|team| {
-                    room.scores
-                        .iter()
-                        .find(|s| s.team_id == team)
-                        .map_or(0, |s| s.points)
-                });
-                for (id, score) in boards.nodes.into_iter().zip(points) {
-                    text(attrs, id, score.to_string());
+            let pair = room.scores.len() == 2
+                && [1, 2]
+                    .into_iter()
+                    .all(|team| room.scores.iter().any(|s| s.team_id == team));
+            let mut roll = None;
+            let [two, quad] = boards;
+            for (board, visible, order) in
+                [(two, pair, &[2, 1][..]), (quad, four, &[1, 2, 3, 4][..])]
+            {
+                let right = board.column;
+                attrs.insert((right.id, "visible"), visible.to_string());
+                if visible {
+                    offsets.insert(right.id, right.width * slide);
+                    let mut points = [0; 4];
+                    for (i, team) in order.iter().enumerate() {
+                        let score = room
+                            .scores
+                            .iter()
+                            .find(|s| &s.team_id == team)
+                            .unwrap()
+                            .points;
+                        points[i] = score;
+                        text(attrs, board.nodes[i].unwrap(), score.to_string());
+                    }
+                    roll = Some(board.sample(room.score_roll_age(), points));
+                } else {
+                    board.motion = None;
                 }
-                return Some(boards.sample(room.age_ms, points));
             }
+            return roll;
         }
         None
     }
@@ -840,9 +1096,12 @@ fn test_spin_config() -> SpinConfig {
 #[test]
 fn tp_board_uses_ordered_stop_requests_and_reaches_the_receipt_score() {
     let config = test_spin_config();
-    let mut motion = ScoreMotion::new(config, [18, 0], 3251);
+    let mut motion = ScoreMotion::new(config, [18, 0, 7, 4], 3251);
     let digits = |motion: &ScoreMotion| motion.reels.map(|reels| reels.map(|r| r.glyph.current));
-    assert_eq!(digits(&motion), [[0, 1, 3], [0, 0, 5]]);
+    assert_eq!(
+        digits(&motion),
+        [[0, 1, 3], [0, 0, 5], [0, 0, 2], [0, 0, 9]]
+    );
     let mut hyphen = Reel::new(config, 9, 0);
     hyphen.update(config, 10.);
     assert_eq!((hyphen.glyph.previous, hyphen.glyph.current), (9, 10));
@@ -860,7 +1119,10 @@ fn tp_board_uses_ordered_stop_requests_and_reaches_the_receipt_score() {
     for t in (2313..=7000).step_by(10) {
         motion.update(config, 3251 + t);
     }
-    assert_eq!(digits(&motion), [[0, 1, 8], [0, 0, 0]]);
+    assert_eq!(
+        digits(&motion),
+        [[0, 1, 8], [0, 0, 0], [0, 0, 7], [0, 0, 4]]
+    );
     for reel in motion.reels.iter().flatten() {
         assert_eq!(reel.motion, ReelMotion::Stopped);
         assert_eq!(reel.glyph.offset, 0.);
@@ -871,26 +1133,29 @@ fn tp_board_uses_ordered_stop_requests_and_reaches_the_receipt_score() {
 fn tp_board_catches_up_after_a_late_first_draw_and_long_frames() {
     let mut boards = ScoreBoards {
         column: Column { id: 1, width: 674. },
-        nodes: [2, 3],
+        nodes: [Some(2), Some(3), None, None],
         config: test_spin_config(),
         motion: None,
     };
-    let mut roll = boards.sample(4300., [6, 18]);
-    assert_eq!(boards.motion.as_ref().unwrap().started_at, 3251);
-    assert_ne!(
-        roll.map(|(_, glyphs)| glyphs.map(|g| g.current)),
-        [[0; 3]; 2]
-    );
+    let mut roll = boards.sample(Some(1049.), [6, 18, 0, 0]);
+    assert_eq!(boards.motion.as_ref().unwrap().started_at, 0);
+    let digits = |roll: ScoreRoll| {
+        roll.into_iter()
+            .flatten()
+            .map(|(_, glyphs)| glyphs.map(|g| (g.current, g.offset)))
+            .collect::<Vec<_>>()
+    };
+    assert_ne!(digits(roll), [[(0, 0.); 3]; 2]);
     for age in [4750., 6020., 7650., 9100., 9650.] {
-        roll = boards.sample(age, [6, 18]);
-        for (_, glyphs) in roll {
+        roll = boards.sample(Some(age - 3251.), [6, 18, 0, 0]);
+        for (_, glyphs) in roll.into_iter().flatten() {
             assert!(glyphs
                 .iter()
                 .all(|glyph| (0. ..=40.).contains(&glyph.offset)));
         }
     }
     assert_eq!(
-        roll.map(|(_, glyphs)| glyphs.map(|g| (g.current, g.offset))),
+        digits(roll),
         [[(0, 0.), (0, 0.), (6, 0.)], [(0, 0.), (1, 0.), (8, 0.)]]
     );
 }
@@ -923,6 +1188,15 @@ fn room_receipt_binds_original_results_in_all_four_modes() -> Result<(), String>
         assert_eq!(b.lines.len(), 2);
         assert_eq!(b.scores.is_some(), teams && !items);
         let mut room = Results {
+            native_pages: true,
+            details_by_seat: vec![
+                crate::ResultDetail::default(),
+                crate::ResultDetail {
+                    rp: Some(20),
+                    lucci: Some(0),
+                    guild: Some("车队".into()),
+                },
+            ],
             rows: vec![
                 Row {
                     slot: 1,
@@ -957,27 +1231,31 @@ fn room_receipt_binds_original_results_in_all_four_modes() -> Result<(), String>
         let mut offsets = BTreeMap::new();
         assert!(b.patch(&room, &mut attrs, &mut offsets).is_none());
         assert_eq!(attrs[&(b.root, "visible")], "false");
-        room.age_ms = Results::RACE_OVER_MS;
+        assert!(!room.advance(Results::RACE_OVER_MS));
         let roll = b.patch(&room, &mut attrs, &mut offsets);
         assert_eq!(offsets[&b.list.id], -702.);
-        if let Some(boards) = &b.scores {
+        if let Some([boards, _]) = &b.scores {
             assert_eq!(offsets[&boards.column.id], 674.);
             assert_eq!(boards.config.glyph_count, 11);
             assert_eq!(boards.config.height, 40.);
             assert_eq!(
-                roll.unwrap().map(|(_, glyphs)| glyphs.map(|g| g.current)),
+                roll.unwrap()
+                    .into_iter()
+                    .flatten()
+                    .map(|(_, glyphs)| glyphs.map(|g| g.current))
+                    .collect::<Vec<_>>(),
                 [[0; 3]; 2]
             );
         }
         assert_eq!(roll.is_some(), teams && !items);
-        room.age_ms += Results::SLIDE_MS;
+        assert!(!room.advance(Results::SLIDE_MS));
         for slot in [None, Some(0), Some(1)] {
             room.slot = slot;
             let _ = b.patch(&room, &mut attrs, &mut offsets);
             assert_eq!(attrs[&(b.root, "visible")], "true");
             assert_eq!(
                 attrs[&(b.rank_group, "visible")],
-                (slot == Some(1)).to_string()
+                (!teams && slot == Some(1)).to_string()
             );
             if let Some(kart) = &b.lines[0].kart {
                 assert_eq!(attrs[&(b.lines[0].time_panel, "visible")], "false");
@@ -991,11 +1269,13 @@ fn room_receipt_binds_original_results_in_all_four_modes() -> Result<(), String>
                 assert_eq!(attrs[&(b.lines[0].time, "text")], "1:01:23");
                 assert_eq!(attrs[&(b.lines[0].points.unwrap(), "text")], "10");
             }
-            if slot == Some(1) {
+            if !teams && slot == Some(1) {
                 assert_eq!(attrs[&(b.rank, "text")], "1");
             }
-            if let Some(boards) = &b.scores {
-                let [blue, red] = boards.nodes;
+            if let Some([boards, _]) = &b.scores {
+                let [Some(blue), Some(red), None, None] = boards.nodes else {
+                    unreachable!()
+                };
                 assert_eq!(attrs[&(boards.column.id, "visible")], "true");
                 assert_eq!(attrs[&(blue, "text")], "10");
                 assert_eq!(attrs[&(red, "text")], "0");
@@ -1003,43 +1283,156 @@ fn room_receipt_binds_original_results_in_all_four_modes() -> Result<(), String>
             assert_eq!(attrs[&(b.lines[1].rank, "text")], "x");
             assert_eq!(attrs[&(b.lines[1].time, "text")], b.retire);
             assert_eq!(
-                attrs[&(b.lines[1].me, "visible")],
+                attrs[&(b.lines[1].highlight.frame, "visible")],
                 (slot == Some(0)).to_string()
             );
         }
+        assert!(!room.advance(1.));
+        assert!(!room.advance(1.));
         if b.scores.is_some() {
-            room.age_ms += 1.;
             let roll = b.patch(&room, &mut attrs, &mut offsets).unwrap();
             assert_eq!(
-                roll.map(|(_, glyphs)| glyphs.map(|g| g.current)),
+                roll.into_iter()
+                    .flatten()
+                    .map(|(_, glyphs)| glyphs.map(|g| g.current))
+                    .collect::<Vec<_>>(),
                 [[0, 1, 5], [0, 0, 5]]
             );
-            room.age_ms -= 1.;
         }
-        room.age_ms += 7500. - Results::SLIDE_MS / 2.;
+        for dt in [7001., 1., 251., 1., 125.] {
+            assert!(!room.advance(dt));
+        }
         assert!(b.patch(&room, &mut attrs, &mut offsets).is_none());
-        let left = b.teams.as_ref().map_or(b.personal, |t| t.list);
+        let left = b.teams.as_ref().map_or(b.personal, |t| t.two.list);
         assert_eq!(offsets[&left.id], -450.);
         if let Some(t) = &b.teams {
             assert_eq!(offsets[&t.right.id], t.right.width / 2.);
         }
-        room.age_ms += Results::SLIDE_MS / 2.;
+        assert!(!room.advance(Results::SLIDE_MS / 2.));
         assert!(b.patch(&room, &mut attrs, &mut offsets).is_none());
         assert_eq!(attrs[&(b.list.id, "visible")], "false");
         assert_eq!(attrs[&(b.personal.id, "visible")], (!teams).to_string());
-        assert_eq!(attrs[&(b.rank_group, "visible")], "true");
+        assert_eq!(attrs[&(b.rank_group, "visible")], (!teams).to_string());
         if let Some(t) = &b.teams {
-            assert_eq!(attrs[&(t.list.id, "visible")], "true");
+            assert_eq!(attrs[&(t.two.list.id, "visible")], "true");
+            assert_eq!(attrs[&(t.four.list.id, "visible")], "false");
             assert_eq!(attrs[&(t.winner, "texture")], "blueWin@zz");
-            assert_eq!(attrs[&(t.groups[1][0].me, "visible")], "true");
-            assert_eq!(attrs[&(t.groups[0][1].root, "visible")], "false");
+            let local = &t.two.groups[1][0];
+            assert_eq!(attrs[&(local.highlight.frame, "visible")], "true");
+            assert_eq!(
+                attrs[&(local.highlight.panels[0], "hudTint")],
+                "255 0 134 246"
+            );
+            assert_eq!(attrs[&(local.rp[1], "text")], "+ 20");
+            assert_eq!(attrs[&(local.lucci[1], "text")], "+ 0");
+            assert_eq!(attrs[&(local.guild, "guildText")], "车队");
+            assert_eq!(attrs[&(t.two.groups[0][0].rp[0], "visible")], "false");
+            assert_eq!(attrs[&(t.two.groups[0][1].root, "visible")], "false");
+            assert_eq!(attrs[&(t.perfect, "visible")], "false");
+            let perfect = t.perfect;
             room.scores[0].best_rank = None;
             let right = t.right.id;
             assert!(b.patch(&room, &mut attrs, &mut offsets).is_none());
             assert_eq!(attrs[&(right, "visible")], "false");
+            room.scores[0].best_rank = Some(1);
+            room.perfect = Some(true);
+            assert!(b.patch(&room, &mut attrs, &mut offsets).is_none());
+            assert_eq!(attrs[&(perfect, "visible")], "true");
         } else {
             assert_eq!(attrs[&(b.details[1].rank.unwrap(), "text")], "x");
+            assert_eq!(
+                attrs[&(b.details[0].highlight.panels[1], "hudTint")],
+                PERSONAL_RANK_TINT
+            );
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn four_team_receipt_uses_duo_groups_and_the_authoritative_score_columns() -> Result<(), String> {
+    use crate::desktop::room::Row;
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open(std::path::Path::new(&data))?;
+    let pack = client.resource_version()?;
+    let mode = RaceMode::SpeedTeam;
+    let mut stage = window(&mut client, mode, 4)?;
+    let groups = children(node(&mut stage, "final.teams4")?)?;
+    for (group, color) in groups.iter_mut().zip(FOUR_TEAMS) {
+        assert_eq!(xml_attr(group, "leftTopWH"), Some("0 0 702 130"));
+        let bg = node(group, "backPanel")?;
+        assert_eq!(
+            xml_attr(bg, "image"),
+            Some(format!("{color}Box_duo@zz").as_str())
+        );
+    }
+    let mut doc = vehicle_document(
+        &[stage],
+        &mut client,
+        pack,
+        true,
+        Some("gui_/tachometer/dual/tacho.bml"),
+        3,
+        None,
+        VehicleHudArt::default().with_race_roster(true),
+        &[],
+    )?;
+    let mut bindings = Bindings::bind(&mut client, &mut doc, mode, &[])?;
+    let scores = [
+        (4, 21, Some(1)),
+        (3, 13, Some(2)),
+        (2, 9, Some(3)),
+        (1, 1, Some(4)),
+    ];
+    let mut room = Results {
+        native_pages: true,
+        scores: scores
+            .map(|(team_id, points, best_rank)| crate::TeamScore {
+                team_id,
+                points,
+                best_rank,
+            })
+            .to_vec(),
+        rows: scores
+            .into_iter()
+            .enumerate()
+            .map(|(slot, (team, _, rank))| Row {
+                slot,
+                rank,
+                team: Some(team),
+                name: format!("seat {slot}"),
+                finish: Some(12_000. + slot as f64),
+            })
+            .collect(),
+        slot: Some(2),
+        ..Default::default()
+    };
+    let mut attrs = HashMap::new();
+    let mut offsets = BTreeMap::new();
+    assert!(!room.advance(Results::RACE_OVER_MS));
+    let roll = bindings.patch(&room, &mut attrs, &mut offsets).unwrap();
+    let [two, four] = bindings.scores.as_ref().unwrap();
+    assert_eq!(attrs[&(two.column.id, "visible")], "false");
+    assert_eq!(attrs[&(four.column.id, "visible")], "true");
+    assert_eq!(
+        roll.map(|entry| &attrs[&(entry.unwrap().0, "text")]),
+        ["1", "9", "13", "21"]
+    );
+    for dt in [251., 1., 7001., 1., 251.] {
+        assert!(!room.advance(dt));
+    }
+    attrs.clear();
+    assert!(bindings.patch(&room, &mut attrs, &mut offsets).is_none());
+    let teams = bindings.teams.as_ref().unwrap();
+    assert_eq!(attrs[&(teams.two.list.id, "visible")], "false");
+    assert_eq!(attrs[&(teams.four.list.id, "visible")], "true");
+    assert_eq!(attrs[&(teams.winner, "texture")], "blueWin@zz");
+    let own = &teams.four.groups[1][0];
+    assert_eq!(attrs[&(own.name, "text")], "seat 2");
+    assert_eq!(
+        attrs[&(own.highlight.panels[0], "hudTint")],
+        "255 255 204 27"
+    );
     Ok(())
 }

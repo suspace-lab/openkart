@@ -102,7 +102,7 @@ impl Scene {
                 s.hud.focus_slot = focus;
                 s.hud.ranks =
                     crate::host::hud::ParticipantProgress::grid_ranks(frames, focus, receipt, dnf);
-                g.map_race_projection(s.view, frames, step)
+                g.map_race_projection(s.view, frames, step, None)
                     .map_err(|e| e.to_string())?;
                 s.hud.room_peers.clear();
                 s.hud

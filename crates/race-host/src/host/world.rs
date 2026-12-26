@@ -1207,7 +1207,15 @@ impl WorldScene {
             return Err("Invalid projected driver count".into());
         }
         renderer
-            .map_race_projection(self.view, frames, step)
+            .map_race_projection(
+                self.view,
+                frames,
+                step,
+                self.hud
+                    .room
+                    .observed_seat
+                    .map(|i| (i, self.hud.room.fixed_camera)),
+            )
             .map_err(msg)?;
         if let Some(ranks) = receipt {
             self.set_receipt(ranks)?;
@@ -1221,6 +1229,10 @@ impl WorldScene {
 
     pub(crate) fn set_rank_teams(&mut self, teams: [u8; 8]) {
         self.rank_teams = teams;
+    }
+
+    pub(crate) fn toggle_rider_names(&mut self) {
+        self.hud.toggle_rider_names();
     }
 
     /// Accept the race owner's grid order. Recordings are outside that order.
@@ -1254,6 +1266,7 @@ impl WorldScene {
         }
         self.hud.room = crate::desktop::room::Results {
             native_pages: self.hud.room.native_pages,
+            observed_seat: self.hud.room.observed_seat.map(|_| 0),
             ..Default::default()
         };
         self.rank_teams = [0; 8];
@@ -1332,7 +1345,12 @@ impl WorldScene {
         video: VideoSettings,
         diagnostics: bool,
         ghost: Option<GhostPlayback>,
-        (driver_names, primary_slot, room_mode): (&[String], usize, Option<crate::RaceMode>),
+        (driver_names, primary_slot, room_mode, observer): (
+            &[String],
+            usize,
+            Option<crate::RaceMode>,
+            bool,
+        ),
         peers: &[crate::session::feed::PeerVisual],
         story: Option<&crate::story::Mission>,
         field_items: Option<&crate::item_media::ItemMedia>,
@@ -2189,7 +2207,9 @@ impl WorldScene {
             track_root,
             boot.modern_layout,
             super::hud::VehicleDashboard {
+                observer,
                 room_mode,
+                primary_slot,
                 kart_items_by_seat: &kart_items_by_seat,
                 item_mode: item_media.is_some(),
                 animal_icon: item_media.and_then(|media| media.animal_icon),
@@ -2286,6 +2306,7 @@ impl WorldScene {
             .iter_mut()
             .filter_map(|v| v.pet.take().map(|p| p.presentation))
             .collect::<Vec<_>>();
+        hud.room.observed_seat = observer.then_some(0);
         let podium = if hud.room.native_pages {
             // The race scene handle is specific to that view. The result view
             // uses the same immutable graph and bindings with its own clock.
@@ -2569,6 +2590,9 @@ impl WorldScene {
             let hidden = self.item_rivals.get(index).is_some_and(|r| r.hidden);
             progress.driver(frame, hidden);
         }
+        if let Some(slot) = self.hud.room.observed_seat {
+            progress.observe(slot, drivers);
+        }
         if let (Some((split, hud)), [_, peer]) = (&mut self.split, drivers) {
             use crate::desktop::hud::Standing;
             let standing = self
@@ -2626,9 +2650,33 @@ impl WorldScene {
             )?;
             return Ok(frame.hud.finish);
         }
+        let live_names = self.podium.is_some()
+            && self.projection.is_some()
+            && self.receipt.is_none()
+            && self.hud.room.observed_seat.is_none();
         let aim = surface
-            .prepare(renderer, &frame, obs, time_ms, 0., self.reticle.active())?
+            .prepare(
+                renderer,
+                &frame,
+                obs,
+                time_ms,
+                0.,
+                self.reticle.active() || live_names,
+            )?
             .map_or([None, None], |camera| {
+                if let Some(podium) = self.podium.as_ref().filter(|_| live_names) {
+                    for (index, driver) in peers.iter().enumerate() {
+                        let row = index + 1;
+                        let slot = crate::desktop::room::grid_slot(self.primary_slot, row);
+                        if !self.projected_dnf[slot] {
+                            progress.rider_name_positions[slot] = podium::live_label(
+                                &camera,
+                                driver.position,
+                                podium.rider(row).linked.is_some(),
+                            );
+                        }
+                    }
+                }
                 self.reticle
                     .project(obs, camera, self.size, metrics.scale_factor)
             });
