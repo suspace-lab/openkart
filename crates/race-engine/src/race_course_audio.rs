@@ -158,7 +158,8 @@ impl RaceCourseAudioPlan {
                 continue;
             };
             // Optional scene audio must not prevent unrelated track geometry loading.
-            let Ok(clip) = self.request(name, &[SURROUND], &["ogg", "wav", "flac"]) else {
+            let Ok(clip) = self.request(name.trim_end(), &[SURROUND], &["ogg", "wav", "flac"])
+            else {
                 continue;
             };
             self.ambient.push(AmbientRequest {
@@ -493,6 +494,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn placement_av_rejects_f32_overflow() {
+        let mut world = bevy::prelude::World::new();
+        let input = json!({"kind":"course","sounds":[{"placement":true,"position":[10.,0.,0.],"duration":1.,
+            "config":{"maxRadius":5.,"minRadius":1e40,"maxVolume":1e40,"minVolume":0.,"spacing":0.,
+            "timeLineOffset":-1.,"timeLine":[],"panning":true}}]});
+        assert!(spatial_audio::create(&mut world, &input.to_string()).is_err());
+    }
+
+    #[test]
     fn placement_av_rain_follows_shelter_and_reduces_once() {
         let mut route = openkart_simulation::race_driver::RoutePresentation::default();
         let mut stops = 0;
@@ -511,13 +521,14 @@ mod tests {
 
     #[test]
     fn placement_av_reuses_clips_and_keeps_rain_independent() {
-        let placement = json!({"position":[1.,2.,3.],"config":{"filename":"loop"}});
+        let placement = json!({"position":[1.,2.,3.],"config":{"filename":"loop "}});
         let plan = RaceCourseAudioPlan::from_admission(&[], true)
             .unwrap()
             .with_placements(&[placement.clone(), placement], Some(0.5), true)
             .unwrap();
         assert_eq!(plan.sounds.len(), 3);
         assert_eq!(plan.ambient.len(), 2);
+        assert_eq!(plan.sounds[plan.ambient[0].clip].filename, "loop");
         assert_eq!(plan.ambient[0].clip, plan.ambient[1].clip);
         let (base, volume, on_start) = plan.rain_base.unwrap();
         assert_ne!(Some(base), plan.rain);

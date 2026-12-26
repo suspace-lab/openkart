@@ -975,7 +975,7 @@ fn parsed_admission_course_with_map_item(
     bytes.extend(0_u32.to_le_bytes()); // Children.
     bytes.extend([0; 15 * 4 + 6 * 4 + 1 + 4 + 6 * 4 + 4 + 1 + 11 + 1]);
     bytes.extend(
-        (4_u32 + if kind == "audio" { 3 } else { 0 } + if surfaces.is_some() { 4 } else { 0 })
+        (4_u32 + if kind == "audio" { 5 } else { 0 } + if surfaces.is_some() { 4 } else { 0 })
             .to_le_bytes(),
     );
     object(&mut bytes, 0x2e6105e0, 3, "");
@@ -1042,8 +1042,9 @@ fn parsed_admission_course_with_map_item(
             "sound",
             &[
                 ("filename", "impact"),
-                ("timeLine1", "2700"),
+                ("timeLine1", "5433.3"),
                 ("timeLine2", "5995"),
+                ("spacing", "4566.7"),
                 ("maxVolume", ".7"),
                 ("panning", "true"),
             ],
@@ -1052,6 +1053,20 @@ fn parsed_admission_course_with_map_item(
         reference(&mut bytes, 2);
         bytes.extend(83_u32.to_le_bytes());
         reference(&mut bytes, 9);
+        for (id, filename, spacing) in [(11, "second", "1.4"), (12, "third", "4566.7")] {
+            object(&mut bytes, 0x0aa802cf, id, "sound_sample");
+            property(
+                &mut bytes,
+                40 + id,
+                "sound",
+                &[
+                    ("filename", filename),
+                    ("spacing", spacing),
+                    ("timeLine1", "5433.3"),
+                ],
+            );
+            bytes.extend([0; 15 * 4]);
+        }
         object(&mut bytes, 0x1953044c, 10, "track");
         property(
             &mut bytes,
@@ -2451,9 +2466,13 @@ fn placement_av_sources_keep_one_voice_per_object() {
     let features = runtime_features(&graph, "time-attack").unwrap();
     let sounds = &features["courseSounds"];
     assert_eq!(sounds[0]["config"]["filename"], "sample.wav");
-    assert_eq!(sounds[1]["config"]["timeLine"], json!([2700., 5995.]));
+    assert_eq!(sounds[1]["config"]["timeLine"], json!([5433.3, 5995.]));
     assert_eq!(sounds[1]["config"]["maxVolume"], 0.7);
-    assert_eq!(sounds.as_array().unwrap().len(), 2);
+    assert_eq!(sounds[1]["config"]["spacing"], 4566.7);
+    assert_eq!(sounds.as_array().unwrap().len(), 4);
+    assert_eq!(sounds[2]["config"]["spacing"], 1.4);
+    assert_eq!(sounds[3]["config"]["timeLine"], json!([5433.3]));
+    assert_eq!(sounds[3]["config"]["spacing"], 4566.7);
 }
 
 #[test]

@@ -164,7 +164,7 @@ pub fn create(world: &mut World, source: &str) -> Result<u32, RuntimeError> {
         .iter()
         .chain(sound.position.iter())
         .chain(c.time_line.iter())
-        .all(|v| v.is_finite())
+        .all(|v| (*v as f32).is_finite())
             || sound.duration < 0.0
         {
             return Err(fail("Invalid spatial sound number"));
@@ -272,6 +272,10 @@ pub(crate) fn update_with_right(
                 continue;
             }
             let volume = ambient_volume(c, d);
+            if !volume.is_finite() {
+                command(&mut out, i, 0, 0., 0., false, time, false);
+                continue;
+            }
             command(
                 &mut out,
                 i,
@@ -329,6 +333,12 @@ pub(crate) fn update_with_right(
         } else {
             0.0
         };
+        // Finite inputs can still overflow a single-precision slope.
+        if !volume.is_finite() || !pan.is_finite() {
+            state.active = false;
+            command(&mut out, i, 0, 0., 0., false, time, c.panning);
+            continue;
+        }
         if !state.active
             || repeating
                 && (time.wrapping_sub(state.last_trigger) > spec.repeat || timeline_trigger)

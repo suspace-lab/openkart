@@ -729,7 +729,7 @@ fn finish(mut p: Plan<'_>) -> EventAdmission<'_> {
             .get_or_insert("gravity marker value is invalid".into());
     }
     let sound = last("sound").and_then(|marker| {
-        let sound = parse_sound(marker);
+        let sound = parse_sound(marker, false);
         if sound.is_none() {
             p.failure
                 .get_or_insert("sound marker field is invalid".into());
@@ -765,15 +765,23 @@ pub(super) fn placement_sound(node: &BinaryXml) -> Option<EventSound<'_>> {
             .iter()
             .map(|a| (a.name.as_str(), a.value.as_str())),
     );
-    let sound = parse_sound(&marker)?;
-    (sound.timeline_offset == -1.
+    let sound = parse_sound(&marker, true)?;
+    ([
+        sound.min_radius,
+        sound.max_radius,
+        sound.min_volume,
+        sound.max_volume,
+    ]
+    .iter()
+    .all(|value| (*value as f32).is_finite())
+        && sound.timeline_offset == -1.
         && sound.spacing >= 0.
         && sound.timeline.iter().all(|t| *t >= 0.)
         && sound.timeline.windows(2).all(|pair| pair[0] <= pair[1]))
     .then_some(sound)
 }
 
-fn parse_sound<'a>(marker: &EventMarker<'a>) -> Option<EventSound<'a>> {
+fn parse_sound<'a>(marker: &EventMarker<'a>, placement: bool) -> Option<EventSound<'a>> {
     let number_default = |key: &str, fallback: f64| {
         if !marker.attributes.contains_key(key) {
             Some(fallback)
@@ -793,11 +801,20 @@ fn parse_sound<'a>(marker: &EventMarker<'a>) -> Option<EventSound<'a>> {
         Some("false") => false,
         _ => return None,
     };
+    // Placement times can be fractional milliseconds. Nested event markers
+    // retain their integer contract.
+    let time = |key| {
+        if placement {
+            marker.number(key)
+        } else {
+            marker.integer(key)
+        }
+    };
     // Time marks use XML insertion order, including the unnumbered form.
     let mut timeline = Vec::new();
     for &key in &marker.attribute_keys {
         if key != "timeLineOffset" && key.starts_with("timeLine") {
-            timeline.push(marker.integer(key)?);
+            timeline.push(time(key)?);
         }
     }
     Some(EventSound {
@@ -807,7 +824,11 @@ fn parse_sound<'a>(marker: &EventMarker<'a>) -> Option<EventSound<'a>> {
         min_volume: number_default("minVolume", 0.)?,
         min_radius: number_default("minRadius", 1.)?,
         panning,
-        spacing: integer_default("spacing", 0.)?,
+        spacing: if marker.attributes.contains_key("spacing") {
+            time("spacing")?
+        } else {
+            0.
+        },
         timeline_offset: integer_default("timeLineOffset", -1.)?,
         timeline,
     })

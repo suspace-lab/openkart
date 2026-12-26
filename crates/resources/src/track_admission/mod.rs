@@ -345,7 +345,6 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
     let mut obstacles = Vec::new();
     let mut course_sounds = Vec::new();
     let mut sound_ids = std::collections::HashSet::new();
-    let mut dummy_names = std::collections::HashSet::new();
     let course_audio = shared_course(mode) && mode != "school-speed";
     let mut dummy_visual_roots = Vec::new();
     let mut invisible_nodes = Vec::new();
@@ -386,9 +385,10 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
                 property.sound.and_then(event::placement_sound),
                 placement.transform(),
             ) {
-                if !dummy || dummy_names.insert(cstr(&placement.name)) {
-                    course_sounds.push(json!({"placementObjectId":id, "config":config, "position":transform.position}));
-                }
+                // Distinct placements may share a display name and use different clips.
+                course_sounds.push(
+                    json!({"placementObjectId":id, "config":config, "position":transform.position}),
+                );
             }
         }
         if dummy {
