@@ -344,6 +344,7 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
     let mut events = Vec::new();
     let mut obstacles = Vec::new();
     let mut course_sounds = Vec::new();
+    let mut course_sound_issues = Vec::new();
     let mut sound_ids = std::collections::HashSet::new();
     let course_audio = shared_course(mode) && mode != "school-speed";
     let mut dummy_visual_roots = Vec::new();
@@ -381,14 +382,14 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
         // Placement sound is a sibling of object/road. Never walk the render
         // subtree here: it may mirror the very same placement sound.
         if course_audio && sound_ids.insert(id) {
-            if let (Some(config), Some(transform)) = (
-                property.sound.and_then(event::placement_sound),
-                placement.transform(),
-            ) {
+            if let (Some(node), Some(transform)) = (property.sound, placement.transform()) {
                 // Distinct placements may share a display name and use different clips.
-                course_sounds.push(
-                    json!({"placementObjectId":id, "config":config, "position":transform.position}),
-                );
+                match event::placement_sound(node) {
+                    Ok(config) => course_sounds.push(
+                        json!({"placementObjectId":id, "config":config, "position":transform.position}),
+                    ),
+                    Err(reason) => course_sound_issues.push(json!({"placementObjectId":id,"reason":reason})),
+                }
             }
         }
         if dummy {
@@ -494,6 +495,7 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
         "obstacles": obstacles,
         "dummyVisualRoots": dummy_visual_roots,
         "courseSounds": course_sounds,
+        "courseSoundIssues": course_sound_issues,
         "invisibleNodes": invisible_nodes,
         "mapItems": if item_mode { item_cubes } else { 0 },
         "mapItemDescriptors": map_item_descriptors,

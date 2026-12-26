@@ -758,27 +758,40 @@ fn finish(mut p: Plan<'_>) -> EventAdmission<'_> {
     }))
 }
 
-pub(super) fn placement_sound(node: &BinaryXml) -> Option<EventSound<'_>> {
+pub(super) fn placement_sound(node: &BinaryXml) -> Result<EventSound<'_>, &'static str> {
     let marker = EventMarker::read(
         &node.name,
         node.attributes
             .iter()
             .map(|a| (a.name.as_str(), a.value.as_str())),
     );
-    let sound = parse_sound(&marker, true)?;
-    ([
+    let sound = parse_sound(&marker, true).ok_or("invalid sound attributes")?;
+    // The spatial scheduler checks single-precision range for the entire bank.
+    // Reject invalid values here while each placement is still independent.
+    let finite = |value: f64| (value as f32).is_finite();
+    if ![
         sound.min_radius,
         sound.max_radius,
         sound.min_volume,
         sound.max_volume,
     ]
-    .iter()
-    .all(|value| (*value as f32).is_finite())
-        && sound.timeline_offset == -1.
-        && sound.spacing >= 0.
-        && sound.timeline.iter().all(|t| *t >= 0.)
-        && sound.timeline.windows(2).all(|pair| pair[0] <= pair[1]))
-    .then_some(sound)
+    .into_iter()
+    .all(finite)
+    {
+        return Err("invalid radius or volume");
+    }
+    if sound.timeline_offset != -1. {
+        return Err("unsupported timeLineOffset");
+    }
+    if !finite(sound.spacing) || sound.spacing < 0. {
+        return Err("invalid spacing");
+    }
+    if sound.timeline.iter().any(|&t| !finite(t) || t < 0.)
+        || sound.timeline.windows(2).any(|pair| pair[0] > pair[1])
+    {
+        return Err("invalid timeLine");
+    }
+    Ok(sound)
 }
 
 fn parse_sound<'a>(marker: &EventMarker<'a>, placement: bool) -> Option<EventSound<'a>> {

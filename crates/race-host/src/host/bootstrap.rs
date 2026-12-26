@@ -2374,6 +2374,15 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 .unwrap_or("unsupported runtime owner"),
         ));
     }
+    if let Some(issues) = features["courseSoundIssues"].as_array() {
+        for issue in issues {
+            eprintln!(
+                "{track_root}: skipping course sound placement {}: {}",
+                issue["placementObjectId"],
+                issue["reason"].as_str().unwrap_or("invalid sound"),
+            );
+        }
+    }
     let admitted_events = features["events"]
         .as_array()
         .map(Vec::as_slice)
