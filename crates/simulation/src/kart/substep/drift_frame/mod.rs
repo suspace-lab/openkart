@@ -28,7 +28,7 @@ struct Particle {
     render: f64,
 }
 /// Per-wheel and road decisions from the simulation that produced the pose.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DriftSurface {
     pub blocked: [bool; 2],
     pub slip: bool,

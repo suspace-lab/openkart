@@ -1521,6 +1521,8 @@ fn check_room_on(
     }
     let mut retry = join(if reversed { "2" } else { "1" })?;
     let resumed = wait(&mut retry, prior.step + 1)?;
+    assert!(resumed.frames[grant].drift_surface.is_some());
+    assert_eq!(resumed.frames[grant].pose_clock, None);
     if has_items {
         // Rejoining must neither refill a spent slot nor grant the other
         // driver an opening item their own vehicle never received.
@@ -1537,6 +1539,8 @@ fn check_room_on(
     // Wait for accepted input after the baseline before disconnecting again.
     let live = wait(&mut retry, resumed.step + 40)?;
     assert!(live.receipt.is_none());
+    assert!(live.frames[grant].drift_surface.is_some());
+    assert_eq!(live.frames[grant].pose_clock, None);
     if matches!(&source, Source::Content { .. }) {
         assert!(wait(&mut two, live.step)?.frames[1].pose_clock.is_some());
     }
@@ -2137,6 +2141,11 @@ fn team_nitro_rejoins_from_a_baseline_and_replays_a_drift() -> Outcome<()> {
             .iter()
             .map(State::from)
             .eq(a.frames().iter().map(State::from)));
+        for (remote, authority) in frames.iter().zip(a.frames()) {
+            assert!(authority.drift_surface.is_some());
+            assert_eq!(remote.drift_surface, authority.drift_surface);
+            assert_eq!(remote.pose_clock, None);
+        }
     }
 
     while a.phase() != Phase::Settling {

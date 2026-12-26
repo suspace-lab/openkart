@@ -80,7 +80,8 @@ pub struct RolloutFrame {
     pub draft: DraftOutput,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_nitro: Option<TeamNitroFrame>,
-    #[serde(skip)]
+    /// Authoritative wheel, road and dual-booster decisions for projected FX.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drift_surface: Option<DriftSurface>,
     pub position: [f64; 3],
     pub velocity: [f64; 3],
@@ -196,7 +197,7 @@ impl RolloutFrame {
             velocity: self.velocity,
             drifting: self.drifting,
         };
-        // Late observers have wheel compression but no obstacle or road material.
+        // Older frames only carry enough information to approximate wheel contact.
         let surface = self.drift_surface.unwrap_or_else(|| DriftSurface {
             blocked: std::array::from_fn(|i| {
                 !self.wheel_contact
@@ -233,6 +234,7 @@ impl RolloutFrame {
             && self.team_nitro.is_none_or(|team| {
                 (0. ..=1.).contains(&team.ratio) && f64::from(team.settled_at_ms) <= self.time_ms
             })
+            && self.drift_surface.is_none_or(|surface| surface.mode <= 2)
             && [
                 self.best_lap_ms,
                 self.local_distance,
@@ -341,6 +343,78 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reconnected_projection_preserves_authoritative_drift_fx() {
+        let mut v = [0.; 512];
+        v[212..214].fill(0.5);
+        v[426] = 3.;
+        let surface = DriftSurface {
+            blocked: [true, false],
+            slip: true,
+            mode: 1,
+            normal: false,
+            dual_team: true,
+        };
+        let frame = RolloutFrame {
+            booster_state: 10,
+            speed_kmh: 72.,
+            velocity: [20., 0., 0.],
+            forward: [1., 0., 0.],
+            wheel_contact: true,
+            drifting: true,
+            motion: Some(KartMotion::capture(&v, &[0; 36])),
+            drift_surface: Some(surface),
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(frame).unwrap();
+        let mut legacy = wire.clone();
+        legacy.as_object_mut().unwrap().remove("drift_surface");
+        let legacy = serde_json::from_value::<RolloutFrame>(legacy).unwrap();
+        let (timeline, (_, fallback)) = legacy.projected_fx();
+        assert_eq!(legacy.drift_surface, None);
+        assert_eq!(fallback.blocked, [false; 2]);
+        assert!(!fallback.slip);
+        assert_eq!(fallback.mode, 0);
+        assert!(fallback.normal);
+        assert!(!timeline.team);
+        assert!(
+            RolloutFrame {
+                booster_state: 4,
+                ..legacy
+            }
+            .projected_fx()
+            .0
+            .team
+        );
+
+        let resumed = serde_json::from_value::<RolloutFrame>(wire).unwrap();
+        assert!(resumed.valid_presentation());
+        let (timeline, (_, projected)) = resumed.projected_fx();
+        assert_eq!(projected, surface);
+        assert_eq!(
+            timeline,
+            DriftTimeline {
+                state: 10,
+                mode: 3,
+                exceed: false,
+                team: true,
+            }
+        );
+        let normal_dual = RolloutFrame {
+            drift_surface: Some(DriftSurface {
+                dual_team: false,
+                ..surface
+            }),
+            ..resumed
+        };
+        assert!(!normal_dual.projected_fx().0.team);
+        let invalid = RolloutFrame {
+            drift_surface: Some(DriftSurface { mode: 3, ..surface }),
+            ..resumed
+        };
+        assert!(!invalid.valid_presentation());
+    }
+
+    #[test]
     fn projected_motion_is_optional_and_validated_before_display() {
         let frame = RolloutFrame::default();
         let mut legacy = serde_json::to_value(frame).unwrap();
@@ -355,7 +429,12 @@ mod tests {
             }),
             ..frame
         };
-        assert_eq!(serde_json::to_value(local).unwrap(), legacy);
+        let mut projection = serde_json::to_value(local).unwrap();
+        assert_eq!(
+            projection.as_object_mut().unwrap().remove("drift_surface"),
+            Some(serde_json::to_value(local.drift_surface.unwrap()).unwrap())
+        );
+        assert_eq!(projection, legacy);
         assert!(legacy.get("small_boost_ready").is_none());
         let ready = RolloutFrame {
             small_boost_ready: true,
