@@ -69,6 +69,7 @@ impl Session {
             kart.as_deref(),
             player.last_track.as_deref(),
         )?;
+        menu.set_preview(rider.clone(), player.equipment.clone(), player.rider_color);
         menu.set_activities(
             options.client.clone(),
             pack.effective_region(),
@@ -174,6 +175,35 @@ pub fn run(options: Options) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a local CN pack"]
+    fn garage_wiring_restores_rider_equipment_and_paint() -> Result<(), String> {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("player.json");
+        let player = Profile {
+            character: Some("bazzi".into()),
+            rider_color: Some(2),
+            equipment: openkart_runtime::RaceEquipmentSelection {
+                color_id: Some(EquipmentItem::Id(1)),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        std::fs::write(&profile, player.bytes()).unwrap();
+        let (_, menu) = Session::open(Options {
+            client: std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap().into(),
+            profile: profile.clone(),
+            region: Region::Cn,
+            character: None,
+        })?;
+        assert_eq!(
+            menu.preview_selection(),
+            Some(("bazzi", &player.equipment, Some(2)))
+        );
+        assert_eq!(Profile::load(&profile).unwrap(), player);
+        Ok(())
+    }
 
     #[test]
     fn garage_progress_is_scoped_to_profile_and_canonical_rider() {

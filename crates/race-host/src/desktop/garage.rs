@@ -206,6 +206,12 @@ impl Menu {
         }
     }
 
+    /// The selected rider, equipment and independent rider paint, if configured.
+    pub fn preview_selection(&self) -> Option<(&str, &crate::RaceEquipmentSelection, Option<u32>)> {
+        let rider = self.pages[0].stage.rider.as_ref()?;
+        Some((&rider.id, &rider.equipment, rider.color))
+    }
+
     pub fn selection(&self) -> (&str, &str) {
         (&self.pages[0].selected().id, &self.pages[1].selected().id)
     }
@@ -320,7 +326,7 @@ impl Menu {
             prepare: &mut prepare,
             race: None,
             result: Ok(()),
-            pointer: None,
+            pointer: Pointer::default(),
         };
         events.run_app(&mut picker).map_err(|e| e.to_string())?;
         picker.result
@@ -333,7 +339,35 @@ struct Picker<'a> {
     prepare: &'a mut dyn FnMut(&str, &str, Event) -> Result<Launch, String>,
     race: Option<Box<Desktop>>,
     result: Result<(), String>,
-    pointer: Option<[f64; 2]>,
+    pointer: Pointer,
+}
+
+#[derive(Default)]
+struct Pointer {
+    position: Option<[f64; 2]>,
+    down: bool,
+}
+
+impl Pointer {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn update(&mut self, event: &WindowEvent) -> bool {
+        match event {
+            WindowEvent::CursorMoved { position, .. } => self.position = Some((*position).into()),
+            WindowEvent::CursorLeft { .. } | WindowEvent::Focused(false) => self.clear(),
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.down = state.is_pressed() && self.position.is_some();
+            }
+            _ => return false,
+        }
+        true
+    }
 }
 
 impl Picker<'_> {
@@ -380,7 +414,8 @@ impl Picker<'_> {
             .filter(|l| l.finished())
             .map(|l| l.summary());
         self.race = None;
-        self.pointer = None;
+        self.pointer.clear();
+        view.pointer(None, false);
         match result {
             Ok(summary) => {
                 self.menu.returned(&summary);
@@ -426,6 +461,10 @@ impl ApplicationHandler for Picker<'_> {
         if view.window.id() != id || events.exiting() {
             return;
         }
+        if self.pointer.update(&event) {
+            view.pointer(self.pointer.position, self.pointer.down);
+            view.window.request_redraw();
+        }
         let key = match event {
             WindowEvent::CloseRequested => {
                 events.exit();
@@ -442,19 +481,11 @@ impl ApplicationHandler for Picker<'_> {
                 }
                 return;
             }
-            WindowEvent::CursorMoved { position, .. } => {
-                self.pointer = Some(position.into());
-                return;
-            }
-            WindowEvent::CursorLeft { .. } => {
-                self.pointer = None;
-                return;
-            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } => self.pointer.and_then(|p| view.hit(p)),
+            } => self.pointer.position.and_then(|p| view.hit(p)),
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
@@ -514,4 +545,42 @@ fn garage_review_story_definition_error_is_visible() {
     assert!(!menu.label().contains("unsupported"));
     menu.cursor = 1;
     assert!(menu.label().contains("unsupported"));
+}
+
+#[test]
+fn garage_wiring_pointer_tracks_drag_release_and_reset() {
+    let device_id = winit::event::DeviceId::dummy();
+    let moved = |x| WindowEvent::CursorMoved {
+        device_id,
+        position: winit::dpi::PhysicalPosition::new(x, 24.),
+    };
+    let mouse = |state| WindowEvent::MouseInput {
+        device_id,
+        state,
+        button: MouseButton::Left,
+    };
+    let mut pointer = Pointer::default();
+    for event in [
+        WindowEvent::CursorLeft { device_id },
+        WindowEvent::Focused(false),
+    ] {
+        assert!(pointer.update(&moved(10.)));
+        assert_eq!(pointer.position, Some([10., 24.]));
+        assert!(pointer.update(&mouse(ElementState::Pressed)));
+        assert!(pointer.update(&moved(18.)));
+        assert!(pointer.down);
+        assert_eq!(pointer.position, Some([18., 24.]));
+        assert!(pointer.update(&mouse(ElementState::Released)));
+        assert!(!pointer.down);
+        assert_eq!(pointer.position, Some([18., 24.]));
+        pointer.update(&mouse(ElementState::Pressed));
+        assert!(pointer.update(&event));
+        assert_eq!(pointer.position, None);
+        assert!(!pointer.down);
+    }
+    pointer.update(&moved(20.));
+    pointer.update(&mouse(ElementState::Pressed));
+    pointer.clear();
+    assert_eq!(pointer.position, None);
+    assert!(!pointer.down);
 }
