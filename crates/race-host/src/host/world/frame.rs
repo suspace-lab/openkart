@@ -22,7 +22,7 @@ impl RaceSurface {
         obs: &FrameObservation,
         overlays: FrameCapabilities,
         story_failure_age_ms: Option<u32>,
-        (new_record, best_ms): (bool, Option<u32>),
+        local_record: Option<(bool, Option<u32>)>,
     ) -> Result<NormalRaceFrame, RuntimeError> {
         let mut frame = renderer.normal_race_frame(
             self.session,
@@ -49,7 +49,7 @@ impl RaceSurface {
             },
         )?;
         if let Some(finish) = &mut frame.hud.finish {
-            apply_settlement(finish, new_record, best_ms);
+            apply_settlement(finish, obs, local_record);
         }
         Ok(frame)
     }

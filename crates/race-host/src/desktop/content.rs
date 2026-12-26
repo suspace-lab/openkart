@@ -526,15 +526,21 @@ impl StaticScene {
             clear_color: [0., 0., 0., 1.],
             flags: self.flags,
         };
-        let frame = surface.plan(g, obs, self.frame_capabilities(), None, record)?;
+        let projected = matches!(self.standing, hud::Standing::Projected(_));
+        let frame = surface.plan(
+            g,
+            obs,
+            self.frame_capabilities(),
+            None,
+            (!projected).then_some(record),
+        )?;
         // Read committed poses only. Projected fields already supply a focused
         // observation and must never display this renderer's local simulation.
-        let local =
-            if self.drivers.len() > 1 && !matches!(self.standing, hud::Standing::Projected(_)) {
-                g.race_driver_frames(self.session, self.race)?
-            } else {
-                Vec::new()
-            };
+        let local = if self.drivers.len() > 1 && !projected {
+            g.race_driver_frames(self.session, self.race)?
+        } else {
+            Vec::new()
+        };
         let time = frame.world_time_ms(remainder);
         if !self.ghosts.is_empty() {
             self.hud.room_peers.clear();

@@ -65,6 +65,7 @@ cargo test --locked --release -p openkart-direct -p openkart-race-host --lib -- 
 # Only the desktop build resolves display media. Keep the room tests headless.
 cargo test --locked --release -p openkart-race-host --features desktop --lib -- \
   --exact world_session::authority::m2_authority::display_resolves_course_markers_before_comparing_layout \
+  world_session::m2_checkpoint::direct_results_keep_each_drivers_fastest_completed_lap \
   --ignored --test-threads=1 --nocapture
 for rtt in 50 100 200; do
     for loss in 0 5; do

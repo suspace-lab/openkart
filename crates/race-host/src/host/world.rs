@@ -712,13 +712,17 @@ fn player_minimap_tint(paint: Option<ActorPaint>) -> Option<u32> {
     openkart_race_hud::scene::minimap_marker_tint(None, paint.map(|paint| paint.primary))
 }
 
-fn apply_settlement(
+pub(crate) fn apply_settlement(
     finish: &mut openkart_race_hud::finish::FinishFrame,
-    new_record: bool,
-    best_ms: Option<u32>,
+    obs: &FrameObservation,
+    local_record: Option<(bool, Option<u32>)>,
 ) {
+    // The projected results panel uses the camera driver's best completed lap.
+    let (new_record, best_ms) = local_record.map_or((false, obs.best_lap_ms), |(record, best)| {
+        (record, f64::from(best.unwrap_or_default()))
+    });
     if let Some(results) = &mut finish.results {
-        results.whole_race_best_ms = f64::from(best_ms.unwrap_or_default());
+        results.whole_race_best_ms = best_ms;
     }
     finish.record_at_ms = if new_record && finish.results.is_some() {
         finish
@@ -950,13 +954,77 @@ mod tests {
             ..Default::default()
         };
         let mut frame = predicted;
-        apply_settlement(&mut frame, false, Some(2500));
+        let obs = FrameObservation {
+            best_lap_ms: 1000.,
+            ..Default::default()
+        };
+        apply_settlement(&mut frame, &obs, Some((false, Some(2500))));
         assert_eq!(frame.results.unwrap().whole_race_best_ms, 2500.);
         assert_eq!(frame.record_at_ms, None);
-        apply_settlement(&mut frame, false, None);
+        apply_settlement(&mut frame, &obs, Some((false, None)));
         assert_eq!(frame.results.unwrap().whole_race_best_ms, 0.);
-        apply_settlement(&mut frame, true, Some(3000));
+        apply_settlement(&mut frame, &obs, Some((true, Some(3000))));
         assert_eq!(frame.record_at_ms, Some(3500.));
+    }
+
+    #[test]
+    fn projected_results_display_the_shortest_lap_and_keep_dnf_without_time() {
+        use openkart_race_engine::race_frame_presentation::NormalRaceFrame;
+        use openkart_race_hud::{finish::FinishNodes, HudStyle};
+
+        let mut obs = FrameObservation::default();
+        let running = crate::RolloutFrame {
+            phase: 2,
+            lap: 2,
+            elapsed_ms: 51_328.,
+            best_lap_ms: 43_652.,
+            ..Default::default()
+        };
+        obs.project(&running, 100, false);
+        let live = obs.hud_input(NormalRaceFrame::driver_hud(&running).unwrap(), 2);
+        assert_eq!(live.best_lap_ms, 43_652.);
+        assert!(live.results.is_none());
+
+        let finished = crate::RolloutFrame {
+            phase: 4,
+            lap: 3,
+            elapsed_ms: 84_982.,
+            finish_ms: Some(84_982.),
+            best_lap_ms: 41_330.,
+            ..running
+        };
+        obs.project(&finished, 200, true);
+        let mut finish = NormalRaceFrame::driver_hud(&finished)
+            .unwrap()
+            .finish
+            .unwrap();
+        apply_settlement(&mut finish, &obs, None);
+        assert_eq!(finish.results.unwrap().finish_ms, 84_982.);
+        assert_eq!(finish.results.unwrap().whole_race_best_ms, 41_330.);
+        assert_eq!(finish.record_at_ms, None);
+        let patches = finish.patches(
+            FinishNodes {
+                best: [Some(1), Some(2), Some(3)],
+                ..Default::default()
+            },
+            HudStyle::Modern,
+        );
+        assert_eq!(
+            patches
+                .iter()
+                .map(|patch| patch.value.as_str())
+                .collect::<Vec<_>>(),
+            openkart_race_hud::format_race_time(41_330.)
+        );
+
+        let dnf = crate::RolloutFrame {
+            phase: 4,
+            ..running
+        };
+        obs.project(&dnf, 200, true);
+        let mut finish = NormalRaceFrame::driver_hud(&dnf).unwrap().finish.unwrap();
+        apply_settlement(&mut finish, &obs, None);
+        assert!(finish.results.is_none());
     }
 }
 
@@ -2356,7 +2424,7 @@ impl WorldScene {
             obs,
             self.frame_capabilities(),
             self.hud.story_failure_age_ms,
-            (new_record, best_ms),
+            self.projection.is_none().then_some((new_record, best_ms)),
         )?;
         for pet in self.pet.iter_mut().chain(&mut self.peer_pets) {
             pet.prepare(frame.pet_clock(obs.revision.generation, obs.countdown_step))?;

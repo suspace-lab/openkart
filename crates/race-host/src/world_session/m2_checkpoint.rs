@@ -38,6 +38,71 @@ pub(super) fn pilot(
     Ok(batch)
 }
 
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn direct_results_keep_each_drivers_fastest_completed_lap() -> Result<(), String> {
+    use openkart_race_engine::race_frame_presentation::NormalRaceFrame;
+
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut prepared = PreparedRace::load(
+        data.as_ref(),
+        "village_R01",
+        "dragonSaberX",
+        "bazzi",
+        crate::RaceOptions {
+            mode: RaceMode::grid(false, false),
+            ..crate::RaceOptions::new(2)
+        },
+        crate::Region::Cn,
+    )?;
+    let mut world = prepared.world_session(roster(2), POLICY, None)?;
+    let mut prior = [Action::default(); 2];
+    let mut first: [Option<(f64, f64)>; 2] = [None; 2];
+    let mut best = [None; 2];
+    for tick in 0..16000 {
+        let batch = pilot(&mut world, &mut prior, tick)?;
+        let frames = world.advance(&batch)?;
+        let settled = frames
+            .iter()
+            .all(|frame| frame.phase == 4 && frame.finish_ms.is_some());
+        for (slot, frame) in frames.iter().enumerate() {
+            let mut obs = crate::FrameObservation::default();
+            obs.project(frame, tick as u32, settled);
+            if let Some(finish) = frame.finish_ms {
+                let (split, lap_one) = first[slot].expect("missed the first lap");
+                let fastest = f64::min(lap_one, finish - split);
+                assert!(fastest > 0. && fastest < finish);
+                assert_eq!(frame.best_lap_ms, fastest);
+                assert_eq!(obs.best_lap_ms, fastest);
+                if settled {
+                    let mut finish_frame = NormalRaceFrame::driver_hud(frame)
+                        .map_err(|e| e.to_string())?
+                        .finish
+                        .expect("finished driver needs a result");
+                    crate::host::world::apply_settlement(&mut finish_frame, &obs, None);
+                    let panel = finish_frame.results.unwrap();
+                    assert_eq!(panel.finish_ms, finish);
+                    assert_eq!(panel.whole_race_best_ms, fastest);
+                }
+                assert_eq!(*best[slot].get_or_insert(fastest), fastest);
+            } else {
+                assert!(obs.results.is_none());
+                if frame.best_lap_ms > 0. {
+                    let (_, lap_one) =
+                        *first[slot].get_or_insert((frame.elapsed_ms, frame.best_lap_ms));
+                    assert_eq!(obs.best_lap_ms, lap_one);
+                }
+            }
+        }
+        if settled {
+            assert_ne!(best[0], best[1], "staggered drivers need distinct results");
+            return Ok(());
+        }
+    }
+    Err("two-lap race did not finish".into())
+}
+
 #[test]
 #[ignore = "requires P3563 and isolated ghost storage"]
 fn branch_countdown_racing_reset_and_first_finish() -> Result<(), String> {
