@@ -3,8 +3,10 @@ use crate::host::inputs::{Header, InputQueue, ParticipantId, Policy, Roster, Ste
 use crate::{PreparedRace, RaceMode, RolloutFrame};
 use openkart_race_engine::StaticGrid;
 pub mod authority;
+mod dead_racing;
 pub mod items;
 mod teams;
+pub use dead_racing::DeadRacingPractice;
 pub use teams::TeamScore;
 
 /// A personal finish does not end the field. Apply the deadline only after

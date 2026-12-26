@@ -40,7 +40,7 @@ pub use session::ResultDetail;
 pub mod story;
 mod world_session;
 pub use openkart_race_engine::{ContactEvent, GateEvent};
-pub use world_session::{authority, items, TeamScore};
+pub use world_session::{authority, items, DeadRacingPractice, TeamScore};
 pub use world_session::{RaceCheckpoint, WorldRecord, WorldSession};
 #[cfg(feature = "desktop")]
 pub mod viewer;

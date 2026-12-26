@@ -1631,6 +1631,7 @@ fn race_kart_identity(
 #[derive(Default)]
 pub(crate) struct TrainingPreparation {
     pub(crate) lesson_hints: bool,
+    pub(crate) reverse_practice: bool,
     // Solo replay binds the local pack and competition settings.
     pub(crate) input_resources: std::sync::OnceLock<[u8; 32]>,
     // Opt in only for authority admission. Reuse immutable resolved tables
@@ -2328,7 +2329,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             track_graph,
             "runtimeSummary",
             None,
-            story_track.is_some_and(|id| id.ends_with(":track_rvs")),
+            cache.reverse_practice || story_track.is_some_and(|id| id.ends_with(":track_rvs")),
             true,
         )
     })?;

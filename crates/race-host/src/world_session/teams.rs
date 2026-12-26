@@ -109,6 +109,16 @@ impl TeamScore {
     }
 }
 
+/// Only a caller with both display totals can project practice results.
+/// Abandonment before the first finish leaves the accepted list empty.
+pub(super) fn practice_scores(
+    roster: &Roster,
+    finishers: &[crate::GateEvent],
+    totals: Option<[u8; 2]>,
+) -> Result<Vec<TeamScore>, String> {
+    TeamScore::from_dead_racing_gates(roster, finishers, totals.ok_or("Missing team totals")?)
+}
+
 pub(super) fn standings(
     roster: &Roster,
     finishers: &[crate::GateEvent],
@@ -184,6 +194,21 @@ mod dead_racing {
         let scores = score(&field, 7).unwrap();
         assert_eq!(TeamScore::winner(&scores), Some(2));
         assert_eq!((scores[1].best_rank, scores[1].points), (None, 4));
+    }
+
+    #[test]
+    fn practice_requires_external_totals_and_a_decidable_first_team() {
+        let field = super::super::m1_world::roster(4)
+            .with_teams(vec![2, 2, 1, 1])
+            .unwrap();
+        let first = finish(0, 1, 0.5);
+        let totals = Some([255, 0]);
+        assert!(practice_scores(&field, &[], totals).is_err());
+        assert!(practice_scores(&field, &[first], None).is_err());
+        assert!(practice_scores(&field, &[first, finish(2, 2, 0.5)], totals).is_err());
+        let scores = practice_scores(&field, &[first], totals).unwrap();
+        assert_eq!(TeamScore::winner(&scores), Some(2));
+        assert_eq!((scores[0].points, scores[1].points), (0, 255));
     }
 
     #[test]
