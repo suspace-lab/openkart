@@ -5,7 +5,14 @@ use openkart_native_ui::host_tree::{
 };
 use serde_json::{json, Value};
 
+mod skin;
+pub(super) use skin::Sprite;
+
 pub(super) struct Stage {
+    pub preview: Option<[f64; 4]>,
+    pub arrows: [[Option<Sprite>; 4]; 2],
+    pub source: (std::path::PathBuf, crate::Region),
+    pub rider: Option<(String, crate::RaceEquipmentSelection)>,
     pub size: [f64; 2],
     pub anchor: [f64; 4],
     pub dialect: &'static str,
@@ -85,10 +92,14 @@ impl Stage {
             "Revolution2012" => frames.insert(0, "gui_/revolution/frame.bml".into()),
             _ => frames.insert(0, "gui_/3rdLap/frame.bml".into()),
         }
-        let frames = document(client, &frames)?.map(|(_, root)| root);
+        let frames = document(client, &frames)?;
+        let source_path = (
+            client.directory().to_owned(),
+            client.region_override().unwrap_or("auto").parse()?,
+        );
         let mut bind = |(path, root): (String, Value), choices: &[&str]| {
             let folder = path.rsplit_once('/').unwrap().0;
-            let tree = expand_dialect_includes(dialect, root, |name| {
+            let mut tree = expand_dialect_includes(dialect, root, |name| {
                 document(
                     client,
                     &[
@@ -97,29 +108,46 @@ impl Stage {
                     ],
                 )
             })?;
+            let arrows = skin::arrows(client, &mut tree, folder, frames.as_ref());
             let mut builder = FlatTreeBuilder::new();
             let root = builder.emit(&tree, None);
             let target = choices
                 .iter()
                 .find_map(|name| builder.first_named(name))
                 .ok_or_else(|| format!("Missing selection control in {path}"))?;
-            let ancestors = builder.ancestors(target);
-            // Compile the selector and its parent chain only. Unrelated shop
-            // controls and hidden dialogs can require a separate skin.
-            let keep = |v: &Value| {
-                v.as_u64()
-                    .is_some_and(|id| ancestors.contains(&(id as u32)))
-            };
-            builder.nodes.retain(|node| keep(&node["id"]));
-            for node in &mut builder.nodes {
-                node["children"].as_array_mut().unwrap().retain(keep);
-            }
-            let source = json!({"root":root,"sourceRows":true,
+            let resolve = |target| {
+                let ancestors = builder.ancestors(target);
+                // Compile the selector and its parent chain only. Unrelated shop
+                // controls and hidden dialogs can require a separate skin.
+                let keep = |v: &Value| {
+                    v.as_u64()
+                        .is_some_and(|id| ancestors.contains(&(id as u32)))
+                };
+                let mut nodes: Vec<_> = builder
+                    .nodes
+                    .iter()
+                    .filter(|node| keep(&node["id"]))
+                    .cloned()
+                    .collect();
+                for node in &mut nodes {
+                    node["children"].as_array_mut().unwrap().retain(keep);
+                }
+                let source = json!({"root":root,"sourceRows":true,
                 "coordinateSpace":{"width":size[0] as u32,"height":size[1] as u32},
-                "resources":{"frames":frames,"assets":{},"skin":{"missingFrameFallback":"NoFrameWarn"}},"defaults":{},"nodes":builder.nodes});
-            let anchor = compile_and_resolve_bounds(&source, target, &ancestors, size)
-                .map_err(|e| format!("{path}: {e}"))?;
+                "resources":{"frames":frames.as_ref().map(|(_,root)| root),"assets":{},"skin":{"missingFrameFallback":"NoFrameWarn"}},"defaults":{},"nodes":nodes});
+                compile_and_resolve_bounds(&source, target, &ancestors, size)
+                    .map_err(|e| format!("{path}: {e}"))
+            };
+            let anchor = resolve(target)?;
+            let preview = ["charKartPreview", "kartPreview"]
+                .into_iter()
+                .find_map(|name| builder.first_named(name))
+                .and_then(|id| resolve(id).ok());
             Ok::<_, String>(Self {
+                source: source_path.clone(),
+                rider: None,
+                preview,
+                arrows,
                 size,
                 anchor,
                 dialect,

@@ -1,11 +1,20 @@
 use super::*;
 use openkart_native_ui::host_tree::viewport_rect_for_logical_bounds;
 
+mod preview;
 type Rect = [f64; 4];
 pub(super) struct View {
     pub window: Arc<Window>,
     pub gpu: Option<BevyRenderer>,
+    paint: Paint,
     font: ab_glyph::FontVec,
+}
+
+#[derive(Default)]
+struct Paint {
+    preview: preview::Preview,
+    pointer: Option<[f64; 2]>,
+    down: bool,
     buttons: Vec<(Rect, KeyCode)>,
 }
 
@@ -67,22 +76,54 @@ impl View {
             window,
             gpu: Some(gpu),
             font,
-            buttons: vec![],
+            paint: Paint::default(),
         })
     }
 
     pub fn hit(&self, pointer: [f64; 2]) -> Option<KeyCode> {
-        let [x, y] = buffer_pointer(self.window.inner_size(), pointer);
+        self.paint.hit(self.window.inner_size(), pointer)
+    }
+
+    /// Update input independently of dispatch so disabled buttons cannot fire.
+    pub fn pointer(&mut self, position: Option<[f64; 2]>, down: bool) {
+        self.paint.pointer = position;
+        self.paint.down = down;
+    }
+
+    pub fn draw(&mut self, menu: &Menu) -> Result<(), String> {
+        let physical = self.window.inner_size();
+        if buffer_size(physical).contains(&0) {
+            return Ok(());
+        }
+        let gpu = self.gpu.as_mut().ok_or("Missing garage renderer")?;
+        if !self.paint.draw(gpu, &self.font, physical, menu)? {
+            self.window.request_redraw();
+        }
+        Ok(())
+    }
+}
+
+impl Paint {
+    fn hit(&self, physical: PhysicalSize<u32>, pointer: [f64; 2]) -> Option<KeyCode> {
+        let [x, y] = buffer_pointer(physical, pointer);
         self.buttons
             .iter()
             .find(|([l, t, w, h], _)| x >= *l && x < l + w && y >= *t && y < t + h)
             .map(|(_, key)| *key)
     }
 
-    pub fn draw(&mut self, menu: &Menu) -> Result<(), String> {
-        let size = buffer_size(self.window.inner_size());
-        if size.contains(&0) {
-            return Ok(());
+    fn draw(
+        &mut self,
+        gpu: &mut BevyRenderer,
+        font: &ab_glyph::FontVec,
+        physical: PhysicalSize<u32>,
+        menu: &Menu,
+    ) -> Result<bool, String> {
+        let size = buffer_size(physical);
+        gpu.resize(size[0], size[1]).map_err(|e| e.to_string())?;
+        // A missing actor must not block browsing or race preparation.
+        if self.preview.update(gpu, menu).is_err() {
+            self.preview.image = None;
         }
         let page = &menu.pages[menu.page];
         let stage = &page.stage;
@@ -101,125 +142,244 @@ impl View {
         let bright = [1.; 4];
         let panel = [0.08, 0.15, 0.26, 1.];
         let garage = menu.page == 0;
-        let [ax, ay, aw, ah] = stage.anchor;
-        // Fit a readable selector around the authored slot even on tiny cards.
-        let x = (ax + aw / 2.).clamp(w * 0.36, w * 0.64);
-        let y = (ay + ah / 2.).clamp(h * 0.425, h * 0.49);
+        let layout = Layout::new(stage);
+        let [x, y, width, height] = layout.list;
+        let [px, py, pw, ph] = layout.preview;
         self.buttons.clear();
+        for (key, rect) in layout.buttons() {
+            if page.entries.len() > 1 || !matches!(key, KeyCode::ArrowLeft | KeyCode::ArrowRight) {
+                self.buttons.push((project(rect), key));
+            }
+        }
+        let hover = self.pointer.and_then(|p| self.hit(physical, p));
         let hint =
             "Arrows   Browse       PgUp / PgDn   Skip 10       Enter   Confirm       Esc   Back";
-        let gpu = self.gpu.as_mut().ok_or("Missing garage renderer")?;
         let shown = notice::paint(gpu, size, None, |gpu, images, white, quad| {
             let mut labels = Vec::new();
             let mut label = |text: &str, cx: f64, cy: f64, px: f64, max: f64, color| {
                 let [x, y, width, height] = project([cx, cy, max, px]);
                 let ([tw, th], pixels) =
-                    notice::fitted_title(&self.font, text, height as f32, width as u32);
-                let id = gpu.port_image(tw, th, &notice::SAMPLER, &pixels, false)?;
-                images.push(id);
+                    notice::fitted_title(font, text, height as f32, width as u32);
+                let image = (tw, th, pixels);
                 let (tw, th) = (tw as f64, th as f64);
-                labels.push((id, [x - tw / 2., y - th / 2., tw, th], color));
+                labels.push((image, [x - tw / 2., y - th / 2., tw, th], color));
                 Ok::<_, openkart_race_engine::RuntimeError>(())
             };
             quad(white, project([0., 0., w, h]), dark);
             quad(white, project([0., 0., w, h * 0.009]), accent);
             let heading = if garage {
-                "01   /   Garage"
+                "01    GARAGE"
             } else {
-                "02   /   Time attack"
+                "02    TIME ATTACK"
             };
-            label(heading, w * 0.5, h * 0.105, h * 0.056, w * 0.85, bright)?;
+            label(heading, w * 0.2, h * 0.075, h * 0.051, w * 0.35, bright)?;
             let other = menu.pages[1 - menu.page].selected();
-            let context = if garage { "Track" } else { "Kart" };
             label(
-                &format!("{context}   ·   {}", other.display_name()),
-                w * 0.5,
-                h * 0.18,
-                h * 0.032,
-                w * 0.8,
+                other.display_name(),
+                w * 0.72,
+                h * 0.075,
+                h * 0.036,
+                w * 0.47,
                 muted,
             )?;
-            quad(
-                white,
-                project([x - w * 0.32, y - h * 0.145, w * 0.64, h * 0.29]),
-                panel,
-            );
+            quad(white, project(layout.preview), panel);
+            quad(white, project(layout.list), panel);
+            if let Some(stage::Sprite(iw, ih, pixels)) = &self.preview.image {
+                let id = gpu.port_image(*iw, *ih, &notice::SAMPLER, pixels, false)?;
+                images.push(id);
+                let [l, t, bw, bh] = project(layout.preview);
+                let scale = (bw / f64::from(*iw)).min(bh / f64::from(*ih));
+                let (dw, dh) = (scale * f64::from(*iw), scale * f64::from(*ih));
+                quad(id, [l + (bw - dw) / 2., t + (bh - dh) / 2., dw, dh], bright);
+            } else {
+                label(
+                    "Preview unavailable",
+                    px + pw / 2.,
+                    py + ph / 2.,
+                    h * 0.03,
+                    pw * 0.9,
+                    muted,
+                )?;
+            }
+            if let Some((name, _)) = &menu.pages[0].stage.rider {
+                label(
+                    name,
+                    px + pw / 2.,
+                    py + ph * 0.9,
+                    h * 0.028,
+                    pw * 0.86,
+                    muted,
+                )?;
+            }
+            let cx = x + width / 2.;
             let entry = page.selected();
             label(
                 &format!("{}   /   {}", page.cursor + 1, page.entries.len()),
-                x,
-                y - h * 0.09,
+                cx,
+                y + height * 0.16,
                 h * 0.03,
-                w * 0.4,
+                width * 0.5,
                 accent,
             )?;
-            label(entry.display_name(), x, y, h * 0.058, w * 0.42, bright)?;
+            label(
+                entry.display_name(),
+                cx,
+                y + height * 0.46,
+                h * 0.049,
+                width * 0.68,
+                bright,
+            )?;
             if entry.name.is_some() {
-                label(&entry.id, x, y + h * 0.086, h * 0.03, w * 0.42, muted)?;
-            }
-            let mut button = |key, text, cx, cy, width, primary| {
-                let rect = project([cx - width / 2., cy - h * 0.046, width, h * 0.092]);
-                self.buttons.push((rect, key));
-                quad(
-                    white,
-                    rect,
-                    if primary {
-                        accent
-                    } else {
-                        [0.13, 0.24, 0.38, 1.]
-                    },
-                );
                 label(
-                    text,
+                    &entry.id,
                     cx,
-                    cy,
-                    h * 0.036,
-                    width * 0.88,
-                    if primary { dark } else { bright },
-                )
-            };
-            button(KeyCode::ArrowLeft, "<", x - w * 0.265, y, w * 0.072, false)?;
-            button(KeyCode::ArrowRight, ">", x + w * 0.265, y, w * 0.072, false)?;
-            button(
-                KeyCode::Escape,
-                if garage { "Exit" } else { "Back" },
-                w * 0.32,
-                h * 0.8,
-                w * 0.20,
-                false,
-            )?;
-            button(
-                KeyCode::Enter,
-                if garage {
-                    "Choose track"
+                    y + height * 0.72,
+                    h * 0.026,
+                    width * 0.66,
+                    muted,
+                )?;
+            }
+            for (i, (key, rect)) in layout.buttons().into_iter().enumerate() {
+                let state = button_state(
+                    i < 2 && page.entries.len() == 1,
+                    hover == Some(key),
+                    self.down,
+                );
+                let [l, t, bw, bh] = rect;
+                let (cx, cy) = (l + bw / 2., t + bh / 2.);
+                let color = match state {
+                    1 => [0.21, 0.41, 0.58, 1.],
+                    2 => [0.06, 0.11, 0.2, 1.],
+                    3 => panel,
+                    _ if i == 3 => accent,
+                    _ => [0.13, 0.24, 0.38, 1.],
+                };
+                quad(white, project(rect), color);
+                if let Some(stage::Sprite(iw, ih, pixels)) = menu.pages[0]
+                    .stage
+                    .arrows
+                    .get(i)
+                    .and_then(|a| a[state].as_ref())
+                {
+                    let id = gpu.port_image(*iw, *ih, &notice::SAMPLER, pixels, false)?;
+                    images.push(id);
+                    let scale = 0.8 * (bw / f64::from(*iw)).min(bh / f64::from(*ih));
+                    let (dw, dh) = (scale * f64::from(*iw), scale * f64::from(*ih));
+                    quad(id, project([cx - dw / 2., cy - dh / 2., dw, dh]), bright);
                 } else {
-                    "Save & race"
-                },
-                w * 0.61,
-                h * 0.8,
-                w * 0.32,
-                true,
-            )?;
+                    let text = [
+                        "<",
+                        ">",
+                        if garage { "Exit" } else { "Back" },
+                        if garage {
+                            "Choose track"
+                        } else {
+                            "Save & race"
+                        },
+                    ][i];
+                    label(
+                        text,
+                        cx,
+                        cy,
+                        h * 0.036,
+                        bw * 0.9,
+                        if i == 3 && state == 0 {
+                            dark
+                        } else if state == 3 {
+                            muted
+                        } else {
+                            bright
+                        },
+                    )?;
+                }
+            }
             if !menu.message.is_empty() {
                 label(
                     &menu.message,
                     w * 0.5,
-                    h * 0.69,
-                    h * 0.033,
+                    h * 0.717,
+                    h * 0.03,
                     w * 0.92,
                     accent,
                 )?;
             }
             label(hint, w * 0.5, h * 0.93, h * 0.028, w * 0.92, muted)?;
-            for (id, rect, color) in labels {
+            for ((tw, th, pixels), rect, color) in labels {
+                let id = gpu.port_image(tw, th, &notice::SAMPLER, &pixels, false)?;
+                images.push(id);
                 quad(id, rect, color);
             }
             Ok(())
         })
         .map_err(|e| e.to_string())?;
-        if !shown {
-            self.window.request_redraw();
-        }
-        Ok(())
+        Ok(shown)
     }
 }
+
+fn button_state(disabled: bool, hover: bool, down: bool) -> usize {
+    if disabled {
+        3
+    } else if hover && down {
+        2
+    } else {
+        usize::from(hover)
+    }
+}
+
+struct Layout {
+    list: Rect,
+    preview: Rect,
+    size: [f64; 2],
+}
+
+impl Layout {
+    fn new(stage: &Stage) -> Self {
+        let [w, h] = stage.size;
+        let [x, _, width, _] = stage.anchor;
+        let left = stage
+            .preview
+            .map_or(x + width / 2. >= w / 2., |[px, _, pw, _]| {
+                px + pw / 2. < w / 2.
+            });
+        let (preview, list) = if stage.dialect == "Monocoque" && stage.preview.is_some() {
+            let y = stage.anchor[1].clamp(h * 0.49, h * 0.52);
+            (
+                [w * 0.04, h * 0.14, w * 0.92, y - h * 0.16],
+                [w * 0.04, y, w * 0.92, h * 0.68 - y],
+            )
+        } else {
+            let width = width.clamp(w * 0.46, w * 0.54);
+            let pw = w * 0.90 - width;
+            let (px, lx) = if left {
+                (w * 0.04, w * 0.06 + pw)
+            } else {
+                (w * 0.06 + width, w * 0.04)
+            };
+            (
+                [px, h * 0.14, pw, h * 0.54],
+                [lx, h * 0.14, width, h * 0.54],
+            )
+        };
+        Self {
+            preview,
+            list,
+            size: stage.size,
+        }
+    }
+
+    fn buttons(&self) -> [(KeyCode, Rect); 4] {
+        let [w, h] = self.size;
+        let [x, y, width, height] = self.list;
+        let d = h * 0.08;
+        let top = y + (height - d) / 2.;
+        [
+            (KeyCode::ArrowLeft, [x + width * 0.025, top, d, d]),
+            (KeyCode::ArrowRight, [x + width * 0.975 - d, top, d, d]),
+            (KeyCode::Escape, [w * 0.18, h * 0.765, w * 0.22, h * 0.095]),
+            (KeyCode::Enter, [w * 0.46, h * 0.765, w * 0.36, h * 0.095]),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests;
