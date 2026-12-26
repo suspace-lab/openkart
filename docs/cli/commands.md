@@ -544,6 +544,7 @@ Run a race from the local pack
 * `--track <TRACK>` — Track asset ID, localized name or keyword
 * `--kart <KART>` — Kart asset ID, localized name or keyword
 * `--character <CHARACTER>` — Character asset ID, localized name or keyword
+* `--nickname <NAME>` — Primary local driver's display nickname (defaults to openkart)
 * `--bypass-param-confirm` — Skip the final keyword confirmation (ambiguous matches still require a choice)
 * `--rider-color <ID>` — ItemTable color ID for the selected rider's suit and portrait
 * `--laps <N>` — Number of laps (CLI-only override; defaults to the track's authored lap count)
@@ -598,13 +599,13 @@ Run a race from the local pack
 | --- | --- |
 | `--dry-run` | `--connect`, `--plan`, `--screenshot`, `--story` |
 | `--content` | `--client` |
-| `--connect` | `--color`, `--decal`, `--dry-run`, `--era`, `--exhaust`, `--flying-pet`, `--ghost`, `--headless`, `--kart-item-id`, `--laps`, `--legacy-stock`, `--level`, `--local-player`, `--mode`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--plan`, `--plate`, `--profile`, `--race-equipment`, `--record`, `--records`, `--records-dir`, `--region`, `--rider-color`, `--screenshot`, `--share`, `--skid-mark`, `--speed`, `--story`, `--tail-light`, `--wrap` |
+| `--connect` | `--color`, `--decal`, `--dry-run`, `--era`, `--exhaust`, `--flying-pet`, `--ghost`, `--headless`, `--kart-item-id`, `--laps`, `--legacy-stock`, `--level`, `--local-player`, `--mode`, `--nickname`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--plan`, `--plate`, `--profile`, `--race-equipment`, `--record`, `--records`, `--records-dir`, `--region`, `--rider-color`, `--screenshot`, `--share`, `--skid-mark`, `--speed`, `--story`, `--tail-light`, `--wrap` |
 | `--local-player` | `--connect`, `--headless`, `--plan`, `--share`, `--story` |
 | `--story` | `--connect`, `--dry-run`, `--flying-pet`, `--ghost`, `--kart-item-id`, `--laps`, `--level`, `--local-player`, `--mode`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--plan`, `--record`, `--share`, `--track` |
 | `--story-drive` | `--story-idle` |
 | `--story-idle` | `--story-drive` |
 | `--one-shot` | `--config`, `--connect`, `--plan`, `--records-dir`, `--screenshot`, `--story` |
-| `--plan` | `--connect`, `--dry-run`, `--flying-pet`, `--kart-item-id`, `--level`, `--local-player`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--record`, `--story` |
+| `--plan` | `--connect`, `--dry-run`, `--flying-pet`, `--kart-item-id`, `--level`, `--local-player`, `--nickname`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--record`, `--story` |
 | `--profile` | `--connect`, `--no-profile`, `--share` |
 | `--no-profile` | `--profile`, `--share` |
 | `--no-inherited-performance` | `--connect`, `--plan`, `--share`, `--story` |
@@ -612,6 +613,7 @@ Run a race from the local pack
 | `--client` | `--content` |
 | `--region` | `--connect` |
 | `--track` | `--story` |
+| `--nickname` | `--connect`, `--plan` |
 | `--rider-color` | `--connect` |
 | `--laps` | `--connect`, `--story` |
 | `--speed` | `--connect` |
@@ -773,6 +775,7 @@ Run a race with events, GPU preview or explicit desktop control
 * `--track <TRACK>` — Track asset ID, localized name or keyword
 * `--kart <KART>` — Kart asset ID, localized name or keyword
 * `--character <CHARACTER>` — Character asset ID, localized name or keyword
+* `--nickname <NAME>` — Primary local driver's display nickname (defaults to openkart)
 * `--bypass-param-confirm` — Skip the final keyword confirmation (ambiguous matches still require a choice)
 * `--rider-color <ID>` — ItemTable color ID for the selected rider's suit and portrait
 * `--laps <N>` — Number of laps (CLI-only override; defaults to the track's authored lap count)
@@ -850,6 +853,7 @@ Edit a profile in one transaction, optionally previewing the changes
 * `--default-profile` — Target the file referenced by YAML
 * `--set <PATH=JSON>` — Replace a profile field with a JSON value, repeat for multiple fields
 * `--unset <PATH>` — Remove a profile field by path
+* `--nickname <NICKNAME>` — Store a display nickname, or pass an empty value to clear it
 * `--client <CLIENT>` — Local Data directory containing aaa.pk
 * `--region <REGION>` — Resource locale for names and item lookup
 * `--kart <KART>` — Select a model by name or keyword
@@ -918,6 +922,7 @@ Create a partial profile, optionally importing a legacy selection
 
 ### Options
 
+* `--nickname <NAME>` — Display nickname to store
 * `--kart <KART>` — Kart model ID to store
 * `--character <CHARACTER>` — Character model ID to store
 * `--race-equipment <RACE_EQUIPMENT>` — JSON file containing the equipment object to import

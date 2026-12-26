@@ -50,7 +50,7 @@ impl Connection {
         pin: &str,
         rules: Rules,
     ) -> Outcome<Self> {
-        let invite: Invite = serde_json::from_slice(&std::fs::read(file)?)?;
+        let invite = Invite::load(file)?;
         rules.roster(invite.count, RaceId(invite.race))?;
         if invite.seat > invite.count {
             return Err("invalid room roster".into());
@@ -75,6 +75,7 @@ impl Connection {
 
 pub struct NativeClient {
     rules: Arc<Rules>,
+    nicknames: Vec<String>,
     manifest: Arc<OnceLock<Manifest>>,
     seat: u8,
     count: u8,
@@ -173,6 +174,7 @@ impl NativeClient {
     fn from_connection(connection: Connection) -> Self {
         Self {
             rules: connection.rules.clone(),
+            nicknames: connection.invite.nicknames.clone(),
             manifest: Default::default(),
             seat: connection.invite.seat,
             count: connection.invite.count,
@@ -196,6 +198,11 @@ impl NativeClient {
     }
     pub fn count(&self) -> u8 {
         self.count
+    }
+
+    /// Host labels in grid order. An empty list uses the display fallback.
+    pub fn nicknames(&self) -> &[String] {
+        &self.nicknames
     }
 
     /// Available after admission and retained across all display updates.
@@ -454,6 +461,9 @@ impl FrameSink {
             draft: s.state.draft,
             ..Default::default()
         };
+        for (out, car) in status.dnf.iter_mut().zip(&s.cars) {
+            *out = car.3;
+        }
         if let Some(world) = &s.world {
             let focus = usize::from(seat.max(1) - 1);
             if seat != 0 && s.frames[focus].finish_ms.is_none() {

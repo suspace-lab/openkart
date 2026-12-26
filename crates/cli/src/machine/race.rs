@@ -178,7 +178,7 @@ fn spec(v: &Value) -> Result<Spec, Failure> {
             return Err(documents::invalid(key));
         }
     }
-    let s: Spec = serde_json::from_value(v.clone()).map_err(|_| invalid())?;
+    let mut s: Spec = serde_json::from_value(v.clone()).map_err(|_| invalid())?;
     if s.schema != "openkart.race-spec/1"
         || !portable_id(&s.track_id)
         || !portable_kart_id(&s.kart_id)
@@ -195,8 +195,8 @@ fn spec(v: &Value) -> Result<Spec, Failure> {
             Some("ghost"),
         ));
     }
-    if let Some(p) = &s.profile {
-        documents::profile(v["profile"].to_string().as_bytes(), "profile")?;
+    if let Some(p) = &mut s.profile {
+        *p = documents::profile(v["profile"].to_string().as_bytes(), "profile")?;
         if p.equipment
             .kart_item_id
             .zip(s.kart_item_id)
@@ -438,6 +438,10 @@ fn plan(
         }
         (race, profile, row, speed, laps, snap.info, "client")
     };
+    if let Some(name) = profile.nickname.as_deref() {
+        race.set_nickname(name)
+            .map_err(|_| documents::invalid("profile.nickname"))?;
+    }
     let warning = race.physics_warning().is_some();
     let mut reasons = vec!["records_disabled"];
     if race.ineligible_reason().is_some() {

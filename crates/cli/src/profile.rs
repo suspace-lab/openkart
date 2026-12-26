@@ -16,6 +16,8 @@ pub enum Format {
 pub struct Profile {
     pub format: Format,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub kart: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub character: Option<String>,
@@ -34,9 +36,19 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+pub(crate) fn profile_nickname(input: Option<&str>) -> Result<Option<String>, String> {
+    input
+        .filter(|name| !name.trim().is_empty())
+        .map(|name| openkart_runtime::rider_nickname(name).map(str::to_owned))
+        .transpose()
+}
+
 impl Profile {
     pub fn load(path: &Path) -> Result<Self, String> {
-        read(path)
+        let mut profile: Self = read(path)?;
+        profile.nickname = profile_nickname(profile.nickname.as_deref())
+            .map_err(|e| format!("Invalid nickname in {} ({e})", path.display()))?;
+        Ok(profile)
     }
 
     pub(crate) fn bytes(&self) -> Vec<u8> {
@@ -88,6 +100,9 @@ impl Profile {
         if p.stock_exceed && p.equipment.exceed.is_some() {
             return Err("profile: stockExceed conflicts with equipment.exceed".into());
         }
+        if args.nickname.is_none() {
+            args.nickname.clone_from(&p.nickname);
+        }
         args.rider_color = args.rider_color.or(p.rider_color);
         if let Some(kart) = &p.kart {
             config.kart = Some(kart.clone());
@@ -97,7 +112,8 @@ impl Profile {
         }
         // Fail before opening a window when there is no lower layer that
         // could still supply the missing selector.
-        if config.loadout.is_none() && args.race_equipment.is_none() {
+        // A story mission may supply both selectors after its pack has loaded.
+        if args.story.is_none() && config.loadout.is_none() && args.race_equipment.is_none() {
             if args.kart.is_none()
                 && args.kart_item_id.is_none()
                 && config.kart.is_none()
@@ -116,7 +132,7 @@ impl Profile {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Share {
     pub profile: Profile,
@@ -153,8 +169,11 @@ impl Share {
         {
             return Err("Share contains a nonportable identifier".into());
         }
+        // A share transfers vehicle selections, not the local driver's name.
+        let mut portable = self.clone();
+        portable.profile.nickname = None;
         let encoded = URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(&serde_json::json!({"schema":"openkart.share/1","race":self}))
+            serde_json::to_vec(&serde_json::json!({"schema":"openkart.share/1","race":portable}))
                 .map_err(|e| e.to_string())?,
         );
         if encoded.len() > 65536 {
@@ -182,7 +201,9 @@ impl Share {
         if env.schema != "openkart.share/1" {
             return Err("unsupported share".into());
         }
-        Ok(env.race)
+        let mut race = env.race;
+        race.profile.nickname = None;
+        Ok(race)
     }
 }
 
@@ -208,6 +229,9 @@ pub enum ProfileCommand {
     Init {
         /// Destination for a new profile JSON file.
         path: PathBuf,
+        /// Display nickname to store.
+        #[arg(long, value_name = "NAME")]
+        nickname: Option<String>,
         /// Kart model ID to store.
         #[arg(long)]
         kart: Option<String>,
@@ -238,10 +262,12 @@ pub(super) fn execute(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), 
         ),
         Init {
             path,
+            nickname,
             kart,
             character,
             race_equipment,
         } => Profile {
+            nickname: profile_nickname(nickname.as_deref()).map_err(Failure::legacy)?,
             kart,
             character,
             equipment: race_equipment
@@ -296,6 +322,67 @@ mod tests {
         }
         let profile: Profile = serde_json::from_str(r#"{"format":"openkart.profile/1"}"#).unwrap();
         assert_eq!(profile, Profile::default());
+    }
+
+    #[test]
+    fn profile_init_stores_a_normalized_nickname() {
+        let dir = tempfile::tempdir().unwrap();
+        let init = |file: &str, name: &str| {
+            let path = dir.path().join(file);
+            let cli = Cli::try_parse_from([
+                "openkart",
+                "profile",
+                "init",
+                path.to_str().unwrap(),
+                "--nickname",
+                name,
+            ])
+            .unwrap();
+            (path, crate::execute(cli))
+        };
+        let (path, result) = init("player.json", "  旅行者 雪  ");
+        result.unwrap();
+        let saved: serde_json::Value = read(&path).unwrap();
+        assert_eq!(saved["nickname"], "旅行者 雪");
+        let (path, result) = init("blank.json", "   ");
+        result.unwrap();
+        assert_eq!(Profile::load(&path).unwrap().nickname, None);
+        let (path, result) = init("invalid.json", "First\nSecond");
+        assert!(result
+            .unwrap_err()
+            .contains("Nickname must be a single line"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn race_nickname_uses_cli_then_the_selected_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("player.json");
+        let cfg_path = dir.path().join("config.yaml");
+        fs::write(&cfg_path, "profile: player.json\n").unwrap();
+        let prepare = |flags: &[&str]| {
+            let mut config = ResolvedConfig::load(&cfg_path).unwrap();
+            let mut args = args(&[&["--track", "test"][..], flags].concat());
+            Profile::prepare(&mut args, &mut config)?;
+            Ok::<_, String>(args.nickname)
+        };
+        let profile = r#"{"format":"openkart.profile/1","kart":"kart","character":"driver"}"#;
+        fs::write(&path, profile).unwrap();
+        assert_eq!(prepare(&[]).unwrap(), None);
+        let mut profile: serde_json::Value = serde_json::from_str(profile).unwrap();
+        profile["nickname"] = serde_json::json!("  旅行者  ");
+        fs::write(&path, profile.to_string()).unwrap();
+        assert_eq!(prepare(&[]).unwrap().as_deref(), Some("旅行者"));
+        assert_eq!(
+            prepare(&["--nickname", "Single Race"]).unwrap().as_deref(),
+            Some("Single Race")
+        );
+        assert_eq!(prepare(&["--no-profile"]).unwrap(), None);
+        profile["nickname"] = serde_json::json!("First\nSecond");
+        fs::write(&path, profile.to_string()).unwrap();
+        assert!(prepare(&[])
+            .unwrap_err()
+            .contains("Nickname must be a single line"));
     }
 
     #[test]
@@ -407,6 +494,7 @@ mod tests {
             profile: Profile {
                 kart: Some("test".into()),
                 character: Some("rider".into()),
+                nickname: Some("Private Racing Name".into()),
                 ..Default::default()
             },
             region: Region::En,
@@ -427,7 +515,12 @@ mod tests {
         assert!(run.one_shot);
         assert_eq!(run.client.as_deref(), Some(Path::new("DATA")));
         let encoded = run.share.as_deref().unwrap();
+        let raw = URL_SAFE_NO_PAD.decode(encoded).unwrap();
+        assert!(!String::from_utf8(raw)
+            .unwrap()
+            .contains("Private Racing Name"));
         let decoded = Share::decode(encoded).unwrap();
+        assert!(decoded.profile.nickname.is_none());
         assert_eq!(decoded.token().unwrap(), share.token().unwrap());
 
         let command = share.command().unwrap();

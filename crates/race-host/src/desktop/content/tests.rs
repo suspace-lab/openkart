@@ -346,7 +346,7 @@ fn content_gpu_trace_and_teardown() -> Result<(), String> {
         assert!(s.engine.port_images_released(&retired).unwrap());
         assert_eq!(s.driver_frames()?, frames);
     }
-    world.project_drivers(&mut s.engine, &frames, 1, 0, None)?;
+    world.project_drivers(&mut s.engine, &frames, 1, 0, None, [false; 8])?;
     snapshot(world, s, "projected");
     // The second grid slot is now first on camera. A DNF has no personal
     // clock, even if the field elapsed time changes. Compare actual pixels.
@@ -356,7 +356,7 @@ fn content_gpu_trace_and_teardown() -> Result<(), String> {
         frames[0].elapsed_ms = elapsed;
         frames[0].finish_ms = finish;
         let ranks = [Some(1), rank];
-        world.project_drivers(&mut s.engine, &frames, step, 1, Some(&ranks))?;
+        world.project_drivers(&mut s.engine, &frames, step, 1, Some(&ranks), [false; 8])?;
         s.last.project(&frames[0], step, true);
         snapshot(world, s, name);
         let Scene::Content(scene) = world else {

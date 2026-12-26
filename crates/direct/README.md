@@ -75,6 +75,14 @@ right Alt to use a held item. Losing focus releases
 the controls while the race continues. The window title reports the followed
 driver’s team, held item and final team scores when applicable.
 
+With P3563, the native window lists drivers in race order on the left.
+The host sets `riders[].nickname` in grid order or `rider.nickname` for
+a shared name. A missing or blank name uses the invitation seat, such as
+`Player 1` or `Player 2`. Overtaking never changes that number. Drivers with
+the same name keep separate rows. Driver and spectator invitations carry
+the roster across reconnects. Retired drivers drop out of the list.
+The server receipt determines final places.
+
 ### Invitations and reconnects
 
 Use a trusted LAN only. For LAN play, bind the server to the host's LAN
@@ -165,7 +173,7 @@ seat 1 and need no entry. Supply the same ordered list to every participant.
 For example, these two drivers have different pets and only seat 1 has a flying pet.
 
 ```json
-{"teams":[1,2],"items":{"seed":42},"riders":[{"kart":"DolphintubeXUN","petId":87,"flyingPetId":1},{"kart":"waveX","character":"brodi","petId":178}]}
+{"teams":[1,2],"items":{"seed":42},"riders":[{"nickname":"Snow","kart":"DolphintubeXUN","petId":87,"flyingPetId":1},{"nickname":"Nova","kart":"waveX","character":"brodi","petId":178}]}
 ```
 
 All seven fields are optional in each entry. Use `{}` for a default seat. The defaults are `dragonSaberX`, `bazzi` and no
@@ -228,6 +236,23 @@ target/debug/direct-server --recover /tmp/kart-room/results.wal
 The second command recovers completed and pending settlement records,
 including writing valid missing commit markers. Recovery does not resume
 simulation or network connections. A crash may leave only the journal.
+
+## Four-mode pack checks
+
+Use the P3563 environment variables above and run from the repository root.
+Each loopback race starts a server, four automatic drivers and a spectator.
+Team rooms pair seats 1 and 3 against 2 and 4. The checks cover contact,
+shared snapshots, places, winners, receipts, replay and journal recovery.
+Item races also check WaterFly pickup, cast, warning, hit and recovery.
+The test script uses `--mode` to generate the room rules.
+
+```sh
+cargo build --locked -p openkart-direct --bins
+for mode in speed-solo speed-team item-solo item-team
+do
+  python3 crates/direct/tests/process.py 4 --mode "$mode" || exit 1
+done
+```
 
 ## R0 regression checks
 

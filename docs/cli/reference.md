@@ -35,7 +35,7 @@ driving requires control. See [session channels](../integration/session.md#deskt
 
 Only `run` and its shorthand accept the direct room options `--connect`,
 `--invite`, `--pin` and `--rules`. `share make` rejects
-`--local-player`, `--headless`, `--ticks`, `--vsync`, `--screenshot` and `--plan`.
+`--local-player`, `--headless`, `--ticks`, `--vsync`, `--screenshot`, `--nickname` and `--plan`.
 For an isolated race, use `--one-shot` with `run`, `session` or `share make`.
 Supply exactly one of `--client DIR` and `--content DIR`. Omit `--config` in every position.
 
@@ -424,7 +424,7 @@ Limits are 8 MiB on disk, 4 MiB decoded, eight riders and 65,536 total samples.
 | --- | --- | --- |
 | One run | Explicit options with `--one-shot` | Uses built-in defaults and the supplied pack. Reads an explicit profile only when requested. |
 | Default on this computer | [YAML configuration](#openkart-config) | Holds pack paths, video, audio, controls and the active profile reference |
-| Reusable driver | [Profile JSON](../../tutorial/player-profiles.md) | Holds kart, character and equipment. Switching the default changes the YAML reference. |
+| Reusable driver | [Profile JSON](../../tutorial/player-profiles.md) | Holds nickname, kart, character and equipment. Switching the default changes the YAML reference. |
 | Portable race | [Share token](#exact-races-and-sharing) | Carries the selection. Each player supplies local assets. |
 
 Use `profile use` to switch the default without rebuilding the YAML. The
@@ -495,6 +495,7 @@ This keeps the standard boost duration. Reserve `--speed infinite` for extra-lon
 ```sh
 openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 openkart --speed standard --mode infinite-boost --controls wasd
+openkart run --track YOUR_TRACK --nickname "Snow Rider"
 openkart run --headless --ticks 300 --track YOUR_TRACK
 ```
 
@@ -504,6 +505,24 @@ See [run options](commands.md#openkart-run) for the full syntax. Select one
 source, either a Data folder containing `aaa.pk` or a [static collection](#static-content-v1).
 The pack determines the available speed grades. Modern packs normally use
 `standard` and classic packs use `l1`. Laps come from the track unless overridden.
+
+Use `--nickname NAME` to name the primary local driver for a race, including
+offline story missions. The race uses the command-line nickname first, then
+the active profile's nickname, then `openkart`. The name appears in the
+rankings and is saved in new KSV recordings. It can have up to 128 UTF-8 bytes
+on one line. Share tokens omit the nickname.
+
+Use `init` to create a profile and `edit` to change its nickname. Pass an empty
+string to clear it.
+
+```sh
+openkart profile init player.json --nickname "Snow Rider" --kart YOUR_KART --character YOUR_CHARACTER
+openkart profile edit --profile player.json --nickname "Nova"
+openkart profile edit --profile player.json --nickname ""
+```
+
+Pass `--profile player.json` to load it for a race or use
+`openkart profile use --profile player.json` to make it the default.
 
 With an active profile, supply any missing kart or character. A single-race
 override leaves the profile unchanged. `--no-profile` skips the configured
@@ -547,8 +566,11 @@ the invitation private. A successful connection updates the file for reconnects.
 For client data, the room fixes the region, speed, laps and rules. Set `rider` for a shared
 loadout or `riders` for one kart, character and equipment selection per driving
 seat in invitation order. Every participant needs the same rules file.
+Set each driver's nickname with `riders[].nickname` in the room rules.
+Missing or blank names use the fixed invitation seat (`Player 1`, `Player 2`, etc.).
+The same list goes to drivers and spectators.
 Omit local overrides, including `--era`, `--mode`, `--profile`, `--ghost`,
-`--record`, `--records` and `--records-dir`. Direct play also rejects
+`--record`, `--records`, `--records-dir` and `--nickname`. Direct play also rejects
 `--local-player`, `--story`, `--plan`, `--share`, `--headless` and `--screenshot`.
 The race continues while a window is unfocused. Spectators follow the first car.
 

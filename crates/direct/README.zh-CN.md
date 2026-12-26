@@ -36,6 +36,8 @@ target/debug/direct-client 127.0.0.1:4555 YOUR_TRACK "$OPENKART_TEST_P3563_DATA"
 
 也可用第二个原生窗口替代自动驾驶，换用 `2.json`。观战用 `watch.json`，镜头跟随第一辆车。联网复用原生按键，默认按 Ctrl、S 或右 Alt 施放道具。失焦时释放驾驶输入，房间继续计时。服务端按顺序发送首帧、每三步一次的全员画面、重连快照和终局。原生车手从开局接入时可接收其他车手的已采用输入，预测本车运动，重连后可用权威快照继续。只有服务端确定计时、排名和收据。标题栏显示跟随车手的队伍、所持道具和最终积分。原生画面传输量高于诊断快照，现有带宽、丢包和容量实测未覆盖所有原生窗口。
 
+使用 P3563 时，原生窗口左侧按当前名次排列车手。房主在规则文件的 `riders` 数组中按发车位设置 `nickname`，或用 `rider.nickname` 设置共享名称。昵称缺失、为空或只有空白时，按固定席位显示 `Player 1`、`Player 2` 等，超车后编号不变。同名车手保留各自的行。驾驶和观战邀请都带有完整名单，重连沿用原名单。退赛车手从名单移除。最终名次以服务器回执为准。
+
 ## 自有内容包直连
 
 Unix 上各端使用同一版本程序，分别准备包含全部锁定依赖的散装目录或发布包。可按 [Suncoast 示例](../../tools/content-demo/README.md)生成以下双席资源。房间支持 2–8 名车手和一名观战者，人数不能超过赛道可用发车位。按赛道原定圈数比赛。各端可用相同的 `--rules FILE` 按席位配置车辆和角色、开启碰撞或组队。直连工具把该选项放在资源参数之前。v1 没有装备目录和道具表。直连不传 `--laps`、`--local-player` 或 `--headless`。
@@ -119,7 +121,7 @@ target/debug/direct-client --rules /tmp/kart-rules.json 127.0.0.1:4555 YOUR_TRAC
 要让车手分别配装，把 `rider` 换成 `riders`，按邀请席位从 1 开始依次填一项，数量必须等于车手人数。观战者跟随 1 号车，不另占一项。所有端使用相同顺序的配置。下例两车的普通宠物不同，只有 1 号车带飞宠。
 
 ```json
-{"teams":[1,2],"items":{"seed":42},"riders":[{"kart":"DolphintubeXUN","petId":87,"flyingPetId":1},{"kart":"waveX","character":"brodi","petId":178}]}
+{"teams":[1,2],"items":{"seed":42},"riders":[{"nickname":"小白","kart":"DolphintubeXUN","petId":87,"flyingPetId":1},{"nickname":"Nova","kart":"waveX","character":"brodi","petId":178}]}
 ```
 
 每个席位的七项均可省略，用 `{}` 表示默认配置。默认赛车是 `dragonSaberX`，角色是 `bazzi`，不带护目镜、头饰、气球、普通宠物和飞宠。`kart` 和 `character` 填准确的资源 ID，可用 `openkart list karts` 和 `openkart list characters` 查询。护目镜、头饰、气球、普通宠物和飞宠填 ItemTable 数字 ID，可用 `openkart list equipment --category goggle`、`--category headBand`、`--category balloon`、`--category pet` 和 `--category flyingPet` 查询。查询时使用同一资源目录和国服区域。原生窗口不读取个人配装，不能通过个人命令行选项覆盖。选择不一致会被房间拒绝，重连和录像核验也使用房间配置。
@@ -147,6 +149,18 @@ bash tools/verify-direct.sh --capacity
 每局独占房间线程、Tokio 运行时、证书、世界、邀请和 WAL。某局等待落盘时，其他局照常运行。所有局结束后进程汇总退出状态。进程崩溃会中断所有未完成比赛。
 
 在 Linux 和 macOS 用 ps 取样。SOAK 使用同一份预加载资源轮换 2–8 车，模拟输入后断流至 DNF，按固定步推进，编码快照并排空内存发送队列，结算后释放世界。CAP 使用真实回环 QUIC，8 车一房，按预算逐档运行，debug 最多 16 房，release 最多 32 房。每档统计所有房间的整步微秒数 P50/P95/P99/max，over 为工作耗时超过 16 ms，late 为从计划步起点算起超期的次数。RSS 和 CPU 包含同进程压测客户端，CPU 按单核 100% 计，短窗口的整秒取样可能显示为零。结果只适用于该负载，部署前需在目标硬件上复测。
+
+## 四模式实包验收
+
+沿用上面的 P3563 环境变量，在仓库根目录运行。每局在本机启动独立服务器、四个自动驾驶进程和一个观战进程。组队时一、三号车对阵二、四号车。脚本会核对车辆接触、共同快照、名次、胜队、收据、录像和日志恢复。道具赛还检查水苍蝇拾取、施放、预警、命中和恢复。此处的 `--mode` 仅供测试脚本生成房间配置。
+
+```sh
+cargo build --locked -p openkart-direct --bins
+for mode in speed-solo speed-team item-solo item-team
+do
+  python3 crates/direct/tests/process.py 4 --mode "$mode" || exit 1
+done
+```
 
 ## R0 回归检查
 

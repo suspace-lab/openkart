@@ -82,7 +82,7 @@ pub(super) fn load(
         mode,
         ghost: request.ghost.clone(),
     };
-    let race = Race::prepare_static_checked(
+    let mut race = Race::prepare_static_checked(
         source,
         request.track.as_deref(),
         request.kart.as_deref(),
@@ -91,6 +91,8 @@ pub(super) fn load(
         options,
         records,
     )?;
+    race.set_nickname(args.nickname.as_deref().unwrap_or_default())
+        .map_err(selection)?;
     if args.connect.is_none() {
         race.check_content().map_err(selection)?;
     }

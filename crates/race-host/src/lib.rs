@@ -365,6 +365,41 @@ enum RaceSource {
     Content(Box<content::StaticRace>),
 }
 
+pub const DEFAULT_NICKNAME: &str = "openkart";
+
+/// Single-line HUD labels must also fit the KSV playerName byte limit.
+pub fn rider_nickname(input: &str) -> Result<&str, String> {
+    let name = input.trim();
+    if name.len() > 128 || name.chars().any(char::is_control) {
+        return Err("Nickname must be a single line of at most 128 UTF-8 bytes".into());
+    }
+    Ok(if name.is_empty() {
+        DEFAULT_NICKNAME
+    } else {
+        name
+    })
+}
+
+/// Room defaults follow the invitation seat, independent of race position.
+pub fn room_nickname(slot: usize, input: &str) -> Result<String, String> {
+    if input.trim().is_empty() {
+        Ok(format!("Player {}", slot + 1))
+    } else {
+        rider_nickname(input).map(str::to_owned)
+    }
+}
+
+#[test]
+fn nicknames_are_single_line_and_fit_recordings() {
+    assert_eq!(rider_nickname("  ").unwrap(), "openkart");
+    assert_eq!(room_nickname(2, "  ").unwrap(), "Player 3");
+    assert_eq!(room_nickname(2, "openkart").unwrap(), "openkart");
+    assert_eq!(rider_nickname("  小白 ").unwrap(), "小白");
+    assert!(rider_nickname("A\nB").is_err());
+    assert!(rider_nickname(&"白".repeat(43)).is_err());
+    assert!(rider_nickname(&"a".repeat(128)).is_ok());
+}
+
 pub struct Race {
     #[cfg(feature = "desktop")]
     local_drivers: Vec<ControlBindings>,
@@ -718,6 +753,12 @@ impl Race {
     #[doc(hidden)]
     pub fn enable_capture_fixture(&mut self) {
         self.fixture = true;
+    }
+
+    /// Changes the local display and recording label, never the competition key.
+    pub fn set_nickname(&mut self, nickname: &str) -> Result<(), String> {
+        self.competition.set_player_name(rider_nickname(nickname)?);
+        Ok(())
     }
 
     pub fn set_share_command(&mut self, command: String) {
@@ -1148,7 +1189,7 @@ impl Race {
             equipment: (selection != RaceEquipmentSelection::default())
                 .then(|| Box::new(selection.clone())),
             kart: kart.to_owned(),
-            player_name: "Player".into(),
+            player_name: DEFAULT_NICKNAME.into(),
             kart_item_id,
             character: character.to_owned(),
             character_item_id,

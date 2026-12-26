@@ -698,6 +698,7 @@ pub struct WorldScene {
     reticle: reticle::Reticle,
     item_screens: super::hud::ItemScreens,
     projection: Option<Vec<crate::RolloutFrame>>,
+    projected_dnf: [bool; 8],
     receipt: Option<[Option<u8>; 8]>,
     ghost: Vec<WorldGhost>,
     has_opening_particle: bool,
@@ -1129,6 +1130,7 @@ impl WorldScene {
         frames: &[crate::RolloutFrame],
         step: u32,
         receipt: Option<&[Option<u8>]>,
+        dnf: [bool; 8],
     ) -> Result<(), String> {
         if receipt.is_some_and(|r| r.len() != frames.len()) || frames.len() != self.live_count + 1 {
             return Err("Invalid projected driver count".into());
@@ -1142,6 +1144,7 @@ impl WorldScene {
         let projection = self.projection.get_or_insert_with(Vec::new);
         projection.clear();
         projection.extend_from_slice(frames);
+        self.projected_dnf = dnf;
         Ok(())
     }
 
@@ -1170,6 +1173,7 @@ impl WorldScene {
         self.reticle.reset();
         self.item_screens.reset();
         self.projection = None;
+        self.projected_dnf = [false; 8];
         self.receipt = None;
         self.outlines
             .apply(renderer, self.view, true)
@@ -1245,12 +1249,13 @@ impl WorldScene {
         video: VideoSettings,
         diagnostics: bool,
         ghost: Option<GhostPlayback>,
-        (live_count, primary_slot, shared): (usize, usize, bool),
+        (driver_names, primary_slot, shared): (&[String], usize, bool),
         peers: &[crate::session::feed::PeerVisual],
         story: Option<&crate::story::Mission>,
         field_items: Option<&crate::item_media::ItemMedia>,
         directories: &[String],
     ) -> Result<Self, String> {
+        let live_count = driver_names.len().checked_sub(1).ok_or("Missing driver")?;
         if primary_slot > live_count {
             return Err("Invalid primary driver slot".into());
         }
@@ -1733,7 +1738,7 @@ impl WorldScene {
             .map_race_event_bank(track_event_bank, driving_root)
             .map_err(msg)?;
 
-        let mut driver_name = String::from("Player");
+        let driver_name = &driver_names[primary_slot];
         let mut actor_names = Vec::new();
         let mut actor_colors = Vec::new();
         let mut world_ghost = Vec::new();
@@ -1754,15 +1759,6 @@ impl WorldScene {
                         .map(String::as_str)
                         .filter(|s| !s.is_empty())
                 };
-                let model = character_root.rsplit('/').next().unwrap_or_default();
-                if let Some(name) =
-                    super::bootstrap::character_item_identity(uploader.client, model)
-                        .ok()
-                        .flatten()
-                        .and_then(|id| title(id.into()))
-                {
-                    driver_name = name.to_owned();
-                }
                 for (i, actor) in mission.actors.iter().enumerate() {
                     let id = actor["equipment"]["character"]
                         .as_u64()
@@ -2111,10 +2107,18 @@ impl WorldScene {
                 item_mode: item_media.is_some(),
                 animal_icon: item_media.and_then(|media| media.animal_icon),
                 story,
-                driver_name: &driver_name,
+                has_live_peers: live_count > 0,
+                driver_name,
                 rank_colors: &std::iter::once(visuals.kart_paint.map(|p| p.rank))
                     .chain(world_ghost.iter().map(|ghost| ghost.tint))
                     .chain(actor_colors)
+                    .chain((0..live_count).map(|i| {
+                        peers
+                            .get(i)
+                            .map_or(visuals, |p| &p.assets)
+                            .kart_paint
+                            .map(|p| p.rank)
+                    }))
                     .collect::<Vec<_>>(),
                 opening_tunes: &boot.opening_tunes,
                 path: boot.tachometer.as_deref(),
@@ -2136,9 +2140,10 @@ impl WorldScene {
                 .map(|ghost| ghost.name.clone())
                 .chain(actor_names)
                 .chain(
-                    (0..=live_count)
-                        .filter(|&slot| slot != primary_slot)
-                        .map(|i| format!("P{}", i + 1)),
+                    driver_names
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(slot, name)| (slot != primary_slot).then(|| name.clone())),
                 )
                 .collect::<Vec<_>>(),
         )?;
@@ -2246,6 +2251,7 @@ impl WorldScene {
             reticle,
             item_screens,
             projection: None,
+            projected_dnf: [false; 8],
             receipt: None,
             ghost: world_ghost,
             has_opening_particle: opening.is_some(),
@@ -2396,6 +2402,7 @@ impl WorldScene {
         );
         progress.scanned.clone_from(&self.scanned);
         progress.slot_lock = self.item_screens.slot_lock;
+        progress.dnf = self.projected_dnf;
         let local;
         let drivers: &[crate::RolloutFrame] = if self.live_count == 0 {
             &[]
@@ -2500,6 +2507,9 @@ impl WorldScene {
                                 &progress,
                             )?;
                         }
+                        // The rear-view panel animates up across the last
+                        // roster rows. Keep HUD text readable throughout.
+                        self.insets.emit(commands, self.size);
                         self.hud.emit_tree(self.target, commands, floats, semantics);
                         if frame.hud.screen_visible
                             && !frame.hud.pause_menu_visible
@@ -2519,7 +2529,6 @@ impl WorldScene {
                                 semantics,
                             )?;
                         }
-                        self.insets.emit(commands, self.size);
                         for sprite in aim.iter().flatten() {
                             sprite.append(self.target, commands, bytes);
                         }

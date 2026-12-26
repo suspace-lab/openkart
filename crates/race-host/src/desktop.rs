@@ -960,7 +960,7 @@ impl Desktop {
                 self.video,
                 self.screenshot.is_some(),
                 ghost_playback,
-                (extra.len(), primary_slot, race.feed.is_some()),
+                (&race.driver_names()?, primary_slot, race.feed.is_some()),
                 race.feed.as_ref().map_or(&[], |f| f.peers.as_slice()),
                 race.story.as_ref(),
                 race.feed.as_ref().and_then(|f| f.items.as_ref()),
@@ -1749,6 +1749,7 @@ impl Desktop {
                         update.step,
                         feed.slot.unwrap_or(0),
                         update.receipt.as_deref(),
+                        feed.status.dnf,
                     )?;
                     session
                         .last

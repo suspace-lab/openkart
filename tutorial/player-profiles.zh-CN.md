@@ -32,6 +32,7 @@ profile: player.json
 ```json
 {
   "format": "openkart.profile/1",
+  "nickname": "小白",
   "kart": "KART",
   "character": "DRIVER",
   "equipment": {
@@ -40,6 +41,10 @@ profile: player.json
   }
 }
 ```
+
+用 `openkart profile edit --profile player.json --nickname "小白"` 保存昵称，传入 `""` 可以清除。
+本地比赛的单局 `--nickname` 优先于档案，两者都没填时显示 `openkart`。分享码不含昵称。
+直连房间使用房主提供的名单，空昵称按席位显示为 `Player 1`、`Player 2` 等。
 
 保存时只要求 `format`。启用 profile 后，合并完仍缺车辆或角色会阻止开跑。可以用 `--kart`、`--character`、YAML 默认值或对应装备行补齐。赛道沿用原有默认逻辑。未启用 profile 的旧命令仍可自动选车和角色。
 

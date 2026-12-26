@@ -122,7 +122,7 @@ pub(super) fn scope(args: &RunArgs, share: &Share, ghost: &GhostMode, live: &Rec
             "selectionPortable":share.token().is_ok(),
             "includesAllDrivers":!args.local_player,
             "includes":["track","region","profile","laps","mode","speed","era"],
-            "excludes":["localPlayer","controls","video","records","ghost","record","paths"]
+            "excludes":["localPlayer","nickname","controls","video","records","ghost","record","paths"]
         },
         "recording": {
             "riders":if args.record.is_some() {KSV_RIDERS} else {0},

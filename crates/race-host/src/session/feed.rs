@@ -20,6 +20,10 @@ pub trait RaceFeed: Send + Sync {
     fn bind_grid(&mut self, _grid: &crate::authority::GridBinding) -> Result<(), String> {
         Ok(())
     }
+    /// Names in starting order, available before graphics loading.
+    fn nicknames(&self) -> &[String] {
+        &[]
+    }
     fn item_teams(&self) -> bool;
     fn item_boxes(&self) -> Option<&[[f64; 3]]>;
     fn manifest(&self) -> Option<&crate::authority::Manifest>;
@@ -232,6 +236,23 @@ impl Race {
         Ok(())
     }
 
+    pub(crate) fn driver_names(&self) -> Result<Vec<String>, String> {
+        let names = self.feed.as_ref().map_or(&[][..], |f| f.source.nicknames());
+        let local = self
+            .competition
+            .record_metadata()
+            .map(|m| m.player_name.as_str());
+        (0..=self.other_drivers())
+            .map(|slot| {
+                if self.feed.is_none() && slot == 0 {
+                    crate::rider_nickname(local.unwrap_or_default()).map(str::to_owned)
+                } else {
+                    crate::room_nickname(slot, names.get(slot).map_or("", String::as_str))
+                }
+            })
+            .collect()
+    }
+
     pub(crate) fn other_drivers(&self) -> usize {
         self.feed
             .as_ref()
@@ -328,6 +349,19 @@ impl Subscription {
         if let Some(ranks) = &update.receipt {
             validate_receipt(ranks, &update.frames)?;
             update.frames[focus].phase = 4;
+        }
+        // Keep status in grid order alongside the receipt as the camera moves
+        // its driver to the front of the projected vehicle frames below.
+        if update.status.dnf[self.count..]
+            .iter()
+            .any(|&retired| retired)
+            || update
+                .frames
+                .iter()
+                .zip(update.status.dnf)
+                .any(|(frame, retired)| retired && frame.finish_ms.is_some())
+        {
+            return Err("Invalid field retirement status".into());
         }
         self.last = Some(update.step);
         self.status = std::mem::take(&mut update.status);

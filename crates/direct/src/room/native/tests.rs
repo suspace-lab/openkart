@@ -1,6 +1,59 @@
 use super::*;
 
 #[test]
+fn host_invitation_names_follow_grid_order_for_drivers_and_spectators() -> Outcome<()> {
+    let shared: Rules = serde_json::from_str(r#"{"rider":{"nickname":"  阿卡  "}}"#)?;
+    assert_eq!(shared.nicknames(2)?, ["阿卡", "阿卡"]);
+    let hosted: Rules =
+        serde_json::from_str(r#"{"riders":[{"nickname":"  北边  "},{},{"nickname":" "}]}"#)?;
+    let names = hosted.nicknames(3)?;
+    assert_eq!(names, ["北边", "Player 2", "Player 3"]);
+    assert_eq!(
+        Rules::default().nicknames(3)?,
+        ["Player 1", "Player 2", "Player 3"]
+    );
+    assert!(hosted.nicknames(2).is_err());
+    assert!(hosted.nicknames(9).is_err());
+    let bad: Rules = serde_json::from_str(r#"{"rider":{"nickname":"ab\ncd"}}"#)?;
+    assert!(bad.nicknames(3).is_err());
+
+    let root = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
+    std::fs::create_dir(&root)?;
+    let _scratch = Scratch(root.clone());
+    let path = root.join("invite.json");
+    let client_override: Rules = serde_json::from_str(r#"{"rider":{"nickname":"local"}}"#)?;
+    let mut invite = Invite {
+        race: 34,
+        count: 3,
+        seat: 3,
+        cert: vec![1],
+        token: [1; 32],
+        nicknames: names.clone(),
+        reconnect: false,
+    };
+    for (seat, reconnect) in [(3, false), (3, true), (0, false)] {
+        invite.seat = seat;
+        invite.reconnect = reconnect;
+        invite.save(&path)?;
+        let client = NativeClient::with_source(
+            "127.0.0.1:0",
+            "unused",
+            Source::legacy("unused"),
+            &path,
+            &transport::fingerprint(&invite.cert),
+            client_override.clone(),
+        )?;
+        assert_eq!(client.nicknames(), names);
+        assert_eq!(client.seat(), seat);
+        assert_eq!(client.reconnecting(), reconnect);
+    }
+    invite.nicknames.pop();
+    invite.save(&path)?;
+    assert!(Invite::load(&path).is_err());
+    Ok(())
+}
+
+#[test]
 fn finish_count_follows_accepted_steps_until_the_room_deadline() {
     assert_eq!(finish_count_second(20, 20), None);
     assert_eq!(finish_count_second(21, 20), Some(0));
@@ -262,6 +315,51 @@ fn reject_invalid_camera_inputs() {
 }
 
 #[test]
+fn native_rank_feed_preserves_the_live_grid_retirement_mask() -> Outcome<()> {
+    let driving = RolloutFrame {
+        phase: 2,
+        time_ms: 2000.,
+        ..Default::default()
+    };
+    let finished = RolloutFrame {
+        phase: 4,
+        finish_ms: Some(1000.),
+        ..driving
+    };
+    let frames = vec![driving, finished, driving];
+    let cars = [true, false, false]
+        .map(|dnf| Remote([0; 3], [0; 3], 0, dnf))
+        .to_vec();
+    for seat in [0, 3] {
+        let snap = NetworkSnapshot {
+            end: 125,
+            owner: u64::from(seat),
+            cursor: 0,
+            held: 0,
+            history: vec![],
+            frames: frames.clone(),
+            cars: cars.clone(),
+            world: None,
+            ahead: None,
+            state: State::from(&driving),
+        };
+        let (tx, rx) = watch::channel(None);
+        let mut sink = FrameSink::new(tx, 3, None, None);
+        sink.baseline(&snap, seat)?;
+        sink.flush()?;
+        let view = rx.borrow();
+        let shown = view.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(
+            shown.status.dnf,
+            [true, false, false, false, false, false, false, false]
+        );
+        assert_eq!(shown.frames, frames);
+        assert!(shown.receipt.is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Outcome<()> {
     let (tx, rx) = watch::channel(None);
     let mut sink = FrameSink::new(tx, 2, None, None);
@@ -284,6 +382,7 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
     };
     let mut client = NativeClient {
         rules: Default::default(),
+        nicknames: Vec::new(),
         manifest: Default::default(),
         seat: 2,
         count: 2,
@@ -703,6 +802,7 @@ fn content_prediction_and_native_rejoin() -> Outcome<()> {
             seat,
             cert: vec![1],
             token: [1; 32],
+            nicknames: vec![],
             reconnect: false,
         };
         let bytes = serde_json::to_vec(&invite)?;

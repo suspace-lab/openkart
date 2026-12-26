@@ -333,7 +333,8 @@ impl Hud {
         if !hud.pause_menu_visible && (hud.screen_visible || hud.finish.is_some()) {
             let split;
             let ranks = if player.is_some() {
-                split = crate::host::hud::ParticipantProgress::grid_ranks(local, 0, None);
+                split =
+                    crate::host::hud::ParticipantProgress::grid_ranks(local, 0, None, [false; 8]);
                 &split
             } else {
                 &self.ranks

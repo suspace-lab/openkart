@@ -2,6 +2,7 @@
 use super::Failure;
 use crate::{
     config::{ConfigFile, ResolvedConfig},
+    profile::profile_nickname,
     Profile,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -109,12 +110,13 @@ pub(crate) fn typed_object<T: DeserializeOwned + Serialize>(
 }
 
 pub(super) fn profile(bytes: &[u8], field: &'static str) -> Result<Profile, Failure> {
-    let p = typed_object(bytes, field)?;
-    validate(&p, field)?;
+    let mut p = typed_object(bytes, field)?;
+    validate(&mut p, field)?;
     Ok(p)
 }
 
-fn validate(p: &Profile, field: &'static str) -> Result<(), Failure> {
+fn validate(p: &mut Profile, field: &'static str) -> Result<(), Failure> {
+    p.nickname = profile_nickname(p.nickname.as_deref()).map_err(|_| invalid(field))?;
     let e = &p.equipment;
     if (p.stock_exceed && e.exceed.is_some())
         || (e.parts_tail_lamp_id.is_some() && e.parts_tail_lamp12_id.is_some())
@@ -145,7 +147,7 @@ struct ProfilePatch {
 // validates its exact type (including the nested structs and integer widths).
 fn slot<'a>(doc: &'a mut Value, key: &str) -> Result<&'a mut Value, Failure> {
     match key {
-        "kart" | "character" | "riderColor" | "stockExceed" => Ok(&mut doc[key]),
+        "nickname" | "kart" | "character" | "riderColor" | "stockExceed" => Ok(&mut doc[key]),
         _ => match key.strip_prefix("equipment.") {
             // The legacy alias is accepted on profile reads only.
             Some(name) if name != "kartId" && !name.contains('.') => {
@@ -188,8 +190,8 @@ pub(super) fn apply(before: &Profile, bytes: &[u8]) -> Result<(Profile, Vec<Valu
         // Null still passes through deny_unknown_fields for deletes.
         *slot(&mut doc, key)? = value;
     }
-    let after: Profile = serde_json::from_value(doc).map_err(|_| bad())?;
-    validate(&after, "--input")?;
+    let mut after: Profile = serde_json::from_value(doc).map_err(|_| bad())?;
+    validate(&mut after, "--input")?;
     // A model and an exact row may coexist. Changing the selector must
     // explicitly address any previously pinned row, and vice versa.
     for (a, b, selected, changed) in [
@@ -235,4 +237,46 @@ pub(super) fn apply(before: &Profile, bytes: &[u8]) -> Result<(Profile, Vec<Valu
         }
     }
     Ok((after, changes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nickname_uses_the_same_rules_on_read_and_patch() {
+        let read = |nickname: Value| {
+            let doc = json!({"format":"openkart.profile/1","nickname":nickname});
+            profile(doc.to_string().as_bytes(), "--profile")
+        };
+        let set = |before: &Profile, nickname: Value| {
+            let doc =
+                json!({"schema":"openkart.profile-patch/1","set":{"nickname":nickname},"unset":[]});
+            apply(before, doc.to_string().as_bytes())
+        };
+
+        let default = Profile::default();
+        let (named, changes) = set(&default, json!("  青柠 racer  ")).unwrap();
+        assert_eq!(named, read(json!("  青柠 racer  ")).unwrap());
+        assert_eq!(named.nickname.as_deref(), Some("青柠 racer"));
+        assert_eq!(
+            changes,
+            [json!({"path":"nickname","before":null,"after":"青柠 racer"})]
+        );
+
+        let (cleared, changes) = set(&named, json!("  ")).unwrap();
+        assert_eq!(cleared, read(json!("  ")).unwrap());
+        assert_eq!(cleared, default);
+        assert_eq!(
+            changes,
+            [json!({"path":"nickname","before":"青柠 racer","after":null})]
+        );
+        let unset = br#"{"schema":"openkart.profile-patch/1","set":{},"unset":["nickname"]}"#;
+        assert_eq!(apply(&named, unset).unwrap(), (cleared, changes));
+
+        for bad in [json!("A\nB"), json!("界".repeat(43)), json!(42)] {
+            assert!(read(bad.clone()).is_err());
+            assert!(set(&named, bad).is_err());
+        }
+    }
 }

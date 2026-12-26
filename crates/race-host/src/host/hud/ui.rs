@@ -431,7 +431,7 @@ fn build_ui_hud(
 ) -> Result<UiHud, String> {
     let pack = client.resource_version()?.to_owned();
     let tachometer = vehicle.path;
-    let roster = vehicle.story.is_some_and(|m| !m.actors.is_empty());
+    let roster = vehicle.has_live_peers || vehicle.story.is_some_and(|m| !m.actors.is_empty());
     let art = if pack == "p2626" {
         VehicleHudArt::p2626(tachometer)
     } else if modern_layout {
@@ -440,7 +440,7 @@ fn build_ui_hud(
         VehicleHudArt::default()
     };
     let art = art
-        .with_story_roster(roster)
+        .with_race_roster(roster)
         .with_story_actions(vehicle.story.is_some())
         .with_item_mode(vehicle.item_mode);
     let mut slot_item_ids = available_slot_items(client)?;
@@ -497,9 +497,7 @@ fn build_ui_hud(
     if diagnostics {
         eprintln!("capture pause text region={region} sources={pause_text_sources:?}");
     }
-    let show_rows = (modern_layout || doc.classic_rank_list.is_some())
-        && (roster || pack == "p2626")
-        && !participant_names.is_empty();
+    let show_rows = doc.has_rank_rows;
     let fonts = load_hud_fonts(client, modern_layout, show_rows)
         .map_err(|err| format!("HUD fonts in {}: {err}", client.directory().display()))?;
     if let Err(error) = doc.bind_pause_text_fonts(&fonts) {
@@ -790,6 +788,9 @@ fn build_ui_hud(
             (free / participant_names.len() as f64)
                 .floor()
                 .clamp(0., doc.classic_row_gap)
+        } else if rows.len() >= 8 {
+            // Keep the last name above the resting rear-view panel.
+            0.
         } else {
             2.
         };
@@ -2359,6 +2360,56 @@ fn vehicle_dashboard_templates_bind_and_advance() {
             "{folder}"
         );
     }
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn race_roster_binds_one_rank_and_name_per_seat_without_story_actions() -> Result<(), String> {
+    use openkart_race_hud::document::row_attr;
+    let dir = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open(std::path::Path::new(&dir))?;
+    let pack = client.resource_version()?.to_owned();
+    // Replays still get the position badge without the live list. The
+    // roster uses the same name and digit nodes for both race disciplines.
+    for (items, roster, opponents) in [
+        (false, false, 0),
+        (false, false, 1),
+        (false, true, 3),
+        (true, true, 7),
+    ] {
+        let doc = vehicle_document(
+            &[],
+            &mut client,
+            &pack,
+            true,
+            Some("gui_/tachometer/dual/tacho.bml"),
+            opponents,
+            None,
+            VehicleHudArt::default()
+                .with_item_mode(items)
+                .with_race_roster(roster),
+            &[],
+        )?;
+        assert_eq!(doc.has_rank_rows, roster);
+        assert_eq!(doc.overlay_nodes.rank_number.is_some(), opponents > 0);
+        let names: Vec<_> = doc.source["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|node| row_attr(node, "name"))
+            .collect();
+        for prefix in ["openkartRiderRow", "openkartRiderRank", "openkartRiderName"] {
+            let count = if roster { opponents + 1 } else { 0 };
+            assert_eq!(
+                names.iter().filter(|n| n.starts_with(prefix)).count(),
+                count
+            );
+            for i in 0..count {
+                assert!(names.contains(&format!("{prefix}{i}").as_str()));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]

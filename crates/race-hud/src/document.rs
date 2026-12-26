@@ -42,6 +42,7 @@ pub struct HudUiDocument {
     pub minimap_node: Option<u32>,
     pub minimap_ancestors: Vec<u32>,
     pub classic_row_gap: f64,
+    pub has_rank_rows: bool,
     pub classic_rank_list: Option<(u32, Vec<u32>)>,
     pub classic_rank_digit_ancestors: Vec<u32>,
     pub asset_tokens: Vec<String>,
@@ -57,7 +58,7 @@ pub struct HudUiDocument {
 #[derive(Clone, Copy, Default)]
 pub struct VehicleHudArt {
     item_mode: bool,
-    story_roster: bool,
+    race_roster: bool,
     story_actions: bool,
     slot_frame: Option<&'static str>,
     solo_boost_template: Option<&'static str>,
@@ -74,8 +75,8 @@ impl VehicleHudArt {
         self
     }
 
-    pub fn with_story_roster(mut self, enabled: bool) -> Self {
-        self.story_roster = enabled;
+    pub fn with_race_roster(mut self, enabled: bool) -> Self {
+        self.race_roster = enabled;
         self
     }
     pub fn p2626(tachometer: Option<&str>) -> Self {
@@ -86,7 +87,7 @@ impl VehicleHudArt {
             .and_then(|path| path.strip_suffix("/tacho.bml"));
         Self {
             item_mode: false,
-            story_roster: false,
+            race_roster: false,
             story_actions: false,
             slot_frame: None,
             solo_boost_template: Some(if matches!(folder, Some("nine" | "nine_lodi")) {
@@ -127,7 +128,7 @@ impl VehicleHudArt {
         };
         Self {
             item_mode: false,
-            story_roster: false,
+            race_roster: false,
             story_actions: false,
             slot_frame: Some(slot_frame),
             solo_boost_template,
@@ -1092,7 +1093,8 @@ pub fn build_solo_hud_document_with_ghost_count(
         load(&include_candidates)
     })?;
 
-    if ghost_count > 0 && (early_monocoque || art.story_roster) {
+    let mut has_rank_rows = false;
+    if ghost_count > 0 && (early_monocoque || art.race_roster) {
         if let Some(list) =
             find_xml_mut(&mut root, "rankboard").and_then(|board| find_xml_mut(board, "ranklist"))
         {
@@ -1112,6 +1114,7 @@ pub fn build_solo_hud_document_with_ghost_count(
                     load(&[format!("{dir}/{path}")])
                 })?))
             };
+            has_rank_rows = true;
             let local = template("mySpot")?;
             let other = template("spot")?;
             list["children"] = Value::Array(
@@ -1711,6 +1714,7 @@ pub fn build_solo_hud_document_with_ghost_count(
         minimap_node,
         minimap_ancestors,
         classic_row_gap: if unified_legacy { 6. } else { 10. },
+        has_rank_rows,
         classic_rank_list,
         classic_rank_digit_ancestors,
         asset_tokens,

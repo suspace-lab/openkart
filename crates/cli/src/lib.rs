@@ -264,6 +264,9 @@ pub struct RunArgs {
     /// Character asset ID, localized name or keyword
     #[arg(long, value_name = "CHARACTER")]
     pub character: Option<String>,
+    /// Primary local driver's display nickname (defaults to openkart).
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["connect", "plan"])]
+    pub nickname: Option<String>,
     /// Skip the final keyword confirmation (ambiguous matches still require a choice)
     #[arg(long)]
     pub bypass_param_confirm: bool,
@@ -515,7 +518,7 @@ impl RunArgs {
 
     fn share_help(arg: clap::Arg) -> clap::Arg {
         match arg.get_id().as_str() {
-            "vsync" | "ticks" | "headless" | "local_player" => arg.hide(true),
+            "vsync" | "ticks" | "headless" | "local_player" | "nickname" => arg.hide(true),
             "content" => arg,
             _ => Self::session_help(arg),
         }
@@ -549,6 +552,7 @@ impl RunArgs {
             || self.screenshot.is_some()
             || self.local_player
             || self.connect.is_some()
+            || self.nickname.is_some()
     }
 }
 
@@ -1209,7 +1213,7 @@ fn launch_race(
         let mut progress = |_: &str| {};
         let sources = matches!(preflight, Some(Preflight::Run))
             .then(|| preflight::sources(&args, yaml.as_ref(), profile.as_ref(), explicit));
-        let (mut race, share, selected_parts) = load_race(
+        let (mut race, mut share, selected_parts) = load_race(
             prepared,
             &request,
             &resolved,
@@ -1232,6 +1236,7 @@ fn launch_race(
             add_local_player(&mut race, &args)?;
             let reason = race.ineligible_reason().map(str::to_owned);
             race.into_headless_session()?;
+            share.profile.nickname = profile::profile_nickname(args.nickname.as_deref())?;
             let report = serde_json::json!({
                 "race": share,
                 "dryRun": true,
@@ -1548,6 +1553,9 @@ fn load_race(
     )?;
     if let Some(m) = mission {
         race.attach_story(m)?;
+    }
+    if let Some(nickname) = args.nickname.as_deref() {
+        race.set_nickname(nickname)?;
     }
     if let Some(warning) = race.physics_warning() {
         eprintln!("openkart: warning: {warning}");
@@ -2118,6 +2126,64 @@ mod tests {
             }
             other => panic!("expected run subcommand, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn local_race_options_accept_a_nickname() {
+        for command in [
+            &[][..],
+            &["run", "--story", "chapter:2:0"],
+            &["session", "--events-v1", "3"],
+        ] {
+            let cli = Cli::try_parse_from(
+                ["openkart"]
+                    .into_iter()
+                    .chain(command.iter().copied())
+                    .chain(["--nickname", "旅行者 雪"]),
+            )
+            .unwrap();
+            cli.validate().unwrap();
+            let args = match &cli.command {
+                Some(Command::Run { args, .. } | Command::Session { args, .. }) => args,
+                None => &cli.run,
+                _ => unreachable!(),
+            };
+            assert_eq!(args.nickname.as_deref(), Some("旅行者 雪"));
+        }
+    }
+
+    #[test]
+    fn nickname_overrides_require_a_local_race() {
+        for args in [
+            &[
+                "run",
+                "--connect",
+                "127.0.0.1:4555",
+                "--track",
+                "track",
+                "--invite",
+                "seat.json",
+                "--pin",
+                "abcd",
+            ][..],
+            &["run", "--plan", "plan.json", "--content", "pack"],
+            &["session", "--content", "pack", "--replay", "race.ksv"],
+        ] {
+            let error = Cli::try_parse_from(
+                ["openkart"]
+                    .into_iter()
+                    .chain(args.iter().copied())
+                    .chain(["--nickname", "Snow Rider"]),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+            assert!(error.to_string().contains("--nickname"));
+        }
+        let cli = parse(&["openkart", "share", "make", "--nickname", "Snow Rider"]);
+        assert_eq!(
+            execute(cli),
+            Err("share make accepts only race options".into())
+        );
     }
 
     #[test]

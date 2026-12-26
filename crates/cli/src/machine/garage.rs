@@ -54,6 +54,9 @@ pub struct EditArgs {
     /// Remove a profile field by path.
     #[arg(long, value_name = "PATH")]
     unset: Vec<String>,
+    /// Store a display nickname, or pass an empty value to clear it.
+    #[arg(long)]
+    nickname: Option<String>,
     /// Local Data directory containing aaa.pk.
     #[arg(long)]
     client: Option<PathBuf>,
@@ -597,6 +600,11 @@ fn direct(args: &EditArgs) -> Result<Patch> {
     if args.reset_performance {
         patch.reset()?;
     }
+    if let Some(name) = args.nickname.as_deref() {
+        let name = crate::profile::profile_nickname(Some(name))
+            .map_err(|message| Failure::new(4, "invalid_document", message, Some("--nickname")))?;
+        patch.add("nickname", name.map(Value::String))?;
+    }
     if let Some(color) = args.rider_color {
         patch.add("riderColor", Some(json!(color)))?;
     }
@@ -771,6 +779,40 @@ pub(crate) fn edit(config: Option<&Path>, args: EditArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_edit_sets_and_clears_nickname_without_a_pack() {
+        use clap::Parser;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("player.json");
+        std::fs::write(&path, Profile::default().bytes()).unwrap();
+        let edit = |name: &str| {
+            let cli = crate::Cli::try_parse_from([
+                "openkart",
+                "profile",
+                "edit",
+                "--profile",
+                path.to_str().unwrap(),
+                "--nickname",
+                name,
+            ])
+            .unwrap();
+            crate::execute(cli)
+        };
+
+        edit("  青柠 racer  ").unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        let doc: Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(doc["nickname"], "青柠 racer");
+        assert!(edit("First\nSecond").unwrap_err().contains("single line"));
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+
+        edit("").unwrap();
+        let cleared: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(cleared.get("nickname").is_none());
+    }
+
     #[test]
     fn one_race_uses_pack_levels_and_refuses_locked_or_tied_top_parts() {
         use openkart_runtime::host::tuning::{Part, Slot};

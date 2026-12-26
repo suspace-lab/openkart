@@ -86,9 +86,10 @@ impl Scene {
         step: u32,
         focus: usize,
         receipt: Option<&[Option<u8>]>,
+        dnf: [bool; 8],
     ) -> Result<(), String> {
         match self {
-            Self::Legacy(s) => s.project_drivers(g, frames, step, receipt),
+            Self::Legacy(s) => s.project_drivers(g, frames, step, receipt, dnf),
             Self::Content(s) => {
                 if frames.len() != s.drivers.len() {
                     return Err("Wrong content driver count".into());
@@ -99,7 +100,7 @@ impl Scene {
                 let rank = receipt.and_then(|r| r[focus]);
                 s.hud.focus_slot = focus;
                 s.hud.ranks =
-                    crate::host::hud::ParticipantProgress::grid_ranks(frames, focus, receipt);
+                    crate::host::hud::ParticipantProgress::grid_ranks(frames, focus, receipt, dnf);
                 g.map_race_projection(s.view, frames, step)
                     .map_err(|e| e.to_string())?;
                 s.hud.room_peers.clear();

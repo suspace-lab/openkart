@@ -38,6 +38,8 @@ pub struct FieldStatus {
     pub finish_count_second: Option<u32>,
     /// Confirmed drafting state for the listener. Vehicle frames may predict it.
     pub draft: crate::DraftOutput,
+    /// Retired drivers at the accepted step, in starting grid order.
+    pub dnf: [bool; 8],
     pub item_view: Option<crate::items::ItemView>,
     pub item: Option<crate::items::Item>,
     pub team: Option<u8>,

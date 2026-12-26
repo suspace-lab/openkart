@@ -89,6 +89,10 @@ pub(super) fn attach(
 }
 
 impl RaceFeed for Connection {
+    fn nicknames(&self) -> &[String] {
+        self.0.nicknames()
+    }
+
     fn bind_grid(&mut self, grid: &openkart_runtime::authority::GridBinding) -> Result<(), String> {
         self.0.bind_grid(grid)
     }

@@ -1191,6 +1191,9 @@ fn content_player_uses_the_shared_race_pipeline() {
         .unwrap()
     };
     let single = check(&[]);
+    let custom = check(&["--nickname", "  小白  "]);
+    assert_eq!(custom["race"]["profile"]["nickname"], "小白");
+    assert!(single["race"]["profile"].get("nickname").is_none());
     // Resolve a localized name without a second command or a saved mapping.
     let named = check(&["--region", "cn", "--track", "环道"]);
     assert_eq!(named["race"]["track"], list[0]["id"]);
@@ -1612,6 +1615,39 @@ fn content_player_uses_the_shared_race_pipeline() {
     assert_eq!(
         summary,
         player(&["--content", "example", "--headless", "--ticks", "300"], 0)
+    );
+    let mut expected: Value = serde_json::from_str(&summary).unwrap();
+    assert_eq!(expected["race_metadata"]["playerName"], "openkart");
+    expected["race_metadata"]["playerName"] = json!("旅行者 雪");
+    let renamed: Value = serde_json::from_str(&player(
+        &[
+            "run",
+            "--content",
+            "example",
+            "--headless",
+            "--ticks",
+            "300",
+            "--nickname",
+            "  旅行者 雪  ",
+        ],
+        0,
+    ))
+    .unwrap();
+    assert_eq!(renamed, expected);
+    let invalid = player(
+        &[
+            "run",
+            "--dry-run",
+            "--content",
+            "example",
+            "--nickname",
+            "First\nSecond",
+        ],
+        1,
+    );
+    assert!(
+        invalid.contains("Nickname must be a single line"),
+        "{invalid}"
     );
     let v: Value = serde_json::from_str(&summary).unwrap();
     assert_eq!(v["track"], "example.ring/ring");

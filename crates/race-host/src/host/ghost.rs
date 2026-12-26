@@ -179,6 +179,12 @@ impl CompetitionIdentity {
         self.record_metadata.as_ref()
     }
 
+    pub fn set_player_name(&mut self, name: &str) {
+        self.record_metadata
+            .get_or_insert_with(Default::default)
+            .player_name = name.to_owned();
+    }
+
     pub fn set_character_color_id(&mut self, id: u32) {
         if let Some(metadata) = &mut self.record_metadata {
             metadata.character_color_id = Some(id);
@@ -974,7 +980,7 @@ fn build_ksv_info_with_metadata(
         "unknown7": 0,
         "players": [{
             "playerName": metadata.map(|metadata| metadata.player_name.as_str())
-                .filter(|name| !name.is_empty()).unwrap_or("Player"),
+                .filter(|name| !name.is_empty()).unwrap_or(crate::DEFAULT_NICKNAME),
             "clubName": "",
             "equipment": equipment,
         }],

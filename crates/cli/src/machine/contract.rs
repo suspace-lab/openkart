@@ -69,6 +69,7 @@ fn profile(output: bool) -> Value {
     }
     json!({"type":"object","required":required,"additionalProperties":false,"properties":{
         "format":{"const":"openkart.profile/1"},"equipment":equipment(),
+        "nickname":{"type":"string","description":"Display name, trimmed to at most 128 UTF-8 bytes with no internal control characters. Omitted or blank uses the race default."},
         "kart":{"type":"string"},"character":{"type":"string"},"riderColor":integer(u32::MAX),
         "stockExceed":{"type":"boolean"}}})
 }

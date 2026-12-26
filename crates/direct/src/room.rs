@@ -68,6 +68,9 @@ struct Invite {
     seat: u8,
     cert: Vec<u8>,
     token: Token,
+    /// Labels from the host's rules, in starting grid order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    nicknames: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reconnect: bool,
 }
@@ -75,8 +78,7 @@ struct Invite {
 /// and renderer. The worker also requests protection before headless setup.
 /// Requests are idempotent and never substitute for full admission.
 pub fn prepare_reconnect(addr: &str, file: &Path, pin: &str) -> Result<(), String> {
-    let invite: Invite = serde_json::from_slice(&std::fs::read(file).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    let invite = Invite::load(file)?;
     if transport::fingerprint(&invite.cert) != pin {
         return Err("certificate pin mismatch".into());
     }
@@ -85,6 +87,19 @@ pub fn prepare_reconnect(addr: &str, file: &Path, pin: &str) -> Result<(), Strin
 }
 
 impl Invite {
+    fn load(path: &Path) -> Result<Self, String> {
+        let mut invite: Self =
+            serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        if !invite.nicknames.is_empty() && invite.nicknames.len() != usize::from(invite.count) {
+            return Err("Invalid invitation nickname count".into());
+        }
+        for (slot, name) in invite.nicknames.iter_mut().enumerate() {
+            *name = openkart_race_host::room_nickname(slot, name)?;
+        }
+        Ok(invite)
+    }
+
     fn prepare(&self, addr: std::net::SocketAddr, pin: &str) {
         if !self.reconnect || self.seat == 0 || self.seat > self.count {
             return;
@@ -147,6 +162,8 @@ pub struct Rules {
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Rider {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nickname: Option<String>,
     kart: Option<String>,
     character: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -225,19 +242,30 @@ impl Rules {
 
     fn at(&self, slot: usize) -> Self {
         Self {
-            rider: self
-                .riders
-                .as_ref()
-                .map(|v| v[slot].clone())
-                .or_else(|| self.rider.clone()),
+            rider: self.rider_at(slot).cloned(),
             ..Self::default()
         }
     }
 
+    fn rider_at(&self, slot: usize) -> Option<&Rider> {
+        self.riders
+            .as_ref()
+            .map(|rows| &rows[slot])
+            .or(self.rider.as_ref())
+    }
+
+    fn nicknames(&self, count: u8) -> Result<Vec<String>, String> {
+        self.validate_grid(count)?;
+        (0..usize::from(count))
+            .map(|slot| {
+                let name = self.rider_at(slot).and_then(|r| r.nickname.as_deref());
+                openkart_race_host::room_nickname(slot, name.unwrap_or_default())
+            })
+            .collect()
+    }
+
     pub fn display_rider(&self, path: &Path) -> Result<Self, String> {
-        let invite: Invite =
-            serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
+        let invite = Invite::load(path)?;
         self.roster(invite.count, RaceId(invite.race))?;
         if invite.seat > invite.count {
             return Err("Invalid invitation seat".into());
@@ -788,6 +816,7 @@ fn serve(
     dir: &str,
     ready: &dyn Fn(std::net::SocketAddr),
 ) -> Outcome<Vec<(u128, u128)>> {
+    let nicknames = rules.nicknames(n)?;
     let race = RaceId(u64::from_be_bytes(transport::random()?[..8].try_into()?));
     let (_, mut a) = prepare(rules, source, track, n, race)?;
     let rt = runtime()?;
@@ -811,6 +840,7 @@ fn serve(
         seat: 0,
         cert: cert.clone(),
         token: viewer.initial(),
+        nicknames: nicknames.clone(),
         reconnect: false,
     }
     .save(&Path::new(dir).join("watch.json"))?;
@@ -827,6 +857,7 @@ fn serve(
             seat,
             cert: cert.clone(),
             token: ticket.initial(),
+            nicknames: nicknames.clone(),
             reconnect: false,
         }
         .save(&Path::new(dir).join(format!("{seat}.json")))?;

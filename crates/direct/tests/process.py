@@ -16,21 +16,25 @@ print(root, flush=True)
 data = os.environ["OPENKART_TEST_P3563_DATA"]
 assert os.environ["OPENKART_GHOST_DIR"]
 bins = Path("target/release" if "--release" in sys.argv else "target/debug")
-extended = "--m6" in sys.argv
+mode = sys.argv[sys.argv.index("--mode") + 1] if "--mode" in sys.argv else None
+if mode is not None:
+    assert n == 4 and mode in ("speed-solo", "speed-team", "item-solo", "item-team")
+    assert not {"--m6", "--dnf", "--slow-rejoin"} & set(sys.argv)
+extended = mode is not None or "--m6" in sys.argv
 track = "desert_I01" if extended else "village_R01"
 flags = []
 if extended:
-    assert n in (2, 8)
-    # The first driver draws from the lead table, the fourth from the
-    # chasing group. Exercise both a team scan and an incoming projectile.
-    seed = 1459 if n == 8 else 1750
-    box_x = 539.3 if n == 8 else 535.3
+    if not mode:
+        assert n in (2, 8)
     rules = root / "rules.json"
-    config = {
-        "contact": True,
-        "teams": [1, 2] * (n // 2),
-        "items": {"seed": seed, "boxes": [[box_x, 30.2, -638.59]]},
-    }
+    config = {"contact": True}
+    if not mode or mode.endswith("-team"):
+        config["teams"] = [1, 2] * (n // 2)
+    if not mode or mode.startswith("item-"):
+        # The first driver draws from the lead table, the fourth from the
+        # chasing group. Exercise both a team scan and an incoming projectile.
+        seed, box_x = (1750, 535.3) if n == 2 else (1459, 539.3)
+        config["items"] = {"seed": seed, "boxes": [[box_x, 30.2, -638.59]]}
     if n == 2:
         config["rider"] = {
             "kart": "dragonSaberX",
@@ -93,33 +97,37 @@ try:
             rules.write_text(json.dumps(config))
     clients = {i: client(i) for i in range(1, n + 1)}
     wait_line("server", "start")
-    reject("reuse")
-    if n == 2 or extended:
-        if extended:
-            time.sleep(5)
-        viewer = client("watch")
+    if mode:
+        clients["watch"] = client("watch")
         wait_line("watch", "baseline=")
-        viewer.kill()
-        viewer.wait()
-        clients["watch-again"] = client("watch", "watch-again")
-        wait_line("watch-again", "baseline=")
-    time.sleep(7)
-    clients[1].kill()
-    clients[1].wait()
-    (root / "1").rename(root / "killed")
-    before = json.loads((room / "1.json").read_text())
-    clients[1] = client(1)
-    if "--slow-rejoin" in sys.argv:
-        # Stall an actual client during reload with the race still advancing.
-        wait_line("1", "Reconnect preparation acknowledged", interval=0.001)
-        clients[1].send_signal(signal.SIGSTOP)
-        time.sleep(5.2)
-        assert before == json.loads((room / "1.json").read_text())
-        clients[1].send_signal(signal.SIGCONT)
-    wait_line("1", "baseline=")
-    assert before["token"] != json.loads((room / "1.json").read_text())["token"]
-    reject("reconnect-reuse", **before)
-    assert "Reconnect preparation acknowledged" not in (root / "reconnect-reuse").read_text()
+    else:
+        reject("reuse")
+        if n == 2 or extended:
+            if extended:
+                time.sleep(5)
+            viewer = client("watch")
+            wait_line("watch", "baseline=")
+            viewer.kill()
+            viewer.wait()
+            clients["watch-again"] = client("watch", "watch-again")
+            wait_line("watch-again", "baseline=")
+        time.sleep(7)
+        clients[1].kill()
+        clients[1].wait()
+        (root / "1").rename(root / "killed")
+        before = json.loads((room / "1.json").read_text())
+        clients[1] = client(1)
+        if "--slow-rejoin" in sys.argv:
+            # Stall an actual client during reload with the race still advancing.
+            wait_line("1", "Reconnect preparation acknowledged", interval=0.001)
+            clients[1].send_signal(signal.SIGSTOP)
+            time.sleep(5.2)
+            assert before == json.loads((room / "1.json").read_text())
+            clients[1].send_signal(signal.SIGCONT)
+        wait_line("1", "baseline=")
+        assert before["token"] != json.loads((room / "1.json").read_text())["token"]
+        reject("reconnect-reuse", **before)
+        assert "Reconnect preparation acknowledged" not in (root / "reconnect-reuse").read_text()
     if n == 8 and "--dnf" in sys.argv:
         slow = clients.pop(8)
         slow.send_signal(signal.SIGSTOP)
@@ -136,7 +144,7 @@ try:
     finish = json.loads(result[7:])
     ranked = finish["ranked"]
     assert sorted([e["slot"] + 1 for e in ranked] + finish["dnf"]) == list(range(1, n + 1))
-    if extended and n == 8 and "--dnf" not in sys.argv and finish["dnf"]:
+    if extended and n >= 4 and "--dnf" not in sys.argv and finish["dnf"]:
         # Contact can leave a bot behind the pack. Only accept a finish
         # deadline with live input, never a disconnect or missing result.
         assert finish["steps"] == ranked[0]["step"] + 601
@@ -146,7 +154,7 @@ try:
         assert child.wait(10) == 0
         assert (root / str(i)).read_text().splitlines().count(result) == 1
     if n == 2 or extended:
-        watched = (root / "watch-again").read_text().splitlines()
+        watched = (root / ("watch" if mode else "watch-again")).read_text().splitlines()
         assert any(line.startswith("snapshot=") for line in watched)
         assert any(line.startswith("gate=") for line in watched)
 
@@ -207,10 +215,24 @@ try:
     assert pending.read_bytes() == journal.read_bytes()
     if extended:
         print("race", initial["race"], result)
-        scores = {1: 0, 2: 0}
-        for event in finish["ranked"]:
-            scores[1 + event["slot"] % 2] += [10, 8, 6, 5, 4, 3, 2, 1][event["rank"] - 1]
-        assert {t["team_id"]: t["points"] for t in finish["teams"]} == scores
+        teams = config.get("teams")
+        assert ranked and [e["rank"] for e in ranked] == list(range(1, len(ranked) + 1))
+        if teams:
+            scores = {team: 0 for team in teams}
+            best = {team: None for team in teams}
+            for event in ranked:
+                team = teams[event["slot"]]
+                scores[team] += [10, 8, 6, 5, 4, 3, 2, 1][event["rank"] - 1]
+                best[team] = best[team] or event["rank"]
+            assert {t["team_id"]: (t["points"], t["best_rank"]) for t in finish["teams"]} == {
+                team: (scores[team], best[team]) for team in teams
+            }
+            winner = teams[ranked[0]["slot"]]
+            if "items" not in config and scores[1] != scores[2]:
+                winner = max(scores, key=scores.get)
+            assert finish["winning_team"] == winner == finish["teams"][0]["team_id"]
+        else:
+            assert not finish.get("teams") and finish.get("winning_team") is None
 
         def snapshots(name):
             lines = (root / name).read_text().splitlines()
@@ -233,7 +255,7 @@ try:
             # Connection-specific first step may fall between periodic frames.
             common = live.keys() & frames.keys()
             assert len(common) > 20 and finish["steps"] in common
-            if name == "watch-again":
+            if name in ("watch", "watch-again"):
                 # No input acknowledgements on spectator links. Every other field must match.
                 for i in common:
                     cars, world = live[i].split(" world=")
@@ -241,7 +263,11 @@ try:
                     assert count == n and frames[i] == f"{public} world={world}"
             else:
                 assert all(live[i] == frames[i] for i in common)
-        assert any('"flights":[[' in frame for frame in live.values())
+        worlds = [json.loads(frame.split(" world=")[1]) for frame in live.values()]
+        for world in worlds:
+            assert world["teams"] == teams
+            assert (world["items"] is not None) == ("items" in config)
+            assert ("team_nitro_pools" in world) == (mode == "speed-team")
         events = [
             json.loads(line[6:])
             for line in (root / "2").read_text().splitlines()
@@ -251,43 +277,59 @@ try:
         assert ids == sorted(set(ids))
         assert any("Contact" in e for e in events)
         items = [e["Item"] for e in events if "Item" in e]
-        assert [i["outcome"] for i in items[:3]] == [{"Pickup": 0}, "Cast", "Hit"]
-        assert items[2]["cast"] == items[1]["id"]
-        assert items[0]["item"] == ("WaterFly" if n == 8 else "Scanning")
-        views = [json.loads(frame.split(" world=")[1])["items"]["view"] for frame in live.values()]
-        if n == 8:
-            # The half-second history overlaps several snapshots. Check
-            # distinct cues and allow one 16 ms tick at the warning boundary.
-            cues = {
-                cue["serial"]: cue
-                for view in views
-                for cue in view["cues"]
-                if cue["item"] == "WaterFly" and cue["target"] == items[1]["target"]
-            }
-            launch, warning, hit = [cues[key] for key in sorted(cues)]
-            assert [c["phase"] for c in (launch, warning, hit)] == ["use", "warn", "hit"]
-            assert 984 <= hit["time"] - warning["time"] <= 1000
+        if mode:
+            print("contacts", len(events) - len(items), "items", items)
+        if "items" not in config:
+            assert not items
         else:
-            assert any(view["scanned"] for view in views)
-        corrupt = root / "corrupt.wal"
-        bad = re.sub(rb'"points":\d+', b'"points":99', journal.read_bytes(), count=1)
-        assert bad != journal.read_bytes()
-        corrupt.write_bytes(bad)
-        assert (
-            subprocess.run(
-                [bins / "direct-server", "--recover", corrupt], check=False, capture_output=True
-            ).returncode
-            != 0
-        )
-        assert corrupt.read_bytes() == bad
-        stats = re.findall(
-            r"seat=(\d+) tx_B_pkt=(\d+)/\d+ rx_B_pkt=(\d+)/", (root / "server").read_text()
-        )
-        seconds = finish["steps"] * 0.016
-        for seat in [*range(n + 1), "total"]:
-            rows = [row[1:] for row in stats if seat == "total" or int(row[0]) == seat]
-            assert len(rows) == (n + 3 if seat == "total" else 1 + (seat in (0, 1)))
-            print(seat, "tx/rx B/s", [round(sum(map(int, col)) / seconds) for col in zip(*rows)])
+            assert any(w["items"]["flights"] for w in worlds)
+            assert [i["outcome"] for i in items[:3]] == [{"Pickup": 0}, "Cast", "Hit"]
+            assert items[2]["cast"] == items[1]["id"]
+            assert items[0]["item"] == ("WaterFly" if n >= 4 else "Scanning")
+            views = [w["items"]["view"] for w in worlds]
+            if n >= 4:
+                # The half-second history overlaps several snapshots. Check
+                # distinct cues and allow one 16 ms tick at the warning boundary.
+                cues = {
+                    cue["serial"]: cue
+                    for view in views
+                    for cue in view["cues"]
+                    if cue["item"] == "WaterFly" and cue["target"] == items[1]["target"]
+                }
+                launch, warning, hit = [cues[key] for key in sorted(cues)]
+                assert [c["phase"] for c in (launch, warning, hit)] == ["use", "warn", "hit"]
+                assert 984 <= hit["time"] - warning["time"] <= 1000
+                if mode:
+                    owner, target = items[1]["owner"], items[1]["target"]
+                    assert owner != target and (not teams or teams[owner] != teams[target])
+                    assert launch["cast"] == items[1]["id"]
+                    assert any(
+                        w["items"]["cars"][target]["hit_until"] > step
+                        for step, w in zip(live, worlds)
+                    )
+                    assert worlds[-1]["items"]["cars"][target]["hit_until"] <= finish["steps"]
+            else:
+                assert any(view["scanned"] for view in views)
+        if not mode:
+            corrupt = root / "corrupt.wal"
+            bad = re.sub(rb'"points":\d+', b'"points":99', journal.read_bytes(), count=1)
+            assert bad != journal.read_bytes()
+            corrupt.write_bytes(bad)
+            assert (
+                subprocess.run(
+                    [bins / "direct-server", "--recover", corrupt], check=False, capture_output=True
+                ).returncode
+                != 0
+            )
+            assert corrupt.read_bytes() == bad
+            stats = re.findall(
+                r"seat=(\d+) tx_B_pkt=(\d+)/\d+ rx_B_pkt=(\d+)/", (root / "server").read_text()
+            )
+            seconds = finish["steps"] * 0.016
+            for seat in [*range(n + 1), "total"]:
+                rows = [row[1:] for row in stats if seat == "total" or int(row[0]) == seat]
+                assert len(rows) == (n + 3 if seat == "total" else 1 + (seat in (0, 1)))
+                print(seat, "tx/rx B/s", [round(sum(map(int, col)) / seconds) for col in zip(*rows)])
     timing = wait_line("server", "host_us=")
     print(timing, wait_line("server", "queue_p50_p95_max=") if extended else "")
     if "--check-deadlines" in sys.argv and "deadlines_met=true" not in timing.split():

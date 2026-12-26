@@ -33,6 +33,168 @@ pub(super) fn neutral(race: RaceId, step: u64, participant: u64) -> StepInput {
 
 #[test]
 #[ignore = "requires P3563 and isolated ghost storage"]
+fn speed_rooms_follow_a_real_start_drift_boost_and_contact_sequence() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut speed_at_750 = [0.; 2];
+    for (sample, teams) in [false, true].into_iter().enumerate() {
+        let mode = if teams {
+            crate::RaceMode::SpeedTeam
+        } else {
+            crate::RaceMode::SpeedSolo
+        };
+        let mut pack = PreparedRace::load(
+            data.as_ref(),
+            "desert_I01",
+            "dragonSaberX",
+            "bazzi",
+            crate::RaceOptions {
+                mode,
+                ..crate::RaceOptions::new(3)
+            },
+            crate::Region::Cn,
+        )?;
+        let roster = if teams {
+            roster(3).with_teams(vec![1, 1, 2])?
+        } else {
+            roster(3)
+        };
+        let mut race = pack.authority(roster, POLICY, LIMITS)?;
+        race.enable_car_contact()?;
+        let manifest = race.manifest().clone();
+        race.begin_loading(0)?;
+        for seat in &manifest.roster.entries()[..2] {
+            assert!(race.loaded(0, RACE, seat.participant, &manifest)?.is_none());
+        }
+        let go = race.loaded(0, RACE, ParticipantId(3), &manifest)?.unwrap();
+        let first_step = go - 1;
+        let (wanted_slot, wanted_state) = if teams { (14., 4) } else { (6., 3) };
+        let mut prior = [Action::default(); 3];
+        let (mut draft, mut first_contact, mut used) = (None, None, None);
+        let (mut earned, mut team_lock, mut dual) = (None, None, false);
+        let mut drifted = false;
+        for step in 0..=1650 {
+            let front = race.frames()[0];
+            let mut batch = Vec::with_capacity(prior.len());
+            for (slot, previous) in prior.iter_mut().enumerate() {
+                let participant = ParticipantId(slot as u64 + 1);
+                let (x, turn, speed) = if step == 0 {
+                    (0., 0., 0.)
+                } else {
+                    let o = race.observe(participant)?;
+                    (
+                        o.ahead[1].or(o.ahead[0]).map_or(0., |p| p[0]),
+                        o.ahead[2].map_or(0., |p| p[0]),
+                        o.speed_kmh,
+                    )
+                };
+                // Follow the actual route samples. Delayed starts let the
+                // other karts naturally meet and briefly follow one another.
+                let action = Action {
+                    forward: step >= first_step + 22 * slot as u64,
+                    left: x > 1.6,
+                    right: x < -1.6,
+                    drift: slot == 0
+                        && speed > 100.
+                        && turn.abs() > 7.
+                        && x.abs() > 1.5
+                        && step % 50 > 12,
+                    boost: slot == 0
+                        && used.is_none()
+                        && front.slots[0] == wanted_slot
+                        && !front.slot_disabled[0]
+                        && step % 8 == 0,
+                    ..Action::default()
+                };
+                let mut edges = [crate::InputEdge::default(); 8];
+                batch.push(StepInput::from_edges(
+                    RACE,
+                    participant,
+                    step,
+                    step,
+                    action,
+                    action.edges(*previous, &mut edges),
+                )?);
+                *previous = action;
+            }
+            race.advance(RACE, step + 1, &batch)?;
+            let front_after = race.frames()[0];
+            let trailing = race.frames()[2];
+            if step < first_step {
+                assert!(race
+                    .frames()
+                    .iter()
+                    .all(|f| f.phase == 1 && f.speed_kmh.abs() < 0.01));
+            }
+            if step == first_step + 7 {
+                assert_eq!((front_after.phase, front_after.booster_state), (2, 1));
+                assert!((27. ..29.).contains(&front_after.speed_kmh));
+            }
+            if step == first_step + 22 {
+                assert_eq!(race.frames()[1].booster_state, 0);
+            }
+            if step == 300 {
+                assert_eq!(race.world.grid.catch_up_fixture(0)?, [1.; 2]);
+                assert_eq!(
+                    race.world.grid.catch_up_fixture(1)?,
+                    [f64::from(0.9_f32), f64::from(0.95_f32)],
+                );
+            }
+            if trailing.draft.scale > 1. {
+                draft.get_or_insert((step, trailing.speed_kmh, trailing.draft.scale));
+            }
+            if let Some(contact) = race.contact_events().first() {
+                first_contact.get_or_insert((step, contact.slots));
+            }
+            drifted |= front_after.drifting;
+            if front_after.slots[0] == 6. {
+                assert!(drifted);
+                earned.get_or_insert(step);
+            }
+            if teams && front_after.slots[0] == 14. && front_after.slot_disabled[0] {
+                let full = front_after.team_nitro.unwrap().settled_at_ms;
+                assert!(full > 0);
+                assert_eq!(race.frames()[1].team_nitro.unwrap().settled_at_ms, full);
+                assert_eq!(trailing.team_nitro.unwrap().settled_at_ms, 0);
+                team_lock.get_or_insert(full);
+            }
+            if front_after.booster_state == wanted_state && used.is_none() {
+                assert_eq!(front.slots[0], wanted_slot);
+                let count = |f: crate::RolloutFrame| {
+                    f.slots.iter().filter(|&&item| item == wanted_slot).count()
+                };
+                assert_eq!(count(front), count(front_after) + 1);
+                used = Some(step);
+            }
+            dual |= !teams && front_after.booster_state == 10;
+            if step == 750 {
+                speed_at_750[sample] = front_after.speed_kmh;
+            }
+            if step > 750 && first_contact.is_some() && used.is_some() && (teams || dual) {
+                break;
+            }
+        }
+        let (draft_step, draft_speed, scale) = draft.ok_or("No natural slipstream burst")?;
+        assert_eq!(scale, 1.10_f32);
+        assert!(draft_speed > 100.);
+        assert!(earned.zip(used).is_some_and(|(gain, press)| gain < press));
+        assert!(first_contact.is_some());
+        if teams {
+            assert!(team_lock.is_some());
+        } else {
+            assert!(dual);
+        }
+        eprintln!(
+            "{mode:?} slipstream at {draft_step} ({draft_speed:.2} km/h), earned {earned:?}, used {used:?}, contact {first_contact:?}",
+        );
+    }
+    // Solo uses its first earned nitro immediately. Team saves the same
+    // ordinary slot for conversion, so this sample compares the tap to a hold.
+    assert!(speed_at_750[0] > speed_at_750[1] + 15., "{speed_at_750:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
 fn team_nitro_shares_real_kart_slots_and_restores_committed_gauge() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut p = PreparedRace::load(
@@ -703,11 +865,24 @@ fn mixed_grid_matches_each_vehicle_and_restores() -> Result<(), String> {
             }
             if let Some(saved) = saved {
                 assert!(first.restore(&saved).is_err());
+                let expected = mixed.frames().to_vec();
                 mixed.restore(&saved)?;
                 mixed.advance(RACE, tick + 3, &batch)?;
+                assert_eq!(mixed.frames(), expected, "replayed mixed grid at {tick}");
             }
-            assert_eq!(mixed.frames()[0], first.frames()[0], "leader at {tick}");
-            assert_eq!(mixed.frames()[1], second.frames()[1], "peer at {tick}");
+            // The same kart can be in a different trail when the other
+            // driver's vehicle changes. Only charge detection differs during
+            // this short launch. Compare the actual multiplier and HUD too.
+            if tick == 220 && !items {
+                assert!(!mixed.frames()[0].draft.charging);
+                assert!(first.frames()[0].draft.charging);
+            }
+            for (slot, reference) in [(0, &first), (1, &second)] {
+                let actual = mixed.frames()[slot];
+                let mut expected = reference.frames()[slot];
+                expected.draft.charging = actual.draft.charging;
+                assert_eq!(actual, expected, "slot {slot} at {tick}");
+            }
             different |= mixed.frames()[1].velocity != first.frames()[1].velocity;
             flight_effect |= mixed.frames()[1].velocity != plain.frames()[1].velocity;
         }

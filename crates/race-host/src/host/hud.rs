@@ -161,6 +161,7 @@ pub(crate) struct VehicleDashboard<'a> {
     pub item_mode: bool,
     pub animal_icon: Option<u16>,
     pub story: Option<&'a crate::story::Mission>,
+    pub has_live_peers: bool,
     pub driver_name: &'a str,
     pub rank_colors: &'a [Option<u32>],
     pub opening_tunes: &'a [u16],
@@ -198,6 +199,7 @@ pub struct HudRenderer {
 /// next. Live rivals retain their grid order independently of who is driving.
 pub(crate) struct ParticipantProgress {
     pub(crate) receipt: Option<[Option<u8>; 8]>,
+    pub(crate) dnf: [bool; 8],
     primary_slot: usize,
     pub(crate) scanned: Vec<Vec<f64>>,
     pub(crate) slot_lock: Option<openkart_race_hud::slots::SlotLockOverlay>,
@@ -234,6 +236,7 @@ impl ParticipantProgress {
     pub(crate) fn new(primary_slot: usize, count: usize) -> Self {
         Self {
             receipt: None,
+            dnf: [false; 8],
             primary_slot,
             scanned: vec![],
             slot_lock: None,
@@ -276,8 +279,10 @@ impl ParticipantProgress {
         frames: &[crate::RolloutFrame],
         focus: usize,
         receipt: Option<&[Option<u8>]>,
+        dnf: [bool; 8],
     ) -> Vec<Option<u32>> {
         let mut progress = Self::new(focus, frames.len());
+        progress.dnf = dnf;
         if let Some(ranks) = receipt {
             let mut official = [None; 8];
             official[..ranks.len()].copy_from_slice(ranks);
@@ -324,6 +329,11 @@ impl ParticipantProgress {
         if let Some(receipt) = self.receipt {
             for (&index, rank) in drivers.iter().zip(receipt) {
                 rows[index].0.out = rank.is_none();
+            }
+        } else {
+            for (&index, retired) in drivers.iter().zip(self.dnf) {
+                let row = &mut rows[index].0;
+                row.out |= retired && row.finish.is_none();
             }
         }
         let entries: Vec<_> = order
@@ -1028,6 +1038,41 @@ fn a_hidden_personal_result_during_pause_keeps_first_place() {
     assert!(!rows[0].0.out);
     assert_eq!(rows[0].0.finish, Some(obs.elapsed_ms));
     assert_eq!(rows[0].1, 1);
+}
+
+#[test]
+fn retired_grid_slot_drops_out_without_moving_live_names_or_finishers() {
+    let grid = [
+        crate::RolloutFrame {
+            phase: 2,
+            continuous_distance: 250.,
+            ..Default::default()
+        },
+        crate::RolloutFrame {
+            phase: 2,
+            continuous_distance: 160.,
+            ..Default::default()
+        },
+        crate::RolloutFrame {
+            phase: 2,
+            continuous_distance: 160.,
+            ..Default::default()
+        },
+        crate::RolloutFrame {
+            phase: 4,
+            finish_ms: Some(1500.),
+            ..Default::default()
+        },
+    ];
+    let dnf = [true, false, false, false, false, false, false, false];
+    for focus in 0..grid.len() {
+        let mut camera_first = grid;
+        camera_first[..=focus].rotate_right(1);
+        assert_eq!(
+            ParticipantProgress::grid_ranks(&camera_first, focus, None, dnf),
+            [None, Some(2), Some(3), Some(1)],
+        );
+    }
 }
 
 #[test]

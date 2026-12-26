@@ -41,6 +41,7 @@ profile: player.json
 ```json
 {
   "format": "openkart.profile/1",
+  "nickname": "Snow",
   "kart": "KART",
   "character": "DRIVER",
   "equipment": {
@@ -49,6 +50,11 @@ profile: player.json
   }
 }
 ```
+
+Save a nickname with `openkart profile edit --profile player.json --nickname "Snow"`.
+Pass `""` to clear it. For a local race, `--nickname` overrides the profile.
+If neither supplies a name, the game uses `openkart`. Share codes omit nicknames.
+Direct rooms use the host's roster. Blank names use the seat number, such as `Player 2`.
 
 Only `format` is required to save a file. With a profile active, both the kart
 and character must be selected after merging. An unresolved choice stops the

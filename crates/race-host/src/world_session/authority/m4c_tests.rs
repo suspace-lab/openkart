@@ -259,6 +259,164 @@ fn m4c_shield_hit_reset_dnf() -> Result<(), String> {
 }
 
 #[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn item_rooms_aim_guard_and_resolve_friendly_blasts() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for teams in [false, true] {
+        let mut options = crate::RaceOptions::new(1);
+        options.mode = if teams {
+            crate::RaceMode::ItemTeam
+        } else {
+            crate::RaceMode::ItemSolo
+        };
+        let mut prepared = PreparedRace::load(
+            data.as_ref(),
+            "village_R01",
+            "cotton5",
+            "bazzi",
+            options,
+            crate::Region::Cn,
+        )?;
+        let mut roster = roster(4);
+        if teams {
+            roster = roster.with_teams(vec![1, 1, 2, 2])?;
+        }
+        let mut world = prepared.world_session(roster, POLICY, None)?;
+        world.enable_items(42, vec![[1e5; 3]])?;
+        for _ in 0..210 {
+            world.advance(&[])?;
+        }
+        let origin = world.grid.frames()[0];
+        assert_eq!(origin.phase, 2);
+        let target = if teams { 2 } else { 1 };
+        let defender = if teams { 3 } else { 1 };
+        let defense = if teams { Item::Angel } else { Item::Shield };
+        let state = world.items.as_mut().unwrap();
+        // Stage the inventory. The room still handles all item input edges,
+        // aiming, flight, collision checks, protection and item reactions.
+        state.cars[0].slot = Some(Item::Rocket);
+        state.cars[defender].slot = Some(defense);
+        for (step, held, down) in [
+            (210, true, Some(true)),
+            (211, true, None),
+            (212, false, Some(false)),
+        ] {
+            for (i, (ahead, side)) in [(0., 0.), (9., 0.), (16., 1.5), (-10., 0.)]
+                .into_iter()
+                .enumerate()
+            {
+                let position = std::array::from_fn(|j| {
+                    origin.position[j] + ahead * origin.forward[j] + side * origin.right[j]
+                });
+                world.grid.contact_fixture(i, position, [0.; 3])?;
+            }
+            let edges = down.map(|down| {
+                [InputEdge {
+                    action: crate::action::SWAP_SLOT,
+                    down,
+                }]
+            });
+            let input = StepInput::from_edges(
+                RACE,
+                ParticipantId(1),
+                step,
+                step,
+                Action {
+                    swap: held,
+                    ..Default::default()
+                },
+                edges.as_ref().map_or(&[], |row| row.as_slice()),
+            )?;
+            world.advance(&[input])?;
+            let state = world.items().unwrap();
+            assert!(state.cars[0].slot.is_none());
+            if held {
+                assert_eq!(
+                    state.presentation().aim(0),
+                    Some(Some(target)),
+                    "teams={teams} step={step}"
+                );
+                assert!(state.casts.is_empty());
+            }
+        }
+        let rocket = &world.items().unwrap().casts[0];
+        assert_eq!(
+            (rocket.owner, rocket.target, rocket.item),
+            (0, target, Item::Rocket)
+        );
+        let impact = u64::from(rocket.impact.div_ceil(crate::TICK_MS));
+        while u64::from(world.steps()) < impact {
+            world.advance(&[])?;
+        }
+        world.advance(&[tap(impact, defender as u64 + 1)])?;
+        let state = world.items().unwrap();
+        assert!(
+            state.events.iter().any(|e| {
+                e.owner == 0
+                    && e.target == target as u8
+                    && e.item == Item::Rocket
+                    && e.outcome == Outcome::Blocked
+            }),
+            "teams={teams} {:?}",
+            state.events
+        );
+        assert_eq!(state.cars[target].hit_until, 0);
+        assert_eq!(state.cars[target].shield_expiry(), 0);
+        if teams {
+            assert!(state
+                .casts
+                .iter()
+                .any(|c| c.item == defense && c.owner == defender && c.target == target));
+        }
+
+        let throw = u64::from(world.steps());
+        world.items.as_mut().unwrap().cars[0].slot = Some(Item::WaterBomb);
+        world.advance(&[tap(throw, 1)])?;
+        let bomb = world
+            .items()
+            .unwrap()
+            .casts
+            .iter()
+            .find(|c| c.item == Item::WaterBomb)
+            .unwrap();
+        let blast = bomb.impact.div_ceil(crate::TICK_MS);
+        let center = bomb.from;
+        while world.steps() < blast {
+            world.advance(&[])?;
+        }
+        let approach = origin.forward.map(|axis| axis * 4.);
+        for i in [1, 2] {
+            world.grid.contact_fixture(i, center, approach)?;
+        }
+        world.advance(&[])?;
+        let state = world.items().unwrap();
+        let outcomes: Vec<_> = state
+            .events
+            .iter()
+            .filter(|e| e.item == Item::WaterBomb)
+            .map(|e| (e.owner, e.target, e.outcome))
+            .collect();
+        let other = if teams {
+            Outcome::Blocked
+        } else {
+            Outcome::Hit
+        };
+        assert_eq!(
+            outcomes,
+            [(0, 1, Outcome::Hit), (0, 2, other)],
+            "teams={teams}"
+        );
+        assert!(state.cars[1].hit_until > u64::from(blast));
+        assert_eq!(state.cars[2].hit_until > u64::from(blast), !teams);
+        // The grid must apply the hit to the vehicle, too. Only the kart
+        // protected by its teammate's Angel keeps moving.
+        assert_eq!(world.grid.frames()[1].velocity, [0.; 3]);
+        assert_eq!(world.grid.frames()[2].velocity != [0.; 3], teams);
+    }
+    Ok(())
+}
+
+#[test]
 fn m4c_team_scores() {
     for bad in [vec![1; 4], vec![0, 2, 2, 1], vec![1, 9, 1, 2], vec![1, 2]] {
         assert!(roster(4).with_teams(bad).is_err());

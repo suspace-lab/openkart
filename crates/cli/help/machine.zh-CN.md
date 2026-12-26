@@ -26,6 +26,7 @@ pack 一次读取能力和数量。list 默认 20 项，最多 100 项。export 
 equipment 需指定单个 --category。tuning 用 --kart-id、--kart-item-id 和 --section 读取分节。
 compile 用 --input FILE 或 --input - 接收具体选择，只输出补丁。
 profile edit 用 --profile FILE 或 --default-profile 选择已有档案。用 --set PATH=JSON 和 --unset PATH 离线改档。
+用 --nickname NAME 保存显示昵称，传空字符串可清除。机器补丁的对应字段是 nickname。
 车型、角色、外观和改装快捷项从包中解析。--dry-run 仅预览，--explain 展示补丁。用 --json 查看歧义候选。
 
 用 schema --protocol openkart.race-spec/1 离线查询协议，与 --command 互斥。
