@@ -47,6 +47,7 @@ use sound::Sound;
 mod local_pause;
 pub(crate) mod notice;
 mod pacing;
+pub(crate) mod room;
 #[cfg(test)]
 mod room_pets;
 #[cfg(test)]
@@ -266,6 +267,8 @@ struct Desktop {
     pause_keyboard: PauseKeyboard,
     pause_key: Option<KeyCode>,
     failure: Option<String>,
+    room_error: Option<String>,
+    confirm_leave: bool,
     share_status: Option<&'static str>,
     clipboard: Option<arboard::Clipboard>,
     display_title: Option<String>,
@@ -441,6 +444,8 @@ impl Desktop {
             pause_keyboard: PauseKeyboard::default(),
             pause_key: None,
             failure: None,
+            room_error: None,
+            confirm_leave: false,
             share_status: None,
             clipboard: None,
             display_title: None,
@@ -960,7 +965,11 @@ impl Desktop {
                 self.video,
                 self.screenshot.is_some(),
                 ghost_playback,
-                (&race.driver_names()?, primary_slot, race.feed.is_some()),
+                (
+                    &race.driver_names()?,
+                    primary_slot,
+                    race.feed.as_ref().map(|_| race.mode),
+                ),
                 race.feed.as_ref().map_or(&[], |f| f.peers.as_slice()),
                 race.story.as_ref(),
                 race.feed.as_ref().and_then(|f| f.items.as_ref()),
@@ -1211,6 +1220,13 @@ impl Desktop {
                     None => title.push_str(" — Spectating"),
                     Some(i) => title.push_str(&format!(" — P{} / {}", i + 1, feed.count)),
                 }
+                if self.room_error.is_some() {
+                    title.push_str(" — Room ended · Esc to exit");
+                } else if self.confirm_leave {
+                    title.push_str(" — Enter to leave · Esc to stay");
+                } else if let Some((ready, total)) = feed.lobby_ready().filter(|_| feed.waiting()) {
+                    title.push_str(&format!(" · Ready {ready}/{total}"));
+                }
                 if let Some(team) = feed.status.team {
                     title.push_str(&format!(" · Team {team}"));
                 }
@@ -1271,8 +1287,13 @@ impl Desktop {
     }
 
     fn escape_pressed(&mut self, repeat: bool) -> Result<Option<Outcome>, String> {
-        if self.race.as_ref().is_some_and(|race| race.feed.is_some()) {
-            return Ok(Some(Outcome::Quit));
+        if let Some(feed) = self.race.as_mut().and_then(|race| race.feed.as_mut()) {
+            if !repeat {
+                self.input.clear();
+                feed.release()?;
+                self.confirm_leave = true;
+            }
+            return Ok(None);
         }
         // Holding Escape to resume must not dismiss the next results screen.
         if repeat {
@@ -1738,10 +1759,34 @@ impl Desktop {
             // Keep an early story verdict on its final driving observation.
             // Entry and recovery submit the current lifecycle observation.
         } else if let Some(feed) = &mut race.feed {
-            if !self.settlement_complete {
-                feed.start()?;
+            if self.settlement_complete {
+                world.room().advance(elapsed_ms);
+            } else if self.room_error.is_none() {
                 self.clock.accumulate(elapsed_ms);
-                if let Some(update) = feed.poll(&mut self.input)? {
+                let update = match feed.start().and_then(|_| feed.poll(&mut self.input)) {
+                    Ok(update) => update,
+                    Err(error) if self.window.is_some() => {
+                        self.input.clear();
+                        self.confirm_leave = false;
+                        eprintln!("Room stopped before settlement: {error}");
+                        self.room_error = Some(error);
+                        None
+                    }
+                    Err(error) => return Err(error),
+                };
+                if let Some(mut update) = update {
+                    let names = if update.receipt.is_some() {
+                        race.driver_names()?
+                    } else {
+                        Vec::new()
+                    };
+                    let feed = race.feed.as_ref().unwrap();
+                    let outcome = world.room().accept(
+                        &mut update.frames,
+                        update.receipt.as_deref(),
+                        feed,
+                        &names,
+                    );
                     self.ticks = update.step;
                     world.project_drivers(
                         &mut session.engine,
@@ -1751,10 +1796,13 @@ impl Desktop {
                         update.receipt.as_deref(),
                         feed.status.dnf,
                     )?;
+                    world.set_rank_teams(feed.teams());
                     session
                         .last
                         .project(&update.frames[0], update.step, update.receipt.is_some());
+                    session.last.finish_outcome = outcome;
                     if update.receipt.is_some() {
+                        self.confirm_leave = false;
                         self.input.clear();
                     }
                     race.ranks = update.receipt;
@@ -1968,10 +2016,17 @@ impl Desktop {
         }
 
         let reset = obs.phase != 5 && std::mem::take(&mut self.audio_reset_pending);
-        if self.audio.as_ref().is_some_and(Sound::has_output) {
+        if self.room_error.is_some() {
+            if let Some(audio) = self.audio.as_mut() {
+                audio.pause();
+            }
+        } else if self.audio.as_ref().is_some_and(Sound::has_output) {
             let race = self.race.as_ref().expect("race is loaded");
             let mut frame = if let Some(feed) = &race.feed {
                 let mut frame = crate::AudioFrame::from_observation(&obs, race.laps);
+                if self.settlement_complete && !obs.finished {
+                    frame.retire();
+                }
                 frame.focus = feed.slot.unwrap_or(0);
                 frame.slipstream_charging = feed.status.draft.charging;
                 frame.draft_active = feed.status.draft.hud_active;
@@ -2119,6 +2174,25 @@ fn story_result_over(elapsed: Duration) -> bool {
     elapsed.as_millis() > 5000
 }
 
+// A live room keeps ticking through the confirmation. Repeated keys and
+// the driving controls must never accept it.
+fn leave_key(
+    confirm: &mut bool,
+    state: ElementState,
+    repeat: bool,
+    key: KeyCode,
+) -> Option<Outcome> {
+    if state != ElementState::Pressed || repeat {
+        return None;
+    }
+    match key {
+        KeyCode::Escape => *confirm = false,
+        KeyCode::Enter | KeyCode::NumpadEnter => return Some(Outcome::Quit),
+        _ => {}
+    }
+    None
+}
+
 // A DNF has a receipt but no personal finish time. After settlement the
 // feed stops polling, so neither presses nor releases may queue driving input.
 fn field_result_key(state: ElementState, key: KeyCode) -> Option<Outcome> {
@@ -2171,6 +2245,17 @@ impl ApplicationHandler for Desktop {
             return;
         }
         let result = match event {
+            WindowEvent::CloseRequested if self.room_error.is_some() => {
+                Err(self.room_error.take().unwrap())
+            }
+            WindowEvent::CloseRequested
+                if self.race.as_ref().is_some_and(|r| r.feed.is_some())
+                    && !self.settlement_complete
+                    && !self.confirm_leave
+                    && self.session.is_some() =>
+            {
+                self.escape_pressed(false)
+            }
             WindowEvent::CloseRequested
                 if self
                     .race
@@ -2349,10 +2434,25 @@ impl ApplicationHandler for Desktop {
                             None => return,
                         }
                     }
+                    _ if self.room_error.is_some() => {
+                        if !event.repeat && field_result_key(event.state, key).is_some() {
+                            Err(self.room_error.take().unwrap())
+                        } else {
+                            Ok(None)
+                        }
+                    }
+                    _ if self.confirm_leave => Ok(leave_key(
+                        &mut self.confirm_leave,
+                        event.state,
+                        event.repeat,
+                        key,
+                    )),
                     _ if self.settlement_complete
                         && self.race.as_ref().is_some_and(|r| r.feed.is_some()) =>
                     {
-                        Ok(field_result_key(event.state, key))
+                        Ok((!event.repeat)
+                            .then(|| field_result_key(event.state, key))
+                            .flatten())
                     }
                     ElementState::Pressed if key == KeyCode::Escape => {
                         self.escape_pressed(event.repeat)
@@ -2569,6 +2669,26 @@ impl ApplicationHandler for Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn room_exit_requires_explicit_confirmation_and_escape_cancels() {
+        let mut confirm = true;
+        for (state, repeat, key) in [
+            (ElementState::Pressed, true, KeyCode::Escape),
+            (ElementState::Pressed, true, KeyCode::Enter),
+            (ElementState::Released, false, KeyCode::Enter),
+            (ElementState::Pressed, false, KeyCode::Space),
+        ] {
+            assert!(leave_key(&mut confirm, state, repeat, key).is_none());
+            assert!(confirm);
+        }
+        assert!(matches!(
+            leave_key(&mut confirm, ElementState::Pressed, false, KeyCode::Enter),
+            Some(Outcome::Quit)
+        ));
+        assert!(leave_key(&mut confirm, ElementState::Pressed, false, KeyCode::Escape).is_none());
+        assert!(!confirm);
+    }
 
     #[test]
     fn field_result_accepts_only_exit_keys_even_after_a_dnf() {

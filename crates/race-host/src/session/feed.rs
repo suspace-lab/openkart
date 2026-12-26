@@ -2,7 +2,7 @@
 //! The renderer never advances the field a second time or invents a result.
 use super::{Action, FieldStatus};
 use crate::{FrameObservation, Race, RolloutFrame};
-use openkart_race_hud::{finish::FinishOutcome, orchestrator::RaceResults};
+use openkart_race_hud::orchestrator::RaceResults;
 
 /// Frames stay in starting order. A receipt lists the final rank at each
 /// slot, with None for a driver who did not finish.
@@ -23,6 +23,10 @@ pub trait RaceFeed: Send + Sync {
     /// Names in starting order, available before graphics loading.
     fn nicknames(&self) -> &[String] {
         &[]
+    }
+    /// Count only ready drivers, never spectators.
+    fn lobby_ready(&self) -> Option<(u8, u8)> {
+        None
     }
     fn item_teams(&self) -> bool;
     fn item_boxes(&self) -> Option<&[[f64; 3]]>;
@@ -261,6 +265,19 @@ impl Race {
 }
 
 impl Subscription {
+    /// Admitted team IDs in starting grid order, independent of camera focus.
+    pub(crate) fn teams(&self) -> Option<&[u8]> {
+        self.admitted.as_ref()?.roster.teams()
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        self.last.is_none()
+    }
+
+    pub(crate) fn lobby_ready(&self) -> Option<(u8, u8)> {
+        self.source.lobby_ready()
+    }
+
     pub fn resume_during_mount(&mut self) -> Result<(), String> {
         if self.slot.is_some() && self.source.reconnecting() {
             self.start()?;
@@ -451,9 +468,9 @@ impl FrameObservation {
             finish_ms,
             whole_race_best_ms: finish_ms,
         });
-        self.finish_outcome = frame
-            .finish_ms
-            .map(|ms| FinishOutcome::against_best(ms, None));
+        // Projected cars have no personal-best target. The room supplies
+        // the outcome only when it commits the entire field.
+        self.finish_outcome = None;
         self.revision.simulation = step;
         self.revision.presentation = step;
     }

@@ -176,7 +176,7 @@ pub(super) fn bind_rank(
 ) -> Result<(), String> {
     let nodes = xml["children"].as_array().ok_or("invalid font document")?;
     let definition = |name: &str| nodes.iter().find(|n| attr(n, "name") == Some(name));
-    for name in ["outline", "outline16"] {
+    for name in ["outline", "outline16", "outline20"] {
         if bank.text_metrics(name, "").is_some() {
             continue;
         }

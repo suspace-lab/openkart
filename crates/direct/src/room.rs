@@ -3,6 +3,7 @@ mod display;
 mod native;
 pub use native::{NativeClient, NativeFrame};
 mod record;
+mod seat_profiles;
 use super::*;
 use display::Display;
 use openkart_race_host::{
@@ -14,6 +15,10 @@ use std::{
     collections::VecDeque,
     io::Write,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        Arc,
+    },
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -68,7 +73,7 @@ struct Invite {
     seat: u8,
     cert: Vec<u8>,
     token: Token,
-    /// Labels from the host's rules, in starting grid order.
+    /// Host-resolved labels in starting grid order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     nicknames: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -150,6 +155,9 @@ impl Invite {
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rules {
+    // Local display defaults. Never open paths supplied through rules or replay.
+    #[serde(skip)]
+    profile_names: Vec<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     rider: Option<Rider>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -213,6 +221,9 @@ impl Rules {
         if !(2..=8).contains(&count) {
             return Err("Expected 2–8 driving seats".into());
         }
+        if self.profile_names.len() > usize::from(count) {
+            return Err("Seat profile outside the room grid".into());
+        }
         if self
             .riders
             .as_ref()
@@ -258,7 +269,11 @@ impl Rules {
         self.validate_grid(count)?;
         (0..usize::from(count))
             .map(|slot| {
-                let name = self.rider_at(slot).and_then(|r| r.nickname.as_deref());
+                let name = self
+                    .rider_at(slot)
+                    .and_then(|r| r.nickname.as_deref())
+                    .filter(|name| !name.trim().is_empty())
+                    .or_else(|| self.profile_names.get(slot)?.as_deref());
                 openkart_race_host::room_nickname(slot, name.unwrap_or_default())
             })
             .collect()
@@ -678,7 +693,7 @@ fn baseline(
 }
 
 pub fn server() -> Outcome<()> {
-    let (rules, args) = arguments()?;
+    let (mut rules, args) = arguments()?;
     if let [flag, path, rest @ ..] = args.as_slice() {
         if flag == "--verify" {
             let source = match rest {
@@ -698,6 +713,8 @@ pub fn server() -> Outcome<()> {
     }
     let mut rooms = Vec::new();
     let mut remaining = args.as_slice();
+    rules.load_seat_profiles(&mut remaining)?;
+    let rounds = parse_rounds(&mut remaining)?;
     while !remaining.is_empty() {
         let (source, bind, n, track, dir, next) = match remaining {
             [flag, ..] if flag == "--content" => {
@@ -715,15 +732,65 @@ pub fn server() -> Outcome<()> {
             }
             _ => return Err("expected IP:PORT COUNT TRACK DATA NEW_INVITE_DIR".into()),
         };
-        rooms.push((source, bind, n.parse()?, track, dir));
+        let n = n.parse()?;
+        rules.validate_grid(n)?;
+        rooms.push((source, bind, n, track, dir));
         remaining = next;
     }
     if rooms.is_empty() {
-        return Err("direct-server [--rules FILE] (IP:PORT COUNT TRACK DATA NEW_INVITE_DIR | --content DIR --kart ID --character ID IP:PORT COUNT TRACK NEW_INVITE_DIR)...".into());
+        return Err("direct-server [--rules FILE] [--seat-profile SEAT FILE]... [--rounds N] (IP:PORT COUNT TRACK DATA NEW_INVITE_DIR | --content DIR --kart ID --character ID IP:PORT COUNT TRACK NEW_INVITE_DIR)...".into());
+    }
+    if let Some(rounds) = rounds {
+        let [(source, bind, n, track, dir)] = rooms.as_slice() else {
+            return Err("--rounds requires exactly one room".into());
+        };
+        return serve_series(&rules, bind, *n, track, source, dir, rounds);
     }
     run_rooms(rooms.into_iter(), |(source, bind, n, track, dir)| {
         serve(&rules, bind, n, track, source, dir, &|_| {}).map(drop)
     })
+}
+
+fn parse_rounds(args: &mut &[String]) -> Outcome<Option<u16>> {
+    if args.first().is_none_or(|flag| flag != "--rounds") {
+        return Ok(None);
+    }
+    let rounds = args
+        .get(1)
+        .and_then(|value| value.parse().ok())
+        .filter(|&value| value >= 2)
+        .ok_or("--rounds requires an integer between 2 and 65535")?;
+    *args = &args[2..];
+    Ok(Some(rounds))
+}
+
+fn serve_series(
+    rules: &Rules,
+    bind: &str,
+    n: u8,
+    track: &str,
+    source: &Source,
+    dir: &str,
+    rounds: u16,
+) -> Outcome<()> {
+    let mut addr: std::net::SocketAddr = bind.parse()?;
+    std::fs::create_dir(dir)?;
+    for round in 1..=rounds {
+        let invitations = Path::new(dir).join(format!("round-{round}"));
+        serve(
+            rules,
+            &addr.to_string(),
+            n,
+            track,
+            source.clone(),
+            invitations.to_str().ok_or("invalid round directory")?,
+            |bound| {
+                addr = bound;
+                println!("round={round}/{rounds} invites={}", invitations.display());
+            },
+        )?;
+    }
+    Ok(())
 }
 
 // The room thread owns all state including its runtime and journal. Join
@@ -814,7 +881,7 @@ fn serve(
     track: &str,
     source: Source,
     dir: &str,
-    ready: &dyn Fn(std::net::SocketAddr),
+    mut ready: impl FnMut(std::net::SocketAddr),
 ) -> Outcome<Vec<(u128, u128)>> {
     let nicknames = rules.nicknames(n)?;
     let race = RaceId(u64::from_be_bytes(transport::random()?[..8].try_into()?));
@@ -823,7 +890,7 @@ fn serve(
     let _guard = rt.enter();
     let (ep, cert) = transport::server(bind.parse()?)?;
     let addr = ep.local_addr()?;
-    let (mut pending, mut requests) = transport::listen_room(ep, race);
+    let (mut pending, mut requests) = transport::listen_room(ep.clone(), race);
     let mut reloads = [Reload::default(); 8];
     let m = a.manifest().clone();
     #[cfg(test)]
@@ -869,9 +936,11 @@ fn serve(
     }
     println!("listen={addr} pin={}", transport::fingerprint(&cert));
     ready(addr);
+    println!("ready=0/{n}");
     let lobby = Instant::now();
     a.begin_loading(0)?;
     let mut start = None;
+    let mut ready_drivers = 0;
     let mut cursor = 0;
     let mut log = Vec::with_capacity(capacity);
     let mut inputs = Vec::with_capacity(usize::from(n));
@@ -916,6 +985,7 @@ fn serve(
                 p.reject(&transport::invalid_invitation());
             }
         }
+        let mut joined = false;
         for _ in 0..4 {
             let Ok((h, p)) = pending.try_recv() else {
                 break;
@@ -946,6 +1016,7 @@ fn serve(
                     continue;
                 }
             };
+            joined = true;
             // Drivers and spectators join the existing timeline, even mid-countdown.
             let mut resume = |link: &Link, driver: Option<usize>| -> Outcome<()> {
                 if let Some((first, go)) = start {
@@ -991,10 +1062,21 @@ fn serve(
             if a.loading_timeout(now)? {
                 return Err("loading timeout".into());
             }
-            if links
-                .iter()
-                .any(|v| v.as_ref().is_none_or(|l| l.conn.close_reason().is_some()))
-            {
+            let loaded = links.iter().filter(|link| !closed(link)).count() as u8;
+            let changed = loaded != ready_drivers;
+            if changed {
+                ready_drivers = loaded;
+                println!("ready={loaded}/{n}");
+            }
+            if joined || changed {
+                for link in links.iter().chain(std::iter::once(&watch)).flatten() {
+                    link.send(Reliable::Lobby {
+                        ready: loaded,
+                        total: n,
+                    });
+                }
+            }
+            if loaded < n {
                 sleep(TICK);
                 continue;
             }
@@ -1219,6 +1301,7 @@ fn serve(
         sleep(Duration::from_millis(5));
     }
     record::save(dir, &m, rules, log, &result)?;
+    ep.close(0u32.into(), b"race complete");
     Ok(times)
 }
 pub fn client() -> Outcome<()> {
@@ -1249,6 +1332,33 @@ enum ClientMode {
     Automatic,
     Console { keyboard: bool },
     Native(native::Output),
+}
+
+const NO_LOBBY: u8 = u8::MAX;
+
+struct Lobby {
+    count: u8,
+    published: Option<Arc<AtomicU8>>,
+}
+
+impl Lobby {
+    fn report(&self, ready: u8, total: u8) -> Outcome<()> {
+        if total != self.count || ready > total {
+            return Err("invalid room loading status".into());
+        }
+        if let Some(published) = &self.published {
+            published.store(ready, Ordering::Relaxed);
+        } else {
+            println!("ready={ready}/{total}");
+        }
+        Ok(())
+    }
+
+    fn started(&self) {
+        if let Some(published) = &self.published {
+            published.store(NO_LOBBY, Ordering::Relaxed);
+        }
+    }
 }
 
 fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
@@ -1295,7 +1405,7 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
     }
     let manifest = a.manifest().clone();
     let m = &manifest;
-    let published = match &mode {
+    let (published, lobby_ready) = match &mode {
         ClientMode::Native(output) => {
             // Validate in parallel with graphics, but never let a loading
             // window renew a seat by sending a stream of released controls.
@@ -1304,9 +1414,16 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
                     .recv()
                     .map_err(|_| "window closed before first poll")?;
             }
-            Some(output.manifest.clone())
+            (
+                Some(output.manifest.clone()),
+                Some(output.lobby_ready.clone()),
+            )
         }
-        _ => None,
+        _ => (None, None),
+    };
+    let lobby = Lobby {
+        count: invite.count,
+        published: lobby_ready,
     };
     let render_grid = published.is_some();
     let mut display = match mode {
@@ -1344,7 +1461,7 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
     invite.save(&file)?;
     l.send(Reliable::Saved);
     if watching || extended {
-        return follow(&rt, l, race, invite.seat, extended, display);
+        return follow(&rt, l, race, invite.seat, extended, display, lobby);
     }
     let mut pred = Prediction::new(&mut p, m, id)?;
     let mut clock = None;
@@ -1360,6 +1477,9 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
     loop {
         while let Some(msg) = l.poll() {
             match msg {
+                Reliable::Lobby { ready, total } if clock.is_none() => {
+                    lobby.report(ready, total)?
+                }
                 Reliable::Start { first, go } => {
                     println!("start first={first} go={go}");
                     clock = Some(Instant::now())
@@ -1543,6 +1663,7 @@ fn follow(
     seat: u8,
     extended: bool,
     mut display: Option<Display>,
+    lobby: Lobby,
 ) -> Outcome<()> {
     let console = display.as_ref().is_none_or(|d| d.output.is_none());
     macro_rules! log {
@@ -1569,7 +1690,13 @@ fn follow(
                         d.applied(seat, step, reloading, &commands);
                     }
                 }
-                Reliable::Start { first, go } => start = Some((first, go)),
+                Reliable::Lobby { ready, total } if start.is_none() => {
+                    lobby.report(ready, total)?
+                }
+                Reliable::Start { first, go } => {
+                    lobby.started();
+                    start = Some((first, go));
+                }
                 Reliable::Baseline(s) => {
                     let (first, go) = start.ok_or("missing start")?;
                     if s.end <= end {

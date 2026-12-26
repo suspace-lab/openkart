@@ -80,15 +80,24 @@ pub(super) fn attach(
         rules.clone(),
     )?;
     let slot = client.seat().checked_sub(1).map(usize::from);
+    // The summary describes the focused car, including for a spectator.
+    // Use the frozen invitation label just like the in-race roster.
+    let focus = slot.unwrap_or(0);
+    let name = client.nicknames().get(focus).map_or("", String::as_str);
+    race.set_nickname(&openkart_runtime::room_nickname(focus, name)?)?;
     race.follow_field_with_peers(
         client.count().into(),
         slot,
         Connection(client),
-        rules.other_drivers(&source, track, slot.unwrap_or(0), true),
+        rules.other_drivers(&source, track, focus, true),
     )
 }
 
 impl RaceFeed for Connection {
+    fn lobby_ready(&self) -> Option<(u8, u8)> {
+        self.0.lobby_ready()
+    }
+
     fn nicknames(&self) -> &[String] {
         self.0.nicknames()
     }

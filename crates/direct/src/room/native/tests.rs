@@ -1,6 +1,77 @@
 use super::*;
 
 #[test]
+fn seat_profiles_only_supply_invitation_names() -> Outcome<()> {
+    let root = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
+    std::fs::create_dir(&root)?;
+    let _scratch = Scratch(root.clone());
+    let path = root.join("private.json");
+    let file = path.to_str().unwrap();
+    std::fs::write(
+        &path,
+        r#"{"format":"openkart.profile/1","nickname":"  星星  ","kart":"privateKart","equipment":{"goggleId":123}}"#,
+    )?;
+    let mut rules: Rules =
+        serde_json::from_str(r#"{"riders":[{"nickname":"Host"},{"nickname":" "},{}]}"#)?;
+    let public = serde_json::to_value(&rules)?;
+    let flags = [
+        "--seat-profile",
+        "2",
+        file,
+        "--seat-profile",
+        "1",
+        file,
+        "--rounds",
+        "2",
+    ]
+    .map(String::from);
+    let load = |rules: &mut Rules| rules.load_seat_profiles(&mut &flags[..3]);
+    let mut args = flags.as_slice();
+    rules.load_seat_profiles(&mut args)?;
+    assert_eq!(args, ["--rounds", "2"]);
+    assert_eq!(rules.nicknames(3)?, ["Host", "星星", "Player 3"]);
+    assert_eq!(serde_json::to_value(&rules)?, public);
+    assert!(serde_json::from_str::<Rules>(r#"{"profile_names":["injected"]}"#).is_err());
+    assert!(serde_json::from_str::<Rules>(r#"{"rider":{"profile":"private.json"}}"#).is_err());
+
+    let mut shared = Rules::default();
+    load(&mut shared)?;
+    assert_eq!(shared.selection_slots(None).count(), 1);
+    assert_eq!(shared.nicknames(2)?, ["Player 1", "星星"]);
+    assert!(load(&mut shared).is_err());
+    for seat in ["0", "9", "x"] {
+        let flags = ["--seat-profile", seat, file].map(String::from);
+        assert!(Rules::default()
+            .load_seat_profiles(&mut flags.as_slice())
+            .is_err());
+    }
+    let outside = ["--seat-profile", "3", file].map(String::from);
+    let mut small = Rules::default();
+    small.load_seat_profiles(&mut outside.as_slice())?;
+    assert!(small.nicknames(2).is_err());
+    for raw in [
+        r#"{"format":"openkart.profile/1"}"#,
+        r#"{"format":"openkart.profile/1","nickname":"  "}"#,
+    ] {
+        std::fs::write(&path, raw)?;
+        let mut blank = Rules::default();
+        load(&mut blank)?;
+        assert_eq!(blank.nicknames(2)?, ["Player 1", "Player 2"]);
+    }
+    for raw in [
+        r#"{"format":"other"}"#,
+        r#"{"nickname":"secret"}"#,
+        r#"{"format":"openkart.profile/1","nickname":12}"#,
+    ] {
+        std::fs::write(&path, raw)?;
+        assert!(load(&mut Rules::default()).is_err());
+    }
+    std::fs::remove_file(&path)?;
+    assert_eq!(rules.nicknames(3)?, ["Host", "星星", "Player 3"]);
+    Ok(())
+}
+
+#[test]
 fn host_invitation_names_follow_grid_order_for_drivers_and_spectators() -> Outcome<()> {
     let shared: Rules = serde_json::from_str(r#"{"rider":{"nickname":"  阿卡  "}}"#)?;
     assert_eq!(shared.nicknames(2)?, ["阿卡", "阿卡"]);
@@ -381,6 +452,7 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
         history: vec![],
     };
     let mut client = NativeClient {
+        lobby_ready: Arc::new(AtomicU8::new(NO_LOBBY)),
         rules: Default::default(),
         nicknames: Vec::new(),
         manifest: Default::default(),
@@ -394,6 +466,18 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
         worker: None,
         first_poll: None,
     };
+    let lobby = Lobby {
+        count: 2,
+        published: Some(client.lobby_ready.clone()),
+    };
+    assert_eq!(client.lobby_ready(), None);
+    lobby.report(1, 2)?;
+    assert_eq!(client.lobby_ready(), Some((1, 2)));
+    assert!(lobby.report(3, 2).is_err());
+    assert!(lobby.report(1, 4).is_err());
+    assert_eq!(client.lobby_ready(), Some((1, 2)));
+    lobby.started();
+    assert_eq!(client.lobby_ready(), None);
     assert!(sink.baseline(&snap, 1).is_err());
     sink.teams = Some(vec![1, 2]);
     assert!(sink
@@ -524,6 +608,7 @@ fn native_client_and_automatic_driver_agree_through_team_settlement() -> Outcome
     check_room(
         "desert_I01",
         Some(Rules {
+            profile_names: Vec::new(),
             riders: None,
             rider: Some(serde_json::from_str(r#"{"petId":87}"#)?),
             contact: true,

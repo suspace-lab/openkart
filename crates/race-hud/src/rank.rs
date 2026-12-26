@@ -1,6 +1,21 @@
 //! Ranked seat updates for retained multiplayer and replay boards.
 //! Roster identities and text live with the host's retained row nodes.
 
+/// Team 1 is red and team 2 is blue, as for the room's team water effects.
+pub fn team_color(team: u8) -> Option<[u8; 3]> {
+    const COLORS: [[u8; 3]; 8] = [
+        [255, 86, 91],
+        [84, 160, 255],
+        [64, 209, 152],
+        [250, 195, 62],
+        [195, 130, 255],
+        [255, 158, 79],
+        [55, 219, 222],
+        [236, 132, 184],
+    ];
+    COLORS.get(usize::from(team.checked_sub(1)?)).copied()
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Row {
     pub rank: f64,

@@ -130,6 +130,8 @@ struct UiHud {
     scan_rows: Vec<ui::ScanRow>,
     rank_sizes: BTreeMap<u32, [f64; 2]>,
     rank_board: Option<openkart_race_hud::rank::Board>,
+    rank_team_nodes: Vec<(usize, u32)>,
+    results: Option<ui::results::Bindings>,
     rank_layout: openkart_race_hud::rank::BoardLayout,
     logical_size: [f64; 2],
     pack: String,
@@ -158,6 +160,7 @@ struct UiHud {
 }
 
 pub(crate) struct VehicleDashboard<'a> {
+    pub room_mode: Option<crate::RaceMode>,
     pub item_mode: bool,
     pub animal_icon: Option<u16>,
     pub story: Option<&'a crate::story::Mission>,
@@ -180,6 +183,7 @@ struct BoostHud {
 
 #[derive(Default)]
 pub struct HudRenderer {
+    pub(crate) room: crate::desktop::room::Results,
     pub(crate) story_failure_age_ms: Option<u32>,
     minimap: Option<MinimapHud>,
     ui: Option<UiHud>,
@@ -200,6 +204,7 @@ pub struct HudRenderer {
 pub(crate) struct ParticipantProgress {
     pub(crate) receipt: Option<[Option<u8>; 8]>,
     pub(crate) dnf: [bool; 8],
+    pub(crate) teams: [u8; 8],
     primary_slot: usize,
     pub(crate) scanned: Vec<Vec<f64>>,
     pub(crate) slot_lock: Option<openkart_race_hud::slots::SlotLockOverlay>,
@@ -237,6 +242,7 @@ impl ParticipantProgress {
         Self {
             receipt: None,
             dnf: [false; 8],
+            teams: [0; 8],
             primary_slot,
             scanned: vec![],
             slot_lock: None,
@@ -244,6 +250,12 @@ impl ParticipantProgress {
             markers: Vec::new(),
         }
     }
+
+    fn rank_team_color(&self, row: usize) -> Option<[u8; 3]> {
+        let slot = crate::desktop::room::grid_slot(self.primary_slot, row);
+        openkart_race_hud::rank::team_color(*self.teams.get(slot)?)
+    }
+
     pub(crate) fn replay(&mut self, distance: f64, finish: Option<f64>) {
         self.rows.push(ProgressRow {
             distance,
@@ -750,6 +762,7 @@ impl HudRenderer {
                 total_laps,
                 gauge_full_revision.is_some(),
                 participant_progress,
+                &self.room,
             )?;
             if request_gauge_full && self.boost.is_none() {
                 self.last_gauge_full_revision = gauge_full_revision;
@@ -1073,6 +1086,26 @@ fn retired_grid_slot_drops_out_without_moving_live_names_or_finishers() {
             [None, Some(2), Some(3), Some(1)],
         );
     }
+}
+
+#[test]
+fn projected_rank_team_colors_follow_the_drivers_when_camera_focus_is_rotated() {
+    use openkart_race_hud::rank::team_color;
+
+    let grid = [1, 3, 2, 2, 1, 2, 3, 1];
+    for focus in 0..grid.len() {
+        let mut progress = ParticipantProgress::new(focus, grid.len() - 1);
+        assert_eq!(progress.rank_team_color(0), None);
+        progress.teams = grid;
+        let mut camera_first = grid;
+        camera_first[..=focus].rotate_right(1);
+        assert_eq!(
+            std::array::from_fn::<_, 8, _>(|row| progress.rank_team_color(row)),
+            camera_first.map(team_color),
+        );
+    }
+    assert_ne!(team_color(1), team_color(2));
+    assert_eq!(team_color(0), None);
 }
 
 #[test]

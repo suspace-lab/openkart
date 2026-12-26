@@ -24,6 +24,7 @@ type Update = Option<Result<NativeFrame, String>>;
 pub(super) struct Output {
     pub first_poll: Option<mpsc::Receiver<()>>,
     pub manifest: Arc<OnceLock<Manifest>>,
+    pub lobby_ready: Arc<AtomicU8>,
     pub keys: mpsc::Receiver<Transition>,
     pub frames: watch::Sender<Update>,
 }
@@ -77,6 +78,7 @@ pub struct NativeClient {
     rules: Arc<Rules>,
     nicknames: Vec<String>,
     manifest: Arc<OnceLock<Manifest>>,
+    lobby_ready: Arc<AtomicU8>,
     seat: u8,
     count: u8,
     connection: Option<Connection>,
@@ -176,6 +178,7 @@ impl NativeClient {
             rules: connection.rules.clone(),
             nicknames: connection.invite.nicknames.clone(),
             manifest: Default::default(),
+            lobby_ready: Arc::new(AtomicU8::new(NO_LOBBY)),
             seat: connection.invite.seat,
             count: connection.invite.count,
             connection: Some(connection),
@@ -198,6 +201,12 @@ impl NativeClient {
     }
     pub fn count(&self) -> u8 {
         self.count
+    }
+
+    /// Authenticated driver's loading progress until countdown starts.
+    pub fn lobby_ready(&self) -> Option<(u8, u8)> {
+        let ready = self.lobby_ready.load(Ordering::Relaxed);
+        (ready != NO_LOBBY).then_some((ready, self.count))
     }
 
     /// Host labels in grid order. An empty list uses the display fallback.
@@ -236,6 +245,7 @@ impl NativeClient {
         // Only the newest display matters. A slow renderer must never block
         // the transport or drop an input transition or the final receipt.
         let manifest = self.manifest.clone();
+        let lobby_ready = self.lobby_ready.clone();
         let worker = std::thread::Builder::new()
             .name("direct-client".into())
             .stack_size(8 * 1024 * 1024)
@@ -243,6 +253,7 @@ impl NativeClient {
                 let output = Output {
                     first_poll,
                     manifest,
+                    lobby_ready,
                     keys,
                     frames: frames.clone(),
                 };

@@ -74,6 +74,28 @@ def check_record(room, count, result, loose, packed, moved):
         assert failed.returncode and error in failed.stderr.decode(), failed.stderr
 
 
+def logged_processes(root, children):
+    def spawn(name, *args):
+        with (root / name).open("w") as log:
+            child = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
+        children[name] = child
+        return child
+
+    def wait(name, prefix, min_step=0, occurrence=1, timeout=20):
+        for _ in range(timeout * 20):
+            lines = (root / name).read_text().splitlines()
+            matches = [line for line in lines if line.startswith(prefix) and (
+                not min_step or int(line.split()[0].split("=")[1]) >= min_step)]
+            if len(matches) >= occurrence:
+                return matches[occurrence - 1]
+            if children[name].poll() is not None:
+                break
+            time.sleep(0.05)
+        raise RuntimeError(f"{name} did not report {prefix}\n" + "\n".join(lines[-12:]))
+
+    return spawn, wait
+
+
 def run(root, count, children):
     loose, packed, missing, moved, wrong_pin = fixture(root)
     room = root / "room"
@@ -96,23 +118,7 @@ def run(root, count, children):
             assert failed.returncode and error in failed.stderr, failed.stderr
             assert not room.exists()
 
-    def spawn(name, *args):
-        with (root / name).open("w") as log:
-            child = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT)
-        children[name] = child
-        return child
-
-    def wait(name, prefix, min_step=0):
-        for _ in range(400):
-            for line in (root / name).read_text().splitlines():
-                if line.startswith(prefix):
-                    if min_step and int(line.split()[0].split("=")[1]) < min_step:
-                        continue
-                    return line
-            if children[name].poll() is not None:
-                break
-            time.sleep(0.05)
-        raise RuntimeError(f"{name} did not report {prefix}")
+    spawn, wait = logged_processes(root, children)
 
     options = []
     if count == 2:
@@ -200,13 +206,70 @@ def run(root, count, children):
     print(f"{count} drivers, rejoined at {baseline}, verified {finish['steps']} steps")
 
 
-for count in (2, 8):
+def run_series(root, children):
+    loose, packed, *_ = fixture(root)
+    series = root / "series"
+    spawn, wait = logged_processes(root, children)
+    server = spawn("server", host, "--rounds", "2", *flags(loose), "127.0.0.1:0", "2", "ring", series)
+    previous = None
+    for number in (1, 2):
+        room = series / f"round-{number}"
+        addr, pin = [part.split("=", 1)[1] for part in wait("server", "listen=", occurrence=number).split()]
+        assert wait("server", f"round={number}/2 ") == f"round={number}/2 invites={room}"
+        invitation = json.loads((room / "1.json").read_text())
+        if previous:
+            old_addr, old_pin, old_invitation, old_path = previous
+            assert addr == old_addr and pin != old_pin
+            assert invitation["race"] != old_invitation["race"]
+            assert invitation["token"] != old_invitation["token"]
+            saved = old_path.read_bytes()
+            stale = spawn("stale", client, *flags(loose), addr, "ring", old_path, old_pin)
+            assert stale.wait(10) != 0 and old_path.read_bytes() == saved
+        previous = (addr, pin, invitation, room / "1.json")
+
+        def join(seat):
+            name = f"round-{number}-{seat}"
+            spawn(name, client, *flags(packed), addr, "ring", room / f"{seat}.json", pin)
+            return name
+
+        watcher = join("watch")
+        wait(watcher, "ready=0/2")
+        first = join(1)
+        wait(first, "ready=1/2")
+        wait(watcher, "ready=1/2")
+        second = join(2)
+        wait(second, "ready=2/2")
+        result = wait("server", "result=", occurrence=number, timeout=65)
+        finish = json.loads(result[7:])
+        assert not finish["dnf"] and len(finish["ranked"]) == 2, finish
+        for name in (first, second, watcher):
+            assert children[name].wait(10) == 0
+            assert (root / name).read_text().splitlines().count(result) == 1
+
+        expected = f"race={invitation['race']} {result}"
+        if number == 1:
+            wait("server", "round=2/2 ")
+        else:
+            assert server.wait(10) == 0
+        assert subprocess.check_output(
+            [host, "--verify", room / "race.okr", *flags(packed)], text=True, timeout=15
+        ).strip() == expected
+        assert subprocess.check_output(
+            [host, "--recover", room / "results.wal"], text=True, timeout=5
+        ).strip() == expected
+        print(f"round {number}: two drivers, verified {finish['steps']} steps")
+
+
+for count in (0,) if "--series" in sys.argv else (2, 8):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         os.environ["OPENKART_GHOST_DIR"] = str(root / "ghost")
         children = {}
         try:
-            run(root, count, children)
+            if count:
+                run(root, count, children)
+            else:
+                run_series(root, children)
             assert not (root / "ghost").exists()
         finally:
             for child in children.values():

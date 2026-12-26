@@ -202,6 +202,10 @@ pub enum Reliable {
         commands: Vec<Option<Controls>>,
     },
     Loaded(Box<Agreement>),
+    Lobby {
+        ready: u8,
+        total: u8,
+    },
     Start {
         first: u64,
         go: u64,

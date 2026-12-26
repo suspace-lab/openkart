@@ -1,3 +1,4 @@
+pub(super) mod results;
 use super::*;
 use openkart_race_hud::assets::{resolve, Requirement};
 use openkart_race_hud::document::{build_solo_hud_document_with_ghost_count, VehicleHudArt};
@@ -287,14 +288,17 @@ fn vehicle_document(
                                 && openkart_native_ui::host_tree::xml_attr(n, "name")
                                     .is_some_and(|v| v.starts_with("screenImg_"))
                         });
+                        // Results stay visible when the racing instruments are hidden.
+                        let (pages, controls) = controls
+                            .into_iter()
+                            .partition::<Vec<_>, _>(|n| results::is_window(n));
                         screen["children"]
                             .as_array_mut()
                             .ok_or("Invalid ScreenUI")?
                             .extend(controls.into_iter().cloned());
-                        root["children"]
-                            .as_array_mut()
-                            .ok_or("Invalid HUD root")?
-                            .splice(0..0, boards.into_iter().cloned());
+                        let children = root["children"].as_array_mut().ok_or("Invalid HUD root")?;
+                        children.splice(0..0, boards.into_iter().cloned());
+                        children.extend(pages.into_iter().cloned());
                     }
                 }
             }
@@ -451,6 +455,10 @@ fn build_ui_hud(
     if let Some(mission) = vehicle.story {
         windows.extend(crate::story::hud::windows(client, mission)?);
     }
+    let final_mode = vehicle.room_mode.filter(|_| client.is_p3563());
+    if let Some(mode) = final_mode {
+        windows.push(results::window(client, mode, participant_names.len() + 1)?);
+    }
     let mut doc = vehicle_document(
         &windows,
         client,
@@ -511,7 +519,17 @@ fn build_ui_hud(
         opening.bind(&mut doc.source, &fonts)?;
         doc.roots.push("gui_/windowTemplate".into());
     }
+    let results = final_mode
+        .map(|mode| results::Bindings::bind(client, &mut doc, mode))
+        .transpose()?;
+    let mut rank_team_nodes = Vec::new();
     if show_rows {
+        let labels = format!(
+            "{}{}0123456789:-{}",
+            vehicle.driver_name,
+            participant_names.join(""),
+            results.as_ref().map_or("", |v| v.retire.as_str())
+        );
         for row in doc.source["nodes"]
             .as_array_mut()
             .ok_or("Missing HUD nodes")?
@@ -520,6 +538,8 @@ fn build_ui_hud(
                 let index = slot
                     .parse::<usize>()
                     .map_err(|_| "Invalid rank tint slot")?;
+                rank_team_nodes
+                    .push((index, row["id"].as_u64().ok_or("Missing tint node")? as u32));
                 if let Some(Some(color)) = vehicle.rank_colors.get(index) {
                     let [a, r, g, b] = color.to_be_bytes();
                     row["attrs"]
@@ -537,6 +557,8 @@ fn build_ui_hud(
                     .chain(participant_names.iter().map(String::as_str))
                     .nth(slot.parse().map_err(|_| "Invalid rider slot")?)
                     .unwrap_or_default()
+            } else if key.starts_with("final.") && row["kind"] == "Label" {
+                &labels
             } else if key.starts_with("openkartRiderRank") {
                 "12345678"
             } else {
@@ -863,6 +885,8 @@ fn build_ui_hud(
         classic_rider_y: 0.,
         rank_sizes,
         rank_board,
+        results,
+        rank_team_nodes,
         scan_rows,
         rank_layout: openkart_race_hud::rank::BoardLayout::live(),
         logical_size: doc.logical_size,
@@ -1044,6 +1068,7 @@ impl UiHud {
         total_laps: u32,
         gauge_full: bool,
         participant_progress: &ParticipantProgress,
+        room: &crate::desktop::room::Results,
     ) -> Result<bool, String> {
         let dashboard_clock = DashboardClock {
             generation: obs.revision.generation,
@@ -1134,6 +1159,11 @@ impl UiHud {
         }
         if let Some(board) = board {
             self.classic_rider_y = board.local_y;
+            for &(row, node) in &self.rank_team_nodes {
+                if let Some([r, g, b]) = participant_progress.rank_team_color(row) {
+                    pending.insert((node, "hudTint"), format!("255 {r} {g} {b}"));
+                }
+            }
             for patch in board.patches {
                 if patch.attribute_name() == "text" {
                     pending.insert((patch.node, "displayText"), patch.value.clone());
@@ -1159,6 +1189,9 @@ impl UiHud {
             plan.horizontal_offsets.into_iter().collect();
         self.story
             .patch(&self.layout, pending, &mut horizontal_by_node);
+        if let Some(bindings) = &self.results {
+            bindings.patch(room, pending, &mut horizontal_by_node);
+        }
         self.classic_rank_offset = self
             .classic_rank_group
             .and_then(|node| horizontal_by_node.get(&node).copied())

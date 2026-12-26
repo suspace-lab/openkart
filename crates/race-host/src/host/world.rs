@@ -699,13 +699,14 @@ pub struct WorldScene {
     item_screens: super::hud::ItemScreens,
     projection: Option<Vec<crate::RolloutFrame>>,
     projected_dnf: [bool; 8],
+    rank_teams: [u8; 8],
     receipt: Option<[Option<u8>; 8]>,
     ghost: Vec<WorldGhost>,
     has_opening_particle: bool,
     flying_riders: Vec<FlyingRider>,
     pet: Option<super::race_pet::OrdinaryPet>,
     peer_pets: Vec<super::race_pet::OrdinaryPet>,
-    hud: HudRenderer,
+    pub(crate) hud: HudRenderer,
 }
 
 fn player_minimap_tint(paint: Option<ActorPaint>) -> Option<u32> {
@@ -1216,6 +1217,10 @@ impl WorldScene {
         Ok(())
     }
 
+    pub(crate) fn set_rank_teams(&mut self, teams: [u8; 8]) {
+        self.rank_teams = teams;
+    }
+
     /// Accept the race owner's grid order. Recordings are outside that order.
     pub(crate) fn set_receipt(&mut self, ranks: &[Option<u8>]) -> Result<(), String> {
         if ranks.len() != self.live_count + 1 || ranks.len() > 8 {
@@ -1242,6 +1247,8 @@ impl WorldScene {
         self.item_screens.reset();
         self.projection = None;
         self.projected_dnf = [false; 8];
+        self.hud.room = Default::default();
+        self.rank_teams = [0; 8];
         self.receipt = None;
         self.outlines
             .apply(renderer, self.view, true)
@@ -1317,7 +1324,7 @@ impl WorldScene {
         video: VideoSettings,
         diagnostics: bool,
         ghost: Option<GhostPlayback>,
-        (driver_names, primary_slot, shared): (&[String], usize, bool),
+        (driver_names, primary_slot, room_mode): (&[String], usize, Option<crate::RaceMode>),
         peers: &[crate::session::feed::PeerVisual],
         story: Option<&crate::story::Mission>,
         field_items: Option<&crate::item_media::ItemMedia>,
@@ -1759,11 +1766,8 @@ impl WorldScene {
         // In a shared outfit every rider still needs independent
         // follower motion and effect sockets. Opening particles stay local.
         let peer_decorations = &decorations[..decorations.len() - usize::from(opening.is_some())];
-        let peer_equipment = (custom.is_empty() && live_count > 0 && shared).then_some((
-            live_count,
-            &options,
-            peer_decorations,
-        ));
+        let peer_equipment = (custom.is_empty() && live_count > 0 && room_mode.is_some())
+            .then_some((live_count, &options, peer_decorations));
         let peer_clips: Vec<Vec<_>> = custom
             .iter()
             .map(|p| p.linked.iter().flat_map(|a| a.clips.iter()).collect())
@@ -2172,6 +2176,7 @@ impl WorldScene {
             track_root,
             boot.modern_layout,
             super::hud::VehicleDashboard {
+                room_mode,
                 item_mode: item_media.is_some(),
                 animal_icon: item_media.and_then(|media| media.animal_icon),
                 story,
@@ -2273,7 +2278,7 @@ impl WorldScene {
                 pet.add_peer(ground).map_err(msg)?;
             }
         }
-        let split = if live_count == 1 && !shared && story.is_none() {
+        let split = if live_count == 1 && room_mode.is_none() && story.is_none() {
             let mut hud =
                 crate::desktop::hud::Hud::from_lines(boot.grid_lines.clone()).map_err(msg)?;
             let result = hud.upload(renderer, None, &mut || Ok(())).and_then(|()| {
@@ -2320,6 +2325,7 @@ impl WorldScene {
             item_screens,
             projection: None,
             projected_dnf: [false; 8],
+            rank_teams: [0; 8],
             receipt: None,
             ghost: world_ghost,
             has_opening_particle: opening.is_some(),
@@ -2454,6 +2460,8 @@ impl WorldScene {
             } else {
                 frame.world_time_ms(render_remainder_ms)
             };
+        // Advance only presentation after the last authoritative frame.
+        let time_ms = time_ms + self.hud.room.age_ms;
         self.outlines.apply(
             renderer,
             self.view,
@@ -2471,6 +2479,7 @@ impl WorldScene {
         progress.scanned.clone_from(&self.scanned);
         progress.slot_lock = self.item_screens.slot_lock;
         progress.dnf = self.projected_dnf;
+        progress.teams = self.rank_teams;
         let local;
         let drivers: &[crate::RolloutFrame] = if self.live_count == 0 {
             &[]

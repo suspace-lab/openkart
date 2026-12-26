@@ -27,6 +27,9 @@ pub struct MotionBinding {
 pub const DRIVING_SOURCE_CLIP: &str = "f00";
 pub const DRIVING_INITIAL_STATE: u32 = 3;
 
+/// Both win and loss poses hold for this long before returning to idle.
+pub const RESULT_MOTION_MS: u32 = 5000;
+
 /// Complete authored driving motion table. State 3 is the initial straight
 /// drive, 4/5 are steering turns, 8/9 are reverse, 10/11 are collision/landing
 /// return motions, 12/13 are finish return motions with a 5 s span override,
@@ -94,7 +97,7 @@ pub const DRIVING_MOTIONS: [MotionBinding; 13] = [
         clip: "f49",
         enter_ms: 250,
         return_ms: Some(250),
-        span_ms: Some(5000),
+        span_ms: Some(RESULT_MOTION_MS),
         optional: false,
     },
     MotionBinding {
@@ -102,7 +105,7 @@ pub const DRIVING_MOTIONS: [MotionBinding; 13] = [
         clip: "f50",
         enter_ms: 250,
         return_ms: Some(250),
-        span_ms: Some(5000),
+        span_ms: Some(RESULT_MOTION_MS),
         optional: false,
     },
     MotionBinding {

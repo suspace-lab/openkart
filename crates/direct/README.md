@@ -77,11 +77,83 @@ driver’s team, held item and final team scores when applicable.
 
 With P3563, the native window lists drivers in race order on the left.
 The host sets `riders[].nickname` in grid order or `rider.nickname` for
-a shared name. A missing or blank name uses the invitation seat, such as
-`Player 1` or `Player 2`. Overtaking never changes that number. Drivers with
+a shared name. When that name is missing or blank, the host can supply a
+profile for the seat. Without a nickname from either source the display uses
+`Player 1`, `Player 2`, etc. Overtaking never changes that number. Drivers with
 the same name keep separate rows. Driver and spectator invitations carry
 the roster across reconnects. Retired drivers drop out of the list.
 The server receipt determines final places.
+
+### Results and leaving a room
+
+In team races the existing rank badges show each driver's team color.
+Team 1 is red and team 2 is blue. After the final receipt, P3563 riders
+play their result gestures. The pack's results page lists places, names
+and race times. Retired drivers have an `x` in the rank column. Drivers
+see their own row highlighted. Spectators have no personal row. Red vs. blue team speed
+races include team points. The title bar reports scores and the winning
+team. In team item mode the first finisher decides the winner. Direct
+rooms have no account rewards and keep the results open until exit.
+
+During play, press Esc or close the window to ask to leave. The title bar
+shows the prompt. Enter confirms and Esc cancels. Driving inputs are released while the room keeps running.
+After settlement, Esc, Enter or Space exits directly. If the connection
+ends without a receipt, the title bar reports the interruption. Exit and rerun
+the command with the latest invitation within the reconnect window below.
+
+### Nicknames from profiles
+
+The host can give `direct-server` one local profile per seat. Use a seat
+number starting at 1. Put each `--seat-profile SEAT FILE` after `--rules FILE`
+if present and before `--rounds` or the room arguments. Every room in the
+command uses the same assignments, so each selected seat must exist in all
+of them.
+
+A remote driver can send just the desired nickname. For example, save this
+as `guest.json` on the host and keep the driver's full profile private.
+
+```json
+{"format":"openkart.profile/1","nickname":"Nova"}
+```
+
+To use your own existing profile for seat 1 and the guest name for seat 2,
+start the server with a fresh invitation directory.
+
+```sh
+target/debug/direct-server --seat-profile 1 my-profile.json --seat-profile 2 guest.json \
+  127.0.0.1:4555 2 desert_I01 "$OPENKART_TEST_P3563_DATA" /tmp/kart-named-room
+```
+
+The host reads the nickname once at startup. All invited drivers and
+spectators can see the resulting names. Vehicle and equipment selections
+still come from room rules. Profile paths and imported nicknames stay out
+of the recording and settlement journal. Clients do not upload profiles.
+
+### Lobby readiness and consecutive races
+
+The host and clients report `ready=1/2` when one of two invited drivers has
+finished loading and joined. The native title bar shows the count while waiting
+for the others. Spectators can watch the count. Countdown starts when all
+driving seats are ready.
+
+Run several races in succession on the same track and address with `--rounds`.
+Use a fresh series directory. Place `--rounds` after any `--rules` and
+`--seat-profile` options.
+
+```sh
+target/debug/direct-server --rounds 2 127.0.0.1:4555 2 YOUR_TRACK "$OPENKART_TEST_P3563_DATA" /tmp/kart-series
+```
+
+The host announces the first invitations in `round-1`. After settlement and
+recording, it opens `round-2` at the same address and prints the new `pin=` and
+invitation directory. Each round has its own `results.wal` and `race.okr`.
+To move to the next round, close the previous race window, obtain your new
+invitation privately, verify the new fingerprint on a trusted channel and
+rerun the join command with those two values. Joining the fresh room is the
+ready action. A loading timeout ends the series and preserves completed rounds.
+
+`python3 crates/direct/tests/content_process.py --series` checks two rounds with
+automatic drivers and a spectator, separate credentials and recordings.
 
 ### Invitations and reconnects
 

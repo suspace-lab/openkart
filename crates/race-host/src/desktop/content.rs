@@ -45,6 +45,7 @@ impl Scene {
             Self::Legacy(s) => s.reset_race_presentation(g),
             Self::Content(s) => {
                 s.standing = Default::default();
+                s.room = Default::default();
                 for (_, ghost) in &mut s.ghosts {
                     ghost.reset(g)?;
                 }
@@ -122,6 +123,22 @@ impl Scene {
                 s.standing = hud::Standing::Local(ranks.to_vec());
                 Ok(())
             }
+        }
+    }
+
+    pub(super) fn room(&mut self) -> &mut room::Results {
+        match self {
+            Self::Legacy(s) => &mut s.hud.room,
+            Self::Content(s) => &mut s.room,
+        }
+    }
+
+    pub(super) fn set_rank_teams(&mut self, teams: Option<&[u8]>) {
+        let ids = teams.unwrap_or_default();
+        let teams = std::array::from_fn(|slot| ids.get(slot).copied().unwrap_or(0));
+        match self {
+            Self::Legacy(s) => s.set_rank_teams(teams),
+            Self::Content(_) => {}
         }
     }
     pub(super) fn draw(
@@ -294,6 +311,7 @@ pub(super) struct StaticScene {
     flags: u32,
     video: VideoSettings,
     crt_overlay: Option<u32>,
+    room: room::Results,
     hud: Hud,
     audio: Option<audio::Output>,
     standing: hud::Standing,
@@ -467,6 +485,7 @@ impl StaticScene {
                 flags: 0,
                 video: VideoSettings::default(),
                 crt_overlay: None,
+                room: Default::default(),
                 hud,
                 audio,
                 standing: if projected {

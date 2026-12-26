@@ -14,7 +14,7 @@ pub(crate) fn text_field(name: &str, modern: bool) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn locale<'a>(region: &'a str, pack_region: &'a str) -> &'a str {
+pub fn locale<'a>(region: &'a str, pack_region: &'a str) -> &'a str {
     match region {
         "zz" => pack_region,
         "en" => "us",
@@ -22,7 +22,7 @@ pub(crate) fn locale<'a>(region: &'a str, pack_region: &'a str) -> &'a str {
     }
 }
 
-pub(crate) fn string_bag_text<'a>(
+pub fn string_bag_text<'a>(
     bag: &'a Value,
     reference: &str,
     locale: &str,

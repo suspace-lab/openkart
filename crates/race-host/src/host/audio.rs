@@ -191,6 +191,7 @@ pub struct AudioDirector {
     prev_countdown_step: u32,
     prev_lap: u32,
     prev_finished: bool,
+    result_played: bool,
     last_finish_count: Option<u32>,
     prev_drifting: bool,
     wrong_way_since: Option<f64>,
@@ -246,14 +247,17 @@ impl AudioDirector {
                 }
             }
         }
-        if frame.finished && !self.prev_finished {
-            if !frame.retired {
-                events.push(AudioEvent::Finish);
-            }
+        if frame.finished && !self.prev_finished && !frame.retired {
+            events.push(AudioEvent::Finish);
+        }
+        // Teams may settle several seconds after this car crossed the line.
+        if frame.finished && !self.result_played {
             if let Some(outcome) = frame.finish_outcome {
+                self.result_played = true;
                 events.push(AudioEvent::ResultMusic(outcome));
             }
-        } else if frame.lap > self.prev_lap && frame.lap > 1 && !frame.finished {
+        }
+        if frame.lap > self.prev_lap && frame.lap > 1 && !frame.finished {
             if frame.total_laps > 0 && frame.lap >= frame.total_laps {
                 events.push(AudioEvent::FinalLap);
             } else {
@@ -2510,6 +2514,23 @@ mod tests {
             director.frame(&frame),
             [AudioEvent::Retry, AudioEvent::FinishCount]
         );
+    }
+
+    #[test]
+    fn direct_result_music_waits_for_the_receipt_without_replaying_the_finish() {
+        let mut director = AudioDirector::default();
+        let mut frame = AudioFrame {
+            finished: true,
+            ..Default::default()
+        };
+        assert_eq!(director.frame(&frame), [AudioEvent::Finish]);
+        assert!(director.frame(&frame).is_empty());
+        frame.finish_outcome = Some(FinishOutcome::MissedTarget);
+        assert_eq!(
+            director.frame(&frame),
+            [AudioEvent::ResultMusic(FinishOutcome::MissedTarget)]
+        );
+        assert!(director.frame(&frame).is_empty());
     }
 
     #[test]

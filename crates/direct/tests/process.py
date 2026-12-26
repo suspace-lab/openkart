@@ -67,13 +67,31 @@ def wait_line(name, prefix, interval=0.05):
 
 
 try:
-    server = spawn("server", "server", "127.0.0.1:0", str(n), track, data, room)
+    # Only the host has this path. Drivers and spectators must be able to
+    # connect and rejoin after it disappears, using the frozen invite labels.
+    profile = root / "private-player.json"
+    profile.write_text(
+        json.dumps({"format": "openkart.profile/1", "nickname": "  SeatOne  ", "kart": "PrivateKart"})
+    )
+    server = spawn(
+        "server", "server", "--seat-profile", "1", profile, "127.0.0.1:0", str(n), track, data, room
+    )
     line = wait_line("server", "listen=")
     addr, pin = [x.split("=")[1] for x in line.split()]
 
     def client(i, name=None, file=None, cert=pin, course=track):
         return spawn(name or str(i), "client", addr, course, data, file or room / f"{i}.json", cert)
 
+    profile.unlink()
+    expected_names = ["SeatOne", *(f"Player {i}" for i in range(2, n + 1))]
+
+    def check_invites():
+        for seat in [*range(1, n + 1), "watch"]:
+            raw = (room / f"{seat}.json").read_text()
+            assert json.loads(raw)["nicknames"] == expected_names
+            assert "PrivateKart" not in raw and profile.name not in raw
+
+    check_invites()
     initial = json.loads((room / "1.json").read_text())
 
     def reject(name, **changes):
@@ -158,7 +176,11 @@ try:
         assert any(line.startswith("snapshot=") for line in watched)
         assert any(line.startswith("gate=") for line in watched)
 
+    check_invites()
     replay = room / "race.okr"
+    for path in (replay, room / "results.wal"):
+        payload = path.read_bytes()
+        assert all(token not in payload for token in (b"PrivateKart", b"SeatOne", profile.name.encode()))
     verify = [bins / "direct-server", "--verify"]
     assert (
         subprocess.check_output([*verify, replay, data], text=True).strip()
