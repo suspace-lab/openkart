@@ -1932,6 +1932,61 @@ mod tests {
 
     #[test]
     #[ignore = "requires OPENKART_TEST_P2626_DATA"]
+    fn p2626_room_short_name_matches_frozen_grid_for_shared_and_peer_seats() -> Outcome<()> {
+        use openkart_race_host::{AssetKind, Race, RacePack};
+
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P2626_DATA").unwrap());
+        let track = "village_R01";
+        let rider = |kart: &str| Rider {
+            kart: Some(kart.into()),
+            character: Some("dao".into()),
+            ..Default::default()
+        };
+        let frozen = |kart: &str| -> Result<_, String> {
+            let (pack, catalog) = RacePack::discover_for_race(
+                &data,
+                REGION,
+                Some([track, kart, "dao"]),
+                &mut |_| {},
+            )?;
+            let resolved = catalog.resolve(AssetKind::Kart, kart)?;
+            if kart == "baramX" {
+                assert_eq!(resolved, "kart_/baramX");
+            }
+            let mut race = Race::load_room_from_pack(
+                pack,
+                track,
+                &resolved,
+                "dao",
+                Rules::default().options(),
+                None,
+                &mut |_| {},
+            )?;
+            race.gameplay_digests()?;
+            race.frozen_grid()
+        };
+        let baram = frozen("baramX")?;
+        let mut seats = frozen("kart/cotton_9th")?;
+        seats.push(baram.clone())?;
+        let shared = Rules::default().with_defaults("baramX", "dao");
+        let separate = Rules {
+            riders: Some(vec![rider("kart/cotton_9th"), rider("baramX")]),
+            ..Default::default()
+        };
+        let validate =
+            |rules: &Rules, grid: openkart_race_host::authority::GridBinding| -> Outcome<_> {
+                let (_, room) = prepare(rules, Source::legacy(&data), track, 2, RaceId(42))?;
+                Ok(grid.validate(room.manifest()))
+            };
+        assert_eq!(
+            (validate(&shared, baram)?, validate(&separate, seats)?),
+            (Ok(()), Ok(()))
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P2626_DATA"]
     fn p2626_non_room_loaders_reject_grid_options_with_records_disabled() -> Outcome<()> {
         use openkart_race_host::{Race, RacePack, Records};
 

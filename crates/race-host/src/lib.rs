@@ -1273,6 +1273,10 @@ impl Race {
         let kart_item_id = item_identity.as_ref().map(|(id, _)| *id);
         progress(&crate::loading_text::get("reading_kart").replace("{kart_id}", kart_id));
         let (kart_path, kart_bytes) = client.read_kart(kart)?;
+        let kart_dir = kart_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        // Match the catalog's qualified ID even when the room supplied a short name.
+        let kart = if p2626_room { kart_dir } else { kart };
+        let ids = [track, kart, character].map(str::to_owned);
         progress(&crate::loading_text::get("parsing_kart").replace("{kart_id}", kart_id));
         #[cfg(feature = "perf-timing")]
         let _timing = crate::perf_timing::Span::start("parse_kart");
@@ -1286,7 +1290,6 @@ impl Race {
                 .and_then(|row| row.engine_grade.map(f64::from))
                 .or(client.kart_animation_and_grade(kart_id)?.grade)
                 .unwrap_or(0.);
-            let kart_dir = kart_path.rsplit_once('/').map_or("", |(dir, _)| dir);
             host::cosmetics::resolve(&mut client, kart_dir, &kart_asset, &selection, grade)?
         } else {
             host::cosmetics::RaceCosmetics::default()
@@ -1415,7 +1418,7 @@ impl Race {
                     decorations,
                 }),
             })),
-            ids: [track, kart, character].map(str::to_owned),
+            ids,
             equipment,
             cosmetics,
             loadout: ItemLoadout {
