@@ -205,6 +205,7 @@ pub struct Transition {
     pub reverse: bool,
     control_kind: u32,
     controller_state: u32,
+    reported_missing_requests: u32,
     always_linked: bool,
     pub(crate) award: Option<SharedTransition>,
     award_active: bool,
@@ -281,6 +282,7 @@ impl Transition {
             reverse,
             control_kind: 0,
             controller_state: initial,
+            reported_missing_requests: 0,
             always_linked: false,
             award: None,
             award_active: false,
@@ -657,6 +659,29 @@ impl Transition {
             current: self.current,
         }
     }
+    fn select_requested_motion(
+        &mut self,
+        request: u32,
+        report: impl FnOnce(u32, Option<u32>),
+    ) -> Result<(), &'static str> {
+        if request == 0 {
+            return Ok(());
+        }
+        let mapped = self.map_animation_state(request);
+        if mapped.is_some_and(|bound| self.motions.contains_key(&bound)) {
+            return self.submit_animation_state(request);
+        }
+        // Live input and legacy KSV share this slot. Keep sampling either way,
+        // but report missing requests once per rider. Older packs may omit f54.
+        // Reserve the last bit for out-of-range input to bound log volume.
+        let bit = 1u32 << request.min(31);
+        if request != 19 && self.reported_missing_requests & bit == 0 {
+            self.reported_missing_requests |= bit;
+            report(request, mapped);
+        }
+        Ok(())
+    }
+
     pub fn select_motion(&mut self, time: u32, input: &[f64]) -> Result<(), &'static str> {
         if input.len() < 12 {
             return Err("Actor drive input");
@@ -670,14 +695,10 @@ impl Transition {
         if let Some(aim) = input.get(12) {
             self.receive_aim(*aim);
         }
-        let request = input[9] as u32;
-        if request != 0
-            && self
-                .map_animation_state(request)
-                .is_some_and(|bound| self.motions.contains_key(&bound))
-        {
-            self.submit_animation_state(request)?;
-        }
+        let controller = self.control_kind;
+        self.select_requested_motion(input[9] as u32, |request, mapped| {
+            eprintln!("Unbound character motion request={request} controller={controller} mapped={mapped:?}");
+        })?;
         let mut state = self.controller_state;
         if self.control_kind == 2 && input[11] > 0. {
             state = input[11] as u32;
@@ -913,6 +934,24 @@ mod tests {
     }
 
     use super::finish_test_fixture::{transition_fixture, NoAward};
+
+    #[test]
+    fn missing_motion_requests_are_reported_once_and_do_not_block_later_requests() {
+        for (family, missing) in [(0, 6), (1, 15)] {
+            let mut rider = transition_fixture(family);
+            rider.motions.remove(&19);
+            let mut reports = Vec::new();
+            for request in [0, missing, missing, 19, 12] {
+                rider
+                    .select_requested_motion(request, |state, mapped| {
+                        reports.push((state, mapped));
+                    })
+                    .unwrap();
+            }
+            assert_eq!(reports, [(missing, (family == 0).then_some(missing))]);
+            assert_eq!(rider.controller_state, 12);
+        }
+    }
 
     #[test]
     fn ksv_motion_request_uses_bound_motion_for_each_character_family() {
