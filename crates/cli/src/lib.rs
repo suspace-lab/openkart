@@ -1501,7 +1501,7 @@ fn load_race(
     if let Some(m) = &mut mission {
         m.test_drive = args.story_drive;
         m.test_idle = args.story_idle;
-        pack.prepare_story_kart(m, &kart)?;
+        pack.prepare_story_loadout(m, &kart, &mut equipment)?;
     }
     let share_equipment = equipment.clone();
     let region = pack.effective_region();

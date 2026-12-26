@@ -583,6 +583,33 @@ impl Report {
 }
 
 impl RacePack {
+    /// A fixed mission row selects the stock vehicle, not a garage build.
+    /// Only drop the redundant selector when stock lookup returns the same ID.
+    pub fn prepare_story_loadout(
+        &mut self,
+        m: &mut Mission,
+        kart: &str,
+        equipment: &mut crate::RaceEquipmentSelection,
+    ) -> Result<(), String> {
+        self.prepare_story_kart(m, kart)?;
+        let Some(id) = m.kart.filter(|id| Some(*id) == equipment.kart_item_id) else {
+            return Ok(());
+        };
+        let client = self.prepared.as_mut().ok_or("race pack already consumed")?;
+        if client.is_p2626() && equipment.uses_explicit_build() {
+            let mut stock = equipment.clone();
+            stock.kart_item_id = None;
+            let model = crate::assets::kart_model_id(kart);
+            if !stock.uses_explicit_build()
+                && crate::host::bootstrap::kart_item_identity(client, model)?
+                    .is_some_and(|row| row.0 == id)
+            {
+                equipment.kart_item_id = None;
+            }
+        }
+        Ok(())
+    }
+
     pub fn prepare_story_kart(&mut self, m: &mut Mission, kart: &str) -> Result<(), String> {
         if let Some(items) = &mut m.items {
             let model = crate::assets::kart_model_id(kart);

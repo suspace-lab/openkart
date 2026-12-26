@@ -78,7 +78,7 @@ fn load(
         }
     }
     assert_eq!(m.resolve_track(catalog)?, m.track);
-    let equipment = RaceEquipmentSelection {
+    let mut equipment = RaceEquipmentSelection {
         kart_item_id: m.kart,
         character_id: m.character.map(EquipmentItem::Id),
         ..Default::default()
@@ -91,7 +91,7 @@ fn load(
         Some(c) => catalog.resolve_item(AssetKind::Character, c)?,
         None => catalog.resolve(AssetKind::Character, "dao")?,
     };
-    pack.prepare_story_kart(&mut m, &kart)?;
+    pack.prepare_story_loadout(&mut m, &kart, &mut equipment)?;
     let options = RaceOptions {
         speed: catalog.resolve_speed(m.speed.map(|g| g.as_str()))?,
         ..RaceOptions::new(m.laps)
@@ -108,6 +108,29 @@ fn load(
     )?;
     race.attach_story(m)?;
     Ok(race)
+}
+
+#[test]
+#[ignore = "requires the P2626 CN client pack"]
+fn story_p2626_fixed_stock_starts_without_admitting_garage_builds() -> Result<(), String> {
+    let root = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    let id = "chapter_sword:1:0";
+    let mut mission = pack.story_mission(id)?;
+    let fixed = mission.kart.unwrap();
+    let model = catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Id(fixed))?;
+    let mut modified = RaceEquipmentSelection {
+        kart_item_id: Some(fixed),
+        pet_id: Some(EquipmentItem::Id(1)),
+        ..Default::default()
+    };
+    pack.prepare_story_loadout(&mut mission, &model, &mut modified)?;
+    assert_eq!(modified.kart_item_id, Some(fixed));
+    assert!(modified.uses_explicit_build());
+    let mut race = load(pack, &catalog, id, None)?;
+    let mut session = race.start_headless(race.start_slot())?;
+    session.advance(0., &[])?;
+    session.try_end()
 }
 
 fn frame(m: &mut Mission, s: &mut HeadlessSession, delta: u32) -> Result<(), String> {
