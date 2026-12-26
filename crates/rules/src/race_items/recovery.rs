@@ -93,8 +93,8 @@ pub fn hit_recovery_profile(
 }
 
 /// A shared hit command can reach vehicles of different driving generations.
-/// Special bombs and fly variants have generation-specific gates. Their recovery
-/// may be implicit (no independent duration row).
+/// Special bombs and fly variants have generation-specific gates. Only the bombs
+/// allow an implicit zero duration when the recovery row is missing.
 pub fn landing_boost(item: u32, authored_ms: Option<u32>) -> Option<(u32, RecoveryGrades)> {
     use RecoveryProfile::*;
     let threshold = |profiles: &[RecoveryProfile]| {
@@ -106,7 +106,10 @@ pub fn landing_boost(item: u32, authored_ms: Option<u32>) -> Option<(u32, Recove
     let late = threshold(&[RecoveryV3, RecoveryV3Extended, RecoveryV3More])?;
     if MORE_HITS.contains(&item) {
         Some((
-            authored_ms.unwrap_or(0),
+            match item {
+                13 | 27 | 34 => authored_ms.unwrap_or(0),
+                _ => authored_ms?,
+            },
             RecoveryGrades {
                 early: threshold(&[RecoveryV1, RecoveryV1Extended]),
                 mid: threshold(&[RecoveryV2, RecoveryV2Extended]),
@@ -239,14 +242,16 @@ fn fly_variants_require_the_late_more_grade_on_the_actual_hit() {
         mid: None,
         late: Some(2),
     };
-    for (item, id, life) in [
-        (SnowWaterFly, 118, 0),
-        (InfectedWaterFly, 119, 2000),
-        (WaterbombFly, 121, 0),
+    for (item, id) in [
+        (SnowWaterFly, 118),
+        (InfectedWaterFly, 119),
+        (WaterbombFly, 121),
     ] {
         assert_eq!(item.hit_id(), id);
-        assert_eq!(landing_boost(id, Some(life)), Some((life, grades)));
-        assert_eq!(landing_boost(id, None), Some((0, grades)));
+        assert_eq!(landing_boost(id, None), None, "hit {id}");
+        for life in [0, 2000] {
+            assert_eq!(landing_boost(id, Some(life)), Some((life, grades)));
+        }
     }
     assert_eq!(landing_boost(120, Some(2000)), None);
 }
