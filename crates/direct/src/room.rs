@@ -7,7 +7,7 @@ use super::*;
 use display::Display;
 use openkart_race_host::{
     authority::{Limits, Phase},
-    EquipmentItem, GridPack, PreparedRace, RaceEquipmentSelection, RaceOptions, Region,
+    EquipmentItem, GridPack, PreparedRace, RaceEquipmentSelection, RaceMode, RaceOptions, Region,
 };
 use prediction::{Correction, Prediction};
 use std::{
@@ -160,6 +160,17 @@ struct Rider {
 }
 
 impl Rules {
+    pub fn mode(&self) -> RaceMode {
+        RaceMode::grid(self.items.is_some(), self.teams.is_some())
+    }
+
+    fn options(&self) -> RaceOptions {
+        RaceOptions {
+            mode: self.mode(),
+            ..RaceOptions::new(LAPS)
+        }
+    }
+
     pub fn load(path: Option<&Path>) -> Result<Self, String> {
         match path {
             Some(path) => read_rules(path).map_err(|e| format!("{}: {e}", path.display())),
@@ -292,7 +303,7 @@ impl Rules {
         match std::thread::Builder::new()
             .name("grid-reader".into())
             .spawn(move || {
-                let mut grid = GridReader::new(&source, &track, remaining);
+                let mut grid = GridReader::new(&source, &track, remaining, rules.options());
                 for slot in slots {
                     let peer = grid.load(&rules.at(slot), &source, &track, display);
                     let stop = peer.is_err();
@@ -401,24 +412,22 @@ fn arguments() -> Outcome<(Rules, Vec<String>)> {
 // Local adapters live for exactly one ordered read. No mutable simulation
 // or network identity is shared between selections.
 enum GridReader<'a> {
-    Single(&'a Path),
+    Single(&'a Path, RaceOptions),
     Pack(Box<GridPack>),
-    Content(Result<openkart_content::Collection, String>),
+    Content(Result<openkart_content::Collection, String>, RaceMode),
 }
 
 impl<'a> GridReader<'a> {
-    fn new(source: &'a Source, track: &str, seats: usize) -> Self {
+    fn new(source: &'a Source, track: &str, seats: usize, options: RaceOptions) -> Self {
         match source {
-            Source::Legacy(data) if seats == 1 => Self::Single(data),
-            Source::Legacy(data) => Self::Pack(Box::new(GridPack::new(
-                data,
-                REGION,
-                track,
-                RaceOptions::new(LAPS),
-            ))),
-            Source::Content { root, .. } => {
-                Self::Content(openkart_content::Collection::open(root).map_err(|e| e.to_string()))
+            Source::Legacy(data) if seats == 1 => Self::Single(data, options),
+            Source::Legacy(data) => {
+                Self::Pack(Box::new(GridPack::new(data, REGION, track, options)))
             }
+            Source::Content { root, .. } => Self::Content(
+                openkart_content::Collection::open(root).map_err(|e| e.to_string()),
+                options.mode,
+            ),
         }
     }
 
@@ -431,17 +440,17 @@ impl<'a> GridReader<'a> {
     ) -> Result<PreparedRace, String> {
         let (kart, character) = rider.selectors(source);
         match self {
-            Self::Single(data) => PreparedRace::load_with_equipment(
+            Self::Single(data, options) => PreparedRace::load_with_equipment(
                 data,
                 track,
                 kart,
                 character,
-                RaceOptions::new(LAPS),
+                options.clone(),
                 REGION,
                 rider.equipment(),
             ),
             Self::Pack(grid) => grid.driver(kart, character, rider.equipment()),
-            Self::Content(collection) => {
+            Self::Content(collection, mode) => {
                 if rider.equipment().is_some() {
                     return Err("Missing equipment catalog for requested rider item IDs".into());
                 }
@@ -451,6 +460,7 @@ impl<'a> GridReader<'a> {
                     kart,
                     character,
                     display,
+                    *mode,
                 )
             }
         }
@@ -1589,7 +1599,11 @@ fn follow(
                     if extended {
                         let s = state.as_ref().ok_or("missing final snapshot")?;
                         let w = s.world.as_ref().ok_or("missing world")?;
-                        if s.end != r.steps || w.scores != r.teams || w.ranked != r.ranked {
+                        if s.end != r.steps
+                            || w.scores != r.teams
+                            || w.ranked != r.ranked
+                            || TeamScore::winner(&w.scores) != r.winning_team
+                        {
                             return Err("inconsistent final snapshot".into());
                         }
                     }

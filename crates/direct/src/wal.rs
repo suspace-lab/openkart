@@ -82,6 +82,15 @@ impl Wal {
                 let p: Pending = serde_json::from_str(json)
                     .map_err(|e| format!("Incompatible WAL record: {e}"))?;
                 p.manifest.check_rules()?;
+                let roster = p.manifest.roster(RaceId(p.race))?;
+                let teams = TeamScore::from_ranked_slots(
+                    &roster,
+                    p.manifest.rules.items.is_some(),
+                    p.result.ranked.iter().map(|e| (e.slot, e.rank)),
+                )?;
+                if p.result.teams != teams || p.result.winning_team != TeamScore::winner(&teams) {
+                    return Err("Invalid team settlement in WAL".into());
+                }
                 if records.contains_key(&p.race) {
                     return Err("duplicate WAL record".into());
                 }
@@ -138,6 +147,84 @@ impl Wal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn team_journal_rechecks_winner_before_completing_a_pending_write() -> Outcome<()> {
+        let mut manifest = crate::agreement_tests::manifest();
+        let ids = vec![1, 2, 2, 1];
+        manifest.rules.teams.as_mut().unwrap().ids.clone_from(&ids);
+        let race = manifest.roster.race();
+        manifest.roster = Roster::new(
+            race,
+            (0..4)
+                .map(|slot| Entry {
+                    slot,
+                    participant: ParticipantId(u64::from(slot) + 1),
+                    vehicle: VehicleId(u64::from(slot) + 21),
+                })
+                .collect(),
+        )?
+        .with_teams(ids)?;
+        let mut pending = Pending {
+            race: race.0,
+            manifest: Agreement::from(&manifest),
+            result: Finish {
+                steps: 4,
+                ranked: (0..3)
+                    .map(|slot| Event {
+                        id: slot.into(),
+                        step: slot.into(),
+                        slot,
+                        gate: 1,
+                        lap: 1,
+                        time_ms: f64::from(slot),
+                        rank: slot + 1,
+                    })
+                    .collect(),
+                dnf: vec![4],
+                teams: vec![
+                    TeamScore {
+                        team_id: 1,
+                        points: 10,
+                        best_rank: Some(1),
+                    },
+                    TeamScore {
+                        team_id: 2,
+                        points: 14,
+                        best_rank: Some(2),
+                    },
+                ],
+                winning_team: Some(1),
+            },
+            passes: vec![([0; 3], true); 3],
+        };
+        let recover = |p: &Pending, valid: bool| -> Outcome<()> {
+            let path = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
+            Wal::open(&path)?.stage(p)?;
+            let len = std::fs::metadata(&path)?.len();
+            if valid {
+                let wal = Wal::open(&path)?;
+                assert_eq!(wal.receipts().next(), Some((race, &p.result)));
+            } else {
+                assert!(Wal::open(&path)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("team settlement"));
+                assert_eq!(std::fs::metadata(&path)?.len(), len);
+            }
+            std::fs::remove_file(path)?;
+            Ok(())
+        };
+        recover(&pending, true)?;
+        pending.result.winning_team = Some(2);
+        recover(&pending, false)?;
+        pending.result.teams.reverse();
+        recover(&pending, false)?;
+        manifest.rules.items = None;
+        pending.manifest = Agreement::from(&manifest);
+        recover(&pending, true)
+    }
+
     #[test]
     #[ignore = "P3563"]
     fn m5_wal_restart() -> Outcome<()> {

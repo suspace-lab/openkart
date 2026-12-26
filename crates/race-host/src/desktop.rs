@@ -872,7 +872,7 @@ impl Desktop {
         self.set_loading_status_with_renderer(crate::loading_text::get("building_scene"), renderer);
         let race = self.race.as_ref().expect("race is loaded");
         if diagnostics {
-            let launcher = client.launcher_calibration(race.mode);
+            let launcher = client.is_p3563();
             let extents = race
                 .effective_kart_item_id()
                 .filter(|_| launcher)
@@ -1218,6 +1218,12 @@ impl Desktop {
                     title.push_str(&format!(" · [{item:?}]"));
                 }
                 if let Some(ranks) = &race.ranks {
+                    if !feed.status.scores.is_empty() {
+                        match crate::TeamScore::winner(&feed.status.scores) {
+                            Some(team) => title.push_str(&format!(" · Team {team} wins")),
+                            None => title.push_str(" · No winner"),
+                        }
+                    }
                     for score in &feed.status.scores {
                         title.push_str(&format!(" · T{} {} pts", score.team_id, score.points));
                     }

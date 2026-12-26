@@ -92,6 +92,7 @@ use crate::race_multiplayer::pairs::grid as contact;
 pub use contact::ContactEvent;
 mod checkpoint;
 mod draft;
+mod team_nitro;
 pub use checkpoint::GridCheckpoint;
 mod finish;
 pub use finish::GateEvent;
@@ -116,6 +117,8 @@ pub(crate) struct RaceField {
 #[derive(Clone)]
 pub(crate) struct FieldProgress {
     drafts: Vec<draft::Car>,
+    team_nitro: Option<team_nitro::TeamNitro>,
+    catch_up: bool,
     contacts: Option<Vec<ContactEvent>>,
     events: Vec<GateEvent>,
     finishers: Vec<GateEvent>,
@@ -374,6 +377,50 @@ impl StaticGrid {
         self.field().frames()
     }
 
+    pub fn team_nitro_pools(&self) -> Option<&[f32; 8]> {
+        self.field()
+            .progress
+            .team_nitro
+            .as_ref()
+            .map(|team| &team.pools)
+    }
+
+    /// Speed rooms always use progress-based handling. Only teams share charges.
+    pub fn enable_speed_rules(&mut self, teams: Option<&[u8]>) -> core::Result<()> {
+        if self.failed || self.field().progress.request != 0 || self.field().progress.catch_up {
+            return Err("Speed rules require a fresh grid");
+        }
+        let configured = teams
+            .map(|ids| team_nitro::TeamNitro::new(ids, self.field().grid_slots.len()))
+            .transpose()?;
+        let (mut kernel, mut owners) = self.access.get_mut(&mut self.world);
+        let (mut first, _, mut field) = owners
+            .get_mut(self.owner)
+            .map_err(|_| "Missing grid owner")?;
+        if configured.is_some() {
+            self.failed = true;
+            let cars = std::iter::once((self.primary, &mut *first)).chain(
+                field
+                    .peers
+                    .iter_mut()
+                    .map(|(binding, life)| (*binding, life)),
+            );
+            for (binding, life) in cars {
+                kernel.with_vehicle(binding, |k| {
+                    life.driver
+                        .as_mut()
+                        .ok_or("Missing grid car")?
+                        .with_kernel(k)
+                        .enable_team_nitro()
+                })?;
+            }
+            self.failed = false;
+        }
+        field.progress.team_nitro = configured;
+        field.progress.catch_up = true;
+        Ok(())
+    }
+
     pub fn revision(&self) -> crate::engine_frame::Revision {
         self.world.get::<Frame>(self.owner).unwrap().revision()
     }
@@ -593,6 +640,52 @@ impl StaticGrid {
 
 #[cfg(feature = "test-fixtures")]
 impl StaticGrid {
+    pub fn catch_up_fixture(&mut self, index: usize) -> core::Result<[f64; 2]> {
+        let binding = if index == 0 {
+            self.primary
+        } else {
+            self.field().peers[index - 1].0
+        };
+        let (mut kernel, _) = self.access.get_mut(&mut self.world);
+        kernel.physics_for(binding, |phase| Ok(phase.catch_up_scales()))
+    }
+
+    pub fn team_drift_fixture(
+        &mut self,
+        index: usize,
+        pending: f64,
+        slot: Option<f64>,
+    ) -> core::Result<()> {
+        let binding = if index == 0 {
+            self.primary
+        } else {
+            self.field()
+                .peers
+                .get(index - 1)
+                .ok_or("Unknown grid car")?
+                .0
+        };
+        let (mut kernel, _) = self.access.get_mut(&mut self.world);
+        kernel.physics_for(binding, |phase| {
+            phase.team_drift_fixture(pending, slot);
+            Ok(())
+        })
+    }
+
+    pub fn team_duration_fixture(&mut self, index: usize) -> core::Result<(f64, Option<u32>)> {
+        let binding = if index == 0 {
+            self.primary
+        } else {
+            self.field()
+                .peers
+                .get(index - 1)
+                .ok_or("Unknown grid car")?
+                .0
+        };
+        let (mut kernel, _) = self.access.get_mut(&mut self.world);
+        kernel.physics_for(binding, |phase| Ok(phase.team_duration_fixture()))
+    }
+
     pub fn draft_scale_fixture(&mut self, index: usize) -> core::Result<f64> {
         let binding = if index == 0 {
             self.primary
@@ -711,6 +804,8 @@ impl RaceField {
                 } else {
                     Vec::new()
                 },
+                team_nitro: None,
+                catch_up: false,
                 contacts: None,
                 events: Vec::new(),
                 finishers: Vec::with_capacity(grid_slots.len()),
@@ -769,6 +864,22 @@ impl RaceField {
                 samples[1] += 1;
             }
         }
+        // Sample the same committed route state for every car. No car reads a
+        // leader that has already advanced through this tick.
+        let racing =
+            |i: usize, f: &RolloutFrame| active[i] && f.phase == 2 && f.finish_ms.is_none();
+        let leader = if self.progress.catch_up {
+            self.progress
+                .frames
+                .iter()
+                .enumerate()
+                .filter(|(i, f)| racing(*i, f))
+                .map(|(_, f)| f.continuous_distance)
+                .filter(|d| d.is_finite())
+                .reduce(f64::max)
+        } else {
+            None
+        };
         let drafts = if self.progress.drafts.is_empty() {
             None
         } else {
@@ -800,6 +911,7 @@ impl RaceField {
         let mut events = Vec::new();
         let mut receivers = [false; 8];
         let mut stunned = [false; 8];
+        let mut team_charges = self.progress.team_nitro.as_ref().map(|_| [0.; 8]);
         let mut bodies: [Option<contact::Snapshot>; 8] = std::array::from_fn(|_| None);
         for (i, ((((binding, life), input), prior), output)) in cars
             .zip(inputs)
@@ -810,6 +922,13 @@ impl RaceField {
             if let Some(outputs) = &drafts {
                 kernel.physics_for(binding, |phase| {
                     phase.set_draft_scale(outputs[i].scale);
+                    if self.progress.catch_up {
+                        let target = leader.filter(|_| racing(i, prior));
+                        let factors =
+                            openkart_rules::catch_up::catch_up(prior.continuous_distance, target);
+                        // Charging duration has its own policy and stays at the vehicle default.
+                        phase.set_catch_up(factors.drag, factors.steering);
+                    }
                     Ok(())
                 })?;
             }
@@ -857,6 +976,17 @@ impl RaceField {
                     self.slots[i],
                     prior.wrong_way,
                 );
+                if let Some(charges) = &mut team_charges {
+                    let charge = driver.with_kernel(k).consume_team_charge()?;
+                    if eligible
+                        && frame.phase == 2
+                        && frame.finish_ms.is_none()
+                        && !frame.reset_kart_action
+                        && driver.reset_phase == 0.
+                    {
+                        charges[i] = charge;
+                    }
+                }
                 if i == 0 {
                     native = Some(result);
                 }
@@ -888,6 +1018,24 @@ impl RaceField {
                     output.finish_ms.is_some(),
                 )?;
             }
+        }
+        if let (Some(teams), Some(charges)) = (&mut self.progress.team_nitro, team_charges) {
+            let cars = std::iter::once((primary, &mut *first))
+                .chain(
+                    self.peers
+                        .iter_mut()
+                        .map(|(binding, life)| (*binding, life)),
+                )
+                .zip(&self.staging)
+                .enumerate()
+                .map(|(i, ((binding, life), frame))| {
+                    (
+                        binding,
+                        active[i] && frame.phase == 2 && frame.finish_ms.is_none(),
+                        life,
+                    )
+                });
+            teams.publish(kernel, cars, charges)?;
         }
         let mut contact_sources = None;
         if let Some(contacts) = &mut self.progress.contacts {
@@ -1257,6 +1405,9 @@ impl RaceField {
         }
         if control.kind == ControlKind::Restart {
             self.progress.drafts.fill(draft::Car::default());
+            if let Some(team) = &mut self.progress.team_nitro {
+                team.pools.fill(0.);
+            }
             self.progress.request = 0;
             self.progress.events.clear();
             self.progress.finishers.clear();

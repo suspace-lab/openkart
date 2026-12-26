@@ -715,7 +715,7 @@ pub(super) fn runtime_obstacles_allowed(mode: &str, legacy: bool) -> bool {
     if legacy {
         mode == "time-attack"
     } else {
-        ["time-attack", "challenger", "school-speed"].contains(&mode)
+        super::item_grid(mode) || ["time-attack", "challenger", "school-speed"].contains(&mode)
     }
 }
 

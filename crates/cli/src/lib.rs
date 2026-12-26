@@ -1121,7 +1121,11 @@ fn launch_race(
         request.ghost = openkart_runtime::GhostMode::Off;
         args.records = Some(RecordMode::Off);
     }
-    let mode = ensure_supported_mode(request.mode)?;
+    let mode = if let Some((rules, _, _)) = &room_rules {
+        rules.mode()
+    } else {
+        ensure_supported_mode(request.mode)?
+    };
     if args.local_player && mode != preflight::LOCAL_MODE {
         return Err(format!(
             "--local-player requires --mode {} (resolved {}). Both drivers use one loadout.",

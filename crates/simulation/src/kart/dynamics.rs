@@ -503,9 +503,15 @@ impl Kart {
             && self.values[kart_word::TEAM_BOOSTER] != 0.0
             && !(self.n(RuntimeField::PendingGauge) <= 0.0)
         {
+            let pending = self.n(RuntimeField::PendingGauge);
             self.set(
                 RuntimeField::TeamGaugeCharge,
-                self.n(RuntimeField::PendingGauge),
+                if self.values[kart_word::EXTERNAL_TEAM_GAUGE] != 0. {
+                    // Several drift windows can close in one committed step.
+                    f(self.n(RuntimeField::TeamGaugeCharge) + pending)
+                } else {
+                    pending
+                },
             );
         }
         self.set(

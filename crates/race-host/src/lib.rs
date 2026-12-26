@@ -64,7 +64,7 @@ pub use options::{
 pub use host::session::{RolloutSession, RolloutSnapshot};
 #[cfg(feature = "perf-timing")]
 pub use openkart_race_engine::perf_timing;
-pub use openkart_race_engine::RolloutFrame;
+pub use openkart_race_engine::{RolloutFrame, TeamNitroFrame};
 
 pub type HeadlessSession = NativeSession<openkart_race_engine::HeadlessRaceHost>;
 use openkart_race_engine::HeadlessRaceHost;
@@ -473,6 +473,18 @@ pub struct RaceOptions {
 }
 
 impl RaceOptions {
+    fn validate_selection(&self, records: &Records) -> Result<(), String> {
+        // Only ephemeral room drivers can use multiplayer modes. Standalone
+        // loaders and ghost playback retain their own mode restrictions.
+        if (self.mode.is_grid_speed() || self.mode.is_item())
+            && self.ghost == GhostMode::Off
+            && matches!(records, Records::Disabled)
+        {
+            return Ok(());
+        }
+        ensure_supported_runtime_mode(self.mode).map(|_| ())
+    }
+
     pub fn new(laps: u32) -> Self {
         Self {
             laps,
@@ -575,6 +587,8 @@ pub struct Summary {
     /// Confirmed team standings, only for a settled team race.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub team_scores: Vec<TeamScore>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub winning_team: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub story: Option<story::Report>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -890,7 +904,7 @@ impl Race {
         training: bool,
         grid_track: Option<&mut Option<VisualAsset>>,
     ) -> Result<Self, String> {
-        ensure_supported_runtime_mode(options.mode)?;
+        options.validate_selection(&pack.records)?;
         // Reject an invalid challenge before opening the pack. Reuse the same
         // decoded recording for admission once the course identity is known.
         let explicit_playback = options.explicit_playback()?;
@@ -1910,17 +1924,19 @@ impl Race {
         } else {
             obs.lap.saturating_sub(1).min(self.laps)
         };
+        #[cfg(not(feature = "desktop"))]
+        let team_scores = Vec::new();
+        #[cfg(feature = "desktop")]
+        let team_scores = self
+            .feed
+            .as_ref()
+            .filter(|_| self.ranks.is_some())
+            .map(|feed| feed.status.scores.clone())
+            .unwrap_or_default();
         Summary {
             ranks: self.ranks.clone(),
-            #[cfg(not(feature = "desktop"))]
-            team_scores: Vec::new(),
-            #[cfg(feature = "desktop")]
-            team_scores: self
-                .feed
-                .as_ref()
-                .filter(|_| self.ranks.is_some())
-                .map(|feed| feed.status.scores.clone())
-                .unwrap_or_default(),
+            winning_team: TeamScore::winner(&team_scores),
+            team_scores,
             story: self.story.as_ref().map(|m| m.report.clone()),
             recording: self.export_status,
             origin: self.origin,
@@ -2380,6 +2396,7 @@ mod tests {
         let summary = Summary {
             ranks: None,
             team_scores: Vec::new(),
+            winning_team: None,
             story: None,
             recording: None,
             origin: Default::default(),

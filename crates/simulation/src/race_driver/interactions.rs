@@ -502,6 +502,33 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         }
         Ok(())
     }
+    /// Bind the kart to the committed field's targets before its first frame.
+    pub fn enable_team_nitro(&mut self) -> Result<()> {
+        let initial = &mut Arc::make_mut(&mut self.driver.initial).values;
+        let duration = initial[kart_word::TEAM_BOOSTER_TIME];
+        let duration = if duration == 0. {
+            // A vehicle without a separate team duration uses its normal boost time.
+            initial[kart_word::NORMAL_BOOSTER_TIME]
+        } else {
+            duration
+        };
+        let settings = [
+            (kart_word::TEAM_BOOSTER_TIME, duration),
+            (kart_word::TEAM_BOOSTER, 1.),
+            (kart_word::EXTERNAL_TEAM_GAUGE, 1.),
+        ];
+        self.kernel.physics(|phase| {
+            for (field, value) in settings {
+                phase.values_mut()[field] = value;
+            }
+            Ok(())
+        })?;
+        for (field, value) in settings {
+            initial[field] = value;
+        }
+        Ok(())
+    }
+
     pub fn enqueue_team_target(&mut self, target: f64) -> Result<()> {
         if self.values(kart_word::EXTERNAL_TEAM_GAUGE, 1)?[0] != 0.
             && target.is_finite()

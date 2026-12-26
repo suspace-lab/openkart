@@ -708,3 +708,9 @@ cargo test --locked -p openkart-rules -p openkart-race-host -p openkart-simulati
 - 两者在 RaceMotionLocked 或 FullPhysicsBypass 时均拒绝。超级盾牌另要求物理状态为 0 或 18 且前进输入严格大于零。警灯跳过这两项检查。
 - 成功时写入状态 3，BOOST_DURATION 与 StateRemainingMs 均为 3000，BOOST_SECONDS 为 3，清除 DualActiveSpeedLocked。旧方法本身没有发布 HUD 事件或累加氮气、充能使用次数。
 - 后续若对齐 P3563，应先复核调用方是否另行处理时长、按键判定和计数，再决定是否调整正式路径。旧代码中的固定时长不作为本次玩法变更依据。
+
+## C3　直连道具房间
+
+- [房间选择](../../crates/direct/src/room.rs)先确定个人或组队道具模式，[加载器](../../crates/race-host/src/host/bootstrap.rs)选择道具赛道内容、起跑和受击恢复配置。[比赛](../../crates/race-host/src/world_session/items.rs)按席位装配参数和道具表。两种道具房均使用道具库存，不启用竞速追赶和团队氮气。
+- [魔王与新魔王](../../crates/rules/src/race_items/devil.rs)在本步合法施放都登记后确定本步新效果的接收者。项目规定同一步合法发动的天使优先保护同队车手，不追溯已在途的魔王。取消、受击锁和未到可用时刻不会产生保护。友伤按各道具现有规则处理，详见[道具模式](../gameplay/item-mode.zh-CN.md)。
+- [结算](../../crates/race-host/src/world_session/teams.rs)取首位完赛者所属队，未完赛不产生胜队。判胜和同一步施放顺序均为项目裁决，未获原服实测确认。

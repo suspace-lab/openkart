@@ -69,7 +69,6 @@ fn compile(
     laps: Option<u32>,
     options: &mut RaceOptions,
 ) -> Result<(RaceInputs, [f64; 12], RaceIdentity), openkart_content::Error> {
-    ensure_supported_runtime_mode(options.mode).map_err(invalid_selection)?;
     options.era = options.speed.driving_era(options.era);
     if options.speed != SpeedGrade::Standard
         || options.era != SpeedGrade::Standard.driving_era(Era::Auto)
@@ -112,6 +111,7 @@ pub(crate) fn replay_inputs(
     };
     let ([track, kart, character], mut options) =
         replay.qualified_selection().map_err(chase_error)?;
+    ensure_supported_runtime_mode(options.mode).map_err(chase_error)?;
     let (inputs, _, identity) = compile(
         collection,
         Some(&track),
@@ -144,7 +144,14 @@ impl PreparedRace {
         display: bool,
     ) -> Result<Self, String> {
         let collection = Collection::open(root).map_err(|e| e.to_string())?;
-        Self::static_driver(&collection, track, kart, character, display)
+        Self::static_driver(
+            &collection,
+            track,
+            kart,
+            character,
+            display,
+            RaceMode::TimeAttack,
+        )
     }
 
     /// Keep all selections in one admission pass on the same catalog.
@@ -154,9 +161,20 @@ impl PreparedRace {
         kart: &str,
         character: &str,
         display: bool,
+        mode: RaceMode,
     ) -> Result<Self, String> {
-        let race =
-            Race::prepare_content(collection, Some(track), Some(kart), Some(character), None)?;
+        let race = Race::prepare_static(
+            collection,
+            Some(track),
+            Some(kart),
+            Some(character),
+            None,
+            RaceOptions {
+                mode,
+                ..RaceOptions::new(1)
+            },
+            Records::Disabled,
+        )?;
         #[cfg(feature = "desktop")]
         let race = if display {
             race.with_content_scene(collection)?
@@ -262,6 +280,9 @@ impl Race {
         mut options: RaceOptions,
         records: Records,
     ) -> Result<Self, openkart_content::Error> {
+        options
+            .validate_selection(&records)
+            .map_err(invalid_selection)?;
         let (inputs, road, identity) =
             compile(collection, track, kart, character, laps, &mut options)?;
         let race = Self::assemble(RaceBuild {

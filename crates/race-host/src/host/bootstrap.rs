@@ -1692,7 +1692,7 @@ fn configure_race_kart(
     let driving_grade = driving_identity.driving_grade;
     let kart_id = kart_root.rsplit('/').next().unwrap_or(kart_root);
     let mut presentation = vehicle::presentation(&param_tree)?;
-    if matches!(mode, RaceMode::TimeAttack | RaceMode::InfiniteBoost) {
+    {
         let fixed_plate_id = equipment.map_or(meta.fixed_plate_id, |row| row.fixed_plate_id);
         if let Some(id) = fixed_plate_id.filter(|id| *id != 0) {
             presentation["fixedPlateModel"] =
@@ -1717,8 +1717,7 @@ fn configure_race_kart(
     }
     let (baseline_channel, baseline_speed) = speed.baseline_channel_in(client.region());
     let stock = stock_era(era, resource_version, driving_identity)?;
-    let solo_speed = matches!(mode, RaceMode::TimeAttack | RaceMode::InfiniteBoost);
-    let p3563_launcher = client.launcher_calibration(mode);
+    let p3563_launcher = client.is_p3563();
     let resolved = parameters::apply_for_era(
         "staticDriverParameters",
         &json!({
@@ -1781,7 +1780,7 @@ fn configure_race_kart(
         && equipment.is_none()
         && (stock_exceed == Some(5.)
             || (stock_exceed == Some(4.)
-                && mode == RaceMode::TimeAttack
+                && mode != RaceMode::InfiniteBoost
                 && kart_id.eq_ignore_ascii_case("keraunosXUN")))
     {
         kart_item_identity(client, kart_id)?
@@ -1798,7 +1797,7 @@ fn configure_race_kart(
     let body = &param_tree["body"];
     let body_attrs = &body["attributes"];
     let mut build = equipment.map(|row| row.build.clone());
-    if solo_speed {
+    {
         // P2626 stock specs already include the factory values.
         if let Some((item_id, model)) = kart_identity.filter(|_| {
             build.is_none() && resource_version != "p2626" && resource_version != "p872"
@@ -1847,7 +1846,7 @@ fn configure_race_kart(
         if spec["defaultExceedType"].as_f64() != stock_exceed {
             presentation["defaultExceedType"] = spec["defaultExceedType"].clone();
         }
-        if let Some(wave) = equipment.exceed_wave.as_deref().filter(|_| solo_speed) {
+        if let Some(wave) = equipment.exceed_wave.as_deref() {
             presentation["exceedWaveType"] = wave.into();
         }
     }
@@ -1989,7 +1988,7 @@ fn kart_configuration_words(
         0.0
     };
     a[332] = 0.0; // EXTERNAL_TEAM_GAUGE
-    a[333] = 0.0; // TEAM_BOOSTER_DIRECT (no supported team mode)
+    a[333] = 0.0; // TEAM_BOOSTER_DIRECT (room grants come from the team pool)
     a[335] = if !mapped["airborneDriftRequest"].as_bool().unwrap_or(true) {
         1.0
     } else {
@@ -2269,8 +2268,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(&[]);
+    // Both speed grids use the shared course profile, including its moving obstacles.
     let mode_tag = match mode {
-        RaceMode::ItemSolo | RaceMode::ItemTeam => "item",
+        RaceMode::ItemSolo => "item-individual",
+        RaceMode::ItemTeam => "item-team",
         _ => "time-attack",
     };
     let features = prepared(&cache.features, || {
@@ -2309,11 +2310,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let map_item_count = if mode_tag == "item" {
-        features["mapItems"].as_u64().unwrap_or(0) as usize
-    } else {
-        map_item_descriptors.len()
-    };
+    // Authored cubes belong to the room's RaceItems layout. Only actual
+    // map hazards reserve rows in the simulation upload.
+    let map_item_count = map_item_descriptors.len();
     let deferred_triangles = collision_summary["deferredTriangles"]
         .as_array()
         .map(Vec::as_slice)
@@ -2704,8 +2703,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         .then(|| openkart_race_hud::tachometer::nine_face_textures(tachometer_name))
         .flatten();
     let ([raw_half_width, raw_half_length], raw_height) = kart_graph_footprint(kart_graph, &spec);
-    let team_mode = matches!(mode, RaceMode::SpeedTeam | RaceMode::ItemTeam);
-    let solo_speed = matches!(mode, RaceMode::TimeAttack | RaceMode::InfiniteBoost);
+    let team_mode = mode == RaceMode::SpeedTeam;
 
     // 4. Begin simulation session and upload collision, road table, route, and kart state.
     let session = engine.simulation_begin().map_err(|err| err.to_string())?;
@@ -2793,7 +2791,6 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let mut matrix_only = matrix_only;
     let map_items: Vec<_> = map_item_descriptors
         .iter()
-        .filter(|_| mode_tag != "item")
         .map(|descriptor| super::map_items::load(engine, session, client, descriptor))
         .collect();
     for (descriptor, item) in map_item_descriptors.iter().zip(&map_items) {
@@ -3222,7 +3219,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     // 5. Populate authentic Kart physics values[0..512] and flags[0..36].
     let (mut a, flags) = kart_configuration_words(
         &spec,
-        mode_tag == "item" || story.is_some_and(|(_, items)| items),
+        mode.is_item() || story.is_some_and(|(_, items)| items),
         &mapped,
         driver_options.motorcycle,
         team_mode,
@@ -3449,7 +3446,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         modern_layout && mapped["dualBoosterEnabled"] == true,
         kart_id,
         kart_identity.as_ref().map(|(id, _)| *id),
-        solo_speed && json_f64(&spec["dualBoosterSetAuto"], 0.) != 0.,
+        json_f64(&spec["dualBoosterSetAuto"], 0.) != 0.,
         true, // Captured desktop speed-race option.
     );
     let mut packet = Vec::with_capacity(43 + (rail_rows.len() + event_row_count) * 5);
@@ -4265,6 +4262,12 @@ mod tests {
             baseline: 3000.0,
             changed: 4000.0,
             probe: DrivingProbe::NormalBoost,
+        },
+        DrivingSensitivityCase {
+            field: "teamBoosterTime",
+            baseline: 3000.0,
+            changed: 4000.0,
+            probe: DrivingProbe::TeamBoost,
         },
         DrivingSensitivityCase {
             field: "rearGripFactor",

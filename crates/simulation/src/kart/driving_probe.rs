@@ -21,6 +21,7 @@ pub enum DrivingProbe {
     LandingRecovery,
     StartBoost,
     NormalBoost,
+    TeamBoost,
     DriftBoostWindow,
     BoostAcceleration,
     TransformAcceleration,
@@ -213,9 +214,11 @@ pub fn simulate_driving_probe(values: &[f64; LEN], probe: DrivingProbe) -> f64 {
             let speed = step_longitudinal(&mut kart, 10);
             speed + kart.n(RuntimeField::StateRemainingMs) * 0.000001
         }
-        DrivingProbe::NormalBoost => {
+        DrivingProbe::NormalBoost | DrivingProbe::TeamBoost => {
+            let team = matches!(probe, DrivingProbe::TeamBoost);
             kart.values[kart_word::SPEED_SLOT_COUNT] = 2.0;
-            kart.values[kart_word::SPEED_SLOTS] = 6.0;
+            kart.values[kart_word::TEAM_BOOSTER] = f64::from(u8::from(team));
+            kart.values[kart_word::SPEED_SLOTS] = if team { 14. } else { 6. };
             kart.normal_booster(false);
             let speed = step_longitudinal(&mut kart, 10);
             speed + kart.n(RuntimeField::StateRemainingMs) * 0.000001

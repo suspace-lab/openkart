@@ -154,6 +154,20 @@ pub(super) fn admit_object<'a>(
                 reason: "training-item-factory-omission",
             },
         ),
+        // Only actual course markers are consumed by the room pickup loader.
+        // A movable with a similar name still needs its own admission rule.
+        "ToItemCube" if super::item_grid(mode) => record(
+            base,
+            Rule {
+                producer: "TrackContainer ToItemCube placement",
+                consumer: "RaceItems grid layout or explicit room layout override".into(),
+                owner: "race item field",
+                lifecycle: "setup, pickup, respawn, teardown",
+                order: "after vehicle movement and contacts",
+                decision: Decision::Admit,
+                reason: "room-item-cube",
+            },
+        ),
         "ToItemCube" => cube(base, mode),
         "ToLucci" => {
             if mode == "speed-individual" && coins {
@@ -169,6 +183,8 @@ pub(super) fn admit_object<'a>(
                         reason: "lte-coin-runtime-admitted",
                     },
                 )
+            } else if super::item_grid(mode) {
+                omitted(base, "room-coin-omission")
             } else if mode == "time-attack" {
                 omitted(base, "time-attack-coin-omission")
             } else {
@@ -177,6 +193,7 @@ pub(super) fn admit_object<'a>(
         }
         "ToMesh" | "ToEventMesh" => blocked(base, "mesh-occurrence-drift"),
         "ToMovableObject" => {
+            let shared = super::shared_course(mode);
             let kind = occurrence.movable_type();
             if omits(mode) && occurrence.only_item() && !(kind == "mineHidden" && map_item) {
                 return Ok(omitted(base, "only-item-game-loader-omission"));
@@ -223,7 +240,7 @@ pub(super) fn admit_object<'a>(
                         blocked(base, "movable-consumer-unclosed")
                     }
                 }
-                "mineHidden" if map_item && (omits(mode) || mode == "item") => record(
+                "mineHidden" if map_item && (omits(mode) || mode == "item" || super::item_grid(mode)) => record(
                     base,
                     Rule {
                         producer: "TRACKDATA ToMovableObject mineHidden record and authored hidden-mine profile",

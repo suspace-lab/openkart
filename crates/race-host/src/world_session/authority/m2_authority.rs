@@ -32,6 +32,131 @@ pub(super) fn neutral(race: RaceId, step: u64, participant: u64) -> StepInput {
 }
 
 #[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn team_nitro_shares_real_kart_slots_and_restores_committed_gauge() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut p = PreparedRace::load(
+        data.as_ref(),
+        "village_R01",
+        "dragonSaberX",
+        "bazzi",
+        crate::RaceOptions {
+            mode: crate::RaceMode::SpeedTeam,
+            ..crate::RaceOptions::new(1)
+        },
+        crate::Region::Cn,
+    )?;
+    let mut race = p.authority(roster(3).with_teams(vec![1, 2, 1])?, POLICY, LIMITS)?;
+    let manifest = race.manifest().clone();
+    race.begin_loading(0)?;
+    for id in 1..=3 {
+        race.loaded(1, RACE, ParticipantId(id), &manifest)?;
+    }
+    for tick in 0..210 {
+        race.advance(RACE, tick + 2, &[1, 2, 3].map(|id| neutral(RACE, tick, id)))?;
+    }
+    assert!(race
+        .frames()
+        .iter()
+        .all(|f| f.phase == 2 && f.team_nitro.is_some()));
+    let batch = |tick: u64, boost: Option<bool>| -> Result<Vec<StepInput>, String> {
+        (1..=3)
+            .map(|id| {
+                let mut edges = Vec::new();
+                if tick == 210 {
+                    edges.push(crate::InputEdge {
+                        action: crate::action::FORWARD,
+                        down: true,
+                    });
+                }
+                if id == 3 {
+                    if let Some(down) = boost {
+                        edges.push(crate::InputEdge {
+                            action: crate::action::BOOST,
+                            down,
+                        });
+                    }
+                }
+                StepInput::from_edges(
+                    RACE,
+                    ParticipantId(id),
+                    tick,
+                    tick,
+                    Action {
+                        forward: true,
+                        boost: id == 3 && boost == Some(true),
+                        ..Action::default()
+                    },
+                    &edges,
+                )
+                .map_err(String::from)
+            })
+            .collect()
+    };
+
+    // Exercise raw drift settlements on both sides of an opposing grid slot.
+    // The post-physics field write must be part of forecast rollback.
+    for (index, pending) in [1000., 0., 1000.].into_iter().enumerate() {
+        race.world
+            .grid
+            .team_drift_fixture(index, pending, Some(6.))?;
+    }
+    let inputs = batch(210, None)?;
+    let saved = race.checkpoint()?;
+    let original = race.frames().to_vec();
+    let predicted = race.forecast(&[inputs.clone()], ParticipantId(3))?.0;
+    assert_eq!(race.frames(), original);
+    assert_eq!(race.team_nitro_pools(), Some(&[0.; 8]));
+    race.advance(RACE, 212, &inputs)?;
+    assert_eq!(race.frames()[2], predicted[0]);
+    assert_eq!(race.team_nitro_pools().unwrap()[..2], [0.25, 0.]);
+    let committed = race.frames().to_vec();
+    race.restore(&saved)?;
+    race.advance(RACE, 212, &inputs)?;
+    assert_eq!(race.frames(), committed);
+    assert_eq!(race.team_nitro_pools().unwrap()[0], 0.25);
+
+    // A single teammate can finish the charge. The other receives the same
+    // target even though they contributed nothing during this step.
+    race.world.grid.team_drift_fixture(0, 6800., None)?;
+    race.advance(RACE, 213, &batch(211, None)?)?;
+    assert_eq!(race.team_nitro_pools(), Some(&[0.; 8]));
+    let mut tick = 212;
+    while race.frames()[2].slots[0] != 14. && tick < 350 {
+        race.advance(RACE, tick + 2, &batch(tick, None)?)?;
+        tick += 1;
+    }
+    assert_eq!(race.frames()[0].slots[0], 14.);
+    assert_eq!(race.frames()[1].slots[0], 6.);
+    assert_eq!(race.frames()[2].slots[0], 14.);
+    assert_eq!(race.frames()[2].team_nitro, race.frames()[0].team_nitro);
+    assert_eq!(race.frames()[1].team_nitro, Some(Default::default()));
+    let full_at = race.frames()[2].team_nitro.unwrap().settled_at_ms;
+    assert!(full_at > 0 && race.frames()[2].slot_disabled[0]);
+    race.advance(RACE, tick + 2, &batch(tick, Some(true))?)?;
+    assert_eq!(race.frames()[2].slots[0], 14.);
+    assert_ne!(race.frames()[2].booster_state, 4);
+    tick += 1;
+    race.advance(RACE, tick + 2, &batch(tick, Some(false))?)?;
+    tick += 1;
+    while race.frames()[2].slot_disabled[0] && tick < 450 {
+        race.advance(RACE, tick + 2, &batch(tick, None)?)?;
+        tick += 1;
+    }
+    let time = race.frames()[2].time_ms as u32;
+    assert!((full_at + 1000..full_at + 1000 + crate::TICK_MS).contains(&time));
+    assert!(!race.frames()[2].slot_disabled[0]);
+    race.advance(RACE, tick + 2, &batch(tick, Some(true))?)?;
+    assert_ne!(race.frames()[2].slots[0], 14.);
+    assert_eq!(race.frames()[2].booster_state, 4);
+    let (time, event) = race.world.grid.team_duration_fixture(2)?;
+    assert!(time > 0.);
+    assert_eq!(event, Some(time as u32));
+    assert_eq!(race.frames()[0].slots[0], 14.);
+    Ok(())
+}
+
+#[test]
 fn receipts_are_unique_and_reject_conflicts() {
     let manifest = Manifest {
         roster: roster(2),
@@ -596,8 +721,20 @@ fn mixed_grid_matches_each_vehicle_and_restores() -> Result<(), String> {
 #[ignore = "requires P3563 and isolated ghost storage"]
 fn grid_slipstream_in_speed_and_item_rooms_with_and_without_teams() -> Result<(), String> {
     use crate::{action, InputEdge};
-    let mut prepared = load("village_R01")?;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     for (items, teams) in [(false, false), (false, true), (true, false), (true, true)] {
+        let options = crate::RaceOptions {
+            mode: crate::RaceMode::grid(items, teams),
+            ..crate::RaceOptions::new(1)
+        };
+        let mut prepared = PreparedRace::load(
+            data.as_ref(),
+            "village_R01",
+            "dragonSaberX",
+            "bazzi",
+            options.clone(),
+            crate::Region::Cn,
+        )?;
         // Slot 1 leads both its teammate and an opponent. The two followers
         // execute on opposite sides of the leader in grid order.
         let roster = if teams {
@@ -615,7 +752,7 @@ fn grid_slipstream_in_speed_and_item_rooms_with_and_without_teams() -> Result<()
                     "village_R01",
                     kart,
                     "bazzi",
-                    crate::RaceOptions::new(1),
+                    options.clone(),
                     crate::Region::Cn,
                 )
             });
@@ -627,6 +764,7 @@ fn grid_slipstream_in_speed_and_item_rooms_with_and_without_teams() -> Result<()
             a.enable_items(23, vec![[1e5; 3]])?;
         }
         let manifest = a.manifest().clone();
+        assert_eq!(manifest.rules.mode, options.mode);
         assert!(manifest.rules.kart_draft && manifest.requires_baselines());
         assert_eq!(manifest.rules.teams.is_some(), teams);
         assert_eq!(manifest.rules.items.is_some(), items);
@@ -668,6 +806,7 @@ fn grid_slipstream_in_speed_and_item_rooms_with_and_without_teams() -> Result<()
             Ok::<_, String>(inputs)
         };
         let step = |a: &mut Authority, tick: u64, gap: f64| -> Result<(), String> {
+            let distances = [0, 1, 2].map(|i| a.frames()[i].continuous_distance);
             let inputs = batch(tick)?;
             for i in 0..3 {
                 let position = std::array::from_fn(|k| {
@@ -689,6 +828,15 @@ fn grid_slipstream_in_speed_and_item_rooms_with_and_without_teams() -> Result<()
                 None
             };
             a.advance(RACE, 2 + tick, &inputs)?;
+            for (i, distance) in distances.into_iter().enumerate() {
+                let scales = a.world.grid.catch_up_fixture(i)?;
+                if items {
+                    assert_eq!(scales, [1.; 2]);
+                } else {
+                    let expected = openkart_rules::catch_up::catch_up(distance, distances);
+                    assert_eq!(scales, [expected.drag, expected.steering].map(f64::from));
+                }
+            }
             if let Some(predicted) = predicted {
                 assert_eq!(a.frames()[0], predicted, "tick={tick} gap={gap}");
             }
@@ -736,6 +884,10 @@ fn grid_slipstream_in_speed_and_item_rooms_with_and_without_teams() -> Result<()
                     "items={items} teams={teams} tick={tick} slot={i}"
                 );
             }
+        }
+        if !items {
+            assert!(a.world.grid.catch_up_fixture(0)?[0] < 1.);
+            assert_eq!(a.world.grid.catch_up_fixture(1)?, [1.; 2]);
         }
         assert!(a.world.request_reset(ParticipantId(1))?);
         assert_eq!(a.world.grid.draft_scale_fixture(0)?, 1.);

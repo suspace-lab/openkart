@@ -1,25 +1,10 @@
 //! Full display state for courses and rules that preclude single-car replay.
 use super::*;
-use openkart_race_host::{items, TeamScore};
+use openkart_race_host::items;
 
 /// Any of these rules makes the static single-driver replay contract inapplicable.
 pub fn requires_baselines(m: &Manifest) -> bool {
     m.requires_baselines()
-}
-#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
-pub struct Score {
-    pub team_id: u8,
-    pub points: u8,
-    pub best_rank: Option<u8>,
-}
-impl From<&TeamScore> for Score {
-    fn from(s: &TeamScore) -> Self {
-        Self {
-            team_id: s.team_id,
-            points: s.points,
-            best_rank: s.best_rank,
-        }
-    }
 }
 pub use items::Item as Prize;
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -70,7 +55,10 @@ pub struct Items {
 pub struct World {
     pub ranked: Vec<Event>,
     pub teams: Option<Vec<u8>>,
-    pub scores: Vec<Score>,
+    /// One authoritative input accumulator per team ID, in 1..=8 order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_nitro_pools: Option<[f32; 8]>,
+    pub scores: Vec<TeamScore>,
     pub items: Option<Items>,
     pub contacts: Vec<(u64, [u8; 2])>,
 }
@@ -79,12 +67,8 @@ impl World {
         Self {
             ranked: a.finishers().iter().map(Event::from).collect(),
             teams: a.manifest().roster.teams().map(<[u8]>::to_vec),
-            scores: a
-                .team_scores()
-                .expect("validated authority ranks")
-                .iter()
-                .map(Score::from)
-                .collect(),
+            team_nitro_pools: a.team_nitro_pools().copied(),
+            scores: a.team_scores().expect("validated authority ranks"),
             contacts: a.contact_events().iter().map(|e| (e.id, e.slots)).collect(),
             items: a.items().map(|s| Items {
                 view: s.presentation(),

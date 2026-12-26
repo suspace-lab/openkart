@@ -192,6 +192,7 @@ impl DriverObservation {
 }
 
 /// Each driver shares its immutable starting state with its checkpoints.
+#[derive(Clone)]
 struct InitialState {
     values: [f64; 512],
     flags: [u8; crate::kart::FLAG_LEN],

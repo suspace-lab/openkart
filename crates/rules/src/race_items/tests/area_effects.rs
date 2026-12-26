@@ -33,6 +33,9 @@ fn cloud_screen_is_a_local_segment_event_independent_of_set() -> Result<(), Stri
         def.duration.insert("set", 10000);
         let mut game = ItemState::new(3, 0, 42);
         let mut cars = field();
+        cars[0].team = Some(1);
+        cars[1].team = Some(1);
+        cars[2].team = Some(2);
         cars[1].pressed = true;
         game.cars[1].slot = Some(item);
         game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
@@ -212,6 +215,63 @@ fn emp_reaches_the_owner_and_active_teammates_only() -> Result<(), String> {
         assert_eq!(game.cars[1].emp_until > 94, active);
         assert_eq!(game.cars[2].emp_until, 0);
     }
+    Ok(())
+}
+
+#[test]
+fn team_blast_can_hit_caster_and_teammate() -> Result<(), String> {
+    for item in [Item::WaterBomb, Item::TimeBomb] {
+        let rules = test_rules(item);
+        let mut cars = [racer(0, 20.), racer(1, 20.5), racer(2, 21.)];
+        for (car, team) in cars.iter_mut().zip([1, 1, 2]) {
+            car.team = Some(team);
+        }
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[0].slot = Some(item);
+        cars[0].pressed = true;
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[0].pressed = false;
+        game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        assert_eq!(
+            game.events
+                .iter()
+                .filter(|event| event.item == item && event.outcome == Outcome::Hit)
+                .map(|event| event.target)
+                .collect::<Vec<_>>(),
+            [0, 1, 2],
+            "{item:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn team_area_ufo_can_slow_a_teammate_near_the_enemy_target() -> Result<(), String> {
+    let item = Item::AreaUfo;
+    let mut rules = test_rules(item);
+    rules
+        .defs
+        .get_mut(item.name())
+        .unwrap()
+        .duration
+        .insert("area", 1000);
+    let mut cars = [racer(0, 0.), racer(1, 21.), racer(2, 22.)];
+    for (car, team) in cars.iter_mut().zip([1, 1, 2]) {
+        car.team = Some(team);
+    }
+    let mut game = ItemState::new(3, 0, 42);
+    game.cars[0].slot = Some(item);
+    cars[0].pressed = true;
+    game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+    assert_eq!(game.casts[0].target, 2);
+    cars[0].pressed = false;
+    game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+    assert!(game
+        .casts
+        .iter()
+        .any(|c| c.target == 1 && c.phase == "area"));
+    assert!(game.casts.iter().any(|c| c.target == 2 && c.phase == "hit"));
+    assert!(!game.casts.iter().any(|c| c.target == 0));
     Ok(())
 }
 

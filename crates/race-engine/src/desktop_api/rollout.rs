@@ -60,6 +60,13 @@ impl KartMotion {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TeamNitroFrame {
+    /// The displayed kart gauge moves toward its team's queued targets.
+    pub ratio: f64,
+    pub settled_at_ms: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RolloutFrame {
     /// Local presentation only. Never changes a replay or network payload.
     #[serde(skip)]
@@ -71,6 +78,8 @@ pub struct RolloutFrame {
     /// Same-step force and feedback. Trails and timers stay in the grid checkpoint.
     #[serde(default, skip_serializing_if = "DraftOutput::is_idle")]
     pub draft: DraftOutput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_nitro: Option<TeamNitroFrame>,
     #[serde(skip)]
     pub drift_surface: Option<DriftSurface>,
     pub position: [f64; 3],
@@ -221,6 +230,9 @@ impl RolloutFrame {
     pub fn valid_presentation(&self) -> bool {
         self.slot_count <= 3
             && self.draft.is_valid()
+            && self.team_nitro.is_none_or(|team| {
+                (0. ..=1.).contains(&team.ratio) && f64::from(team.settled_at_ms) <= self.time_ms
+            })
             && [
                 self.best_lap_ms,
                 self.local_distance,
@@ -275,6 +287,12 @@ impl RolloutFrame {
         Self {
             pose_clock: None,
             draft: DraftOutput::default(),
+            team_nitro: physics
+                .team_nitro()
+                .map(|(ratio, settled_at_ms)| TeamNitroFrame {
+                    ratio,
+                    settled_at_ms,
+                }),
             small_boost_ready: physics.driving_feedback().small_boost_ready,
             drift_surface: physics.drift_surface(),
             position: vector(0),

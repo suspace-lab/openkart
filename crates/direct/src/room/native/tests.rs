@@ -77,8 +77,17 @@ fn shared_rider_changes_authoritative_pickup_and_admission() -> Outcome<()> {
     let mut custom: Rules = serde_json::from_str(
         r#"{"rider":{"kart":"waveX","character":"brodi","headBandId":55,"balloonId":1}}"#,
     )?;
+    // Use the same item layout from admission, including for the stock car.
+    let items = ItemRules {
+        seed: 938,
+        boxes: vec![[537.298, 30.199, -638.592]],
+    };
+    custom.items = Some(items.clone());
     let mut grid = start(&custom)?;
-    let mut stock = start(&Rules::default())?;
+    let mut stock = start(&Rules {
+        items: Some(items),
+        ..Default::default()
+    })?;
     let agreement = Agreement::from(grid.manifest());
     assert!(agreement.check(stock.manifest()).is_err());
     custom.rider.as_mut().unwrap().goggle_id = Some(251);
@@ -89,10 +98,7 @@ fn shared_rider_changes_authoritative_pickup_and_admission() -> Outcome<()> {
     // The same first draw under the second grid slot exercises CN kart 1184's
     // guaranteed waterBomb -> snowBomb conversion, without client cosmetics.
     for (g, expected) in [(&mut stock, Prize::WaterBomb), (&mut grid, Prize::SnowBomb)] {
-        // Frames are empty until the first step. Place this box at the
-        // second desert_I01 grid marker before publishing the agreement.
-        let pos = [537.298, 30.199, -638.592];
-        g.enable_items(938, vec![pos])?;
+        assert_eq!(g.manifest().rules.mode, RaceMode::ItemSolo);
         let m = g.manifest().clone();
         g.begin_loading(0)?;
         for car in m.roster.entries() {
@@ -316,6 +322,7 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
             rank: 1,
         }],
         teams: None,
+        team_nitro_pools: None,
         scores: vec![],
         items: None,
         contacts: vec![],
@@ -349,6 +356,7 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
         ranked: vec![],
         dnf: vec![1, 2],
         teams: vec![],
+        winning_team: None,
     };
     sink.receipt(result.clone())?;
     drop(sink);
@@ -428,6 +436,24 @@ fn native_client_and_automatic_driver_agree_through_team_settlement() -> Outcome
         }),
         true,
     )
+}
+
+#[test]
+#[ignore = "P3563 and four QUIC loopback drivers"]
+fn c3_four_seat_team_rooms_rejoin_watch_and_replay() -> Outcome<()> {
+    for items in [false, true] {
+        let mut rules: Rules =
+            serde_json::from_str(r#"{"riders":[{},{},{},{}],"teams":[1,1,2,2],"contact":true}"#)?;
+        if items {
+            rules.riders.as_mut().unwrap()[0].kart = Some("DolphintubeXUN".into());
+            rules.items = Some(ItemRules {
+                seed: 42,
+                boxes: vec![[100_000.; 3]],
+            });
+        }
+        check_room("village_R01", Some(rules), false)?;
+    }
+    Ok(())
 }
 
 struct Scratch(PathBuf);
@@ -542,7 +568,7 @@ fn grid_reader_returns_the_first_failed_selection_in_seat_order() -> Outcome<()>
     let (_scratch, source) = ring_fixture()?;
     let rules: Rules =
         serde_json::from_str(r#"{"riders":[{},{"kart":"missing"},{"character":"missing"}]}"#)?;
-    let expected = GridReader::new(&source, "ring", 1)
+    let expected = GridReader::new(&source, "ring", 1, rules.options())
         .load(&rules.at(1), &source, "ring", false)
         .err()
         .unwrap();
@@ -561,6 +587,25 @@ fn content_eight_drivers_share_the_reload_budget_and_replay() -> Outcome<()> {
     check_room_on("ring", Some(rules), false, source)
 }
 
+fn content_driver(
+    root: &Path,
+    track: &str,
+    kart: &str,
+    character: &str,
+    rules: &Rules,
+) -> Outcome<openkart_race_host::Race> {
+    let collection = openkart_content::Collection::open(root).map_err(|e| e.to_string())?;
+    Ok(openkart_race_host::Race::prepare_static(
+        &collection,
+        Some(track),
+        Some(kart),
+        Some(character),
+        None,
+        rules.options(),
+        openkart_race_host::Records::Disabled,
+    )?)
+}
+
 #[cfg(unix)]
 #[test]
 fn content_prediction_and_native_rejoin() -> Outcome<()> {
@@ -568,8 +613,7 @@ fn content_prediction_and_native_rejoin() -> Outcome<()> {
     let Source::Content { root, .. } = &source else {
         unreachable!()
     };
-    let frozen = openkart_race_host::Race::load_content(root, "ring", "box", "pilot", None)?
-        .frozen_grid()?;
+    let frozen = content_driver(root, "ring", "box", "pilot", &Rules::default())?.frozen_grid()?;
     let (_, authority) = prepare(&Rules::default(), source.clone(), "ring", 2, RaceId(42))?;
     let mut changed = authority.manifest().clone();
     frozen.validate(&changed)?;
@@ -597,8 +641,13 @@ fn content_prediction_and_native_rejoin() -> Outcome<()> {
         assert!(error.to_string().contains(capability), "{error}");
     }
     let (p, a) = prepare(&Rules::default(), source.clone(), "ring", 2, RaceId(42))?;
-    assert!(!requires_baselines(a.manifest()));
-    crate::m3::prediction_recovery(p)?;
+    assert!(requires_baselines(a.manifest()));
+    let mut p = p;
+    assert!(Prediction::new(&mut p, a.manifest(), ParticipantId(1)).is_err());
+    // Independent prediction remains valid for the non-interacting training grid.
+    crate::m3::prediction_recovery(PreparedRace::load_content(
+        root, "ring", "box", "pilot", None,
+    )?)?;
     check_room_on("ring", None, false, source.clone())?;
     let Source::Content { root, .. } = &source else {
         unreachable!()
@@ -637,11 +686,8 @@ fn content_prediction_and_native_rejoin() -> Outcome<()> {
 
     // Only the non-focus kart changes between desktop and worker reads.
     // Both a driver and a spectator must fail before dialing or rotating a ticket.
-    let mut binding = frozen;
-    binding.push(
-        openkart_race_host::Race::load_content(root, "ring", "sprint", "pilot", None)?
-            .frozen_grid()?,
-    )?;
+    let mut binding = content_driver(root, "ring", "box", "pilot", &rules)?.frozen_grid()?;
+    binding.push(content_driver(root, "ring", "sprint", "pilot", &rules)?.frozen_grid()?)?;
     binding.validate(m)?;
     let physics = second.join("physics.json");
     let original = std::fs::read_to_string(&physics)?;
@@ -746,7 +792,7 @@ fn bind_desktop(client: &mut NativeClient) -> Outcome<()> {
                 track,
                 kart,
                 character,
-                RaceOptions::new(LAPS),
+                rules.options(),
                 Some(focus.equipment().unwrap_or_default()),
                 None,
                 &mut |_| {},
@@ -754,8 +800,16 @@ fn bind_desktop(client: &mut NativeClient) -> Outcome<()> {
         }
         Source::Content { root, .. } => {
             let collection = openkart_content::Collection::open(root).map_err(|e| e.to_string())?;
-            Race::prepare_content(&collection, Some(track), Some(kart), Some(character), None)?
-                .with_content_scene(&collection)?
+            Race::prepare_static(
+                &collection,
+                Some(track),
+                Some(kart),
+                Some(character),
+                None,
+                rules.options(),
+                Records::Disabled,
+            )?
+            .with_content_scene(&collection)?
         }
     };
     let loaded = now.elapsed();
@@ -840,8 +894,7 @@ fn check_room_on(
                 character,
                 ..
             } => {
-                let race =
-                    openkart_race_host::Race::load_content(root, track, kart, character, None)?;
+                let race = content_driver(root, track, kart, character, &Rules::default())?;
                 NativeClient::with_content(&addr, root, &race, &file, &pin)?
             }
         };
@@ -899,6 +952,44 @@ fn check_room_on(
         }
         Err("no native room frame".into())
     };
+    if count == 4 {
+        let rules = rules.as_ref().unwrap();
+        let items = rules.items.is_some();
+        let two = join("2")?;
+        let three = join("3")?;
+        let four = join("4")?;
+        let before = wait(&mut one, 240)?;
+        let check = |frame: &NativeFrame| {
+            assert!(frame
+                .frames
+                .iter()
+                .all(|car| car.team_nitro.is_some() == !items));
+            assert_eq!(frame.status.scores.len(), 2);
+            if items {
+                assert_eq!(frame.status.item_view.as_ref().unwrap().slots[0].0[0], 8.);
+            } else {
+                assert!(frame.status.item_view.is_none());
+            }
+        };
+        check(&before);
+        let m = one.manifest().unwrap().clone();
+        assert_eq!(m.rules.mode, rules.mode());
+        assert_eq!(m.roster.teams(), Some([1, 1, 2, 2].as_slice()));
+        drop(two);
+        check(&wait(&mut spectator, before.step + 10)?);
+        let mut retry = join("2")?;
+        let resumed = wait(&mut retry, before.step + 20)?;
+        check(&resumed);
+        assert_eq!(retry.manifest(), Some(&m));
+        assert_eq!(spectator.manifest(), Some(&m));
+        check(&wait(&mut spectator, resumed.step + 20)?);
+        drop((one, retry, three, four));
+        let receipt = wait(&mut spectator, u32::MAX)?.receipt.unwrap();
+        assert_eq!(receipt.dnf.len(), count);
+        assert_eq!(receipt.winning_team, None);
+        server.join().unwrap()?;
+        return record::verify(root.join("race.okr").to_str().unwrap(), source.clone());
+    }
     if count == 8 {
         let others = (2..7)
             .map(|i| join(&i.to_string()))
@@ -1068,15 +1159,8 @@ fn check_room_on(
         assert_eq!(final_frame.status.item_view, watched.status.item_view);
         assert_eq!(watched.status.scores, final_frame.status.scores);
         let result = final_frame.receipt.unwrap();
-        assert_eq!(
-            final_frame
-                .status
-                .scores
-                .iter()
-                .map(Score::from)
-                .collect::<Vec<_>>(),
-            result.teams
-        );
+        assert_eq!(final_frame.status.scores, result.teams);
+        assert_eq!(result.winning_team, Some(2));
         assert_eq!(result.dnf, vec![1]);
         assert_eq!(result.teams.len(), 2);
         assert_eq!(result.ranked[0].slot, 1);
@@ -1702,6 +1786,118 @@ fn content_mini_boost_prediction_and_cold_baseline() -> Outcome<()> {
             }
         }
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn team_nitro_rejoins_from_a_baseline_and_replays_a_drift() -> Outcome<()> {
+    let scratch = Scratch(std::env::temp_dir().join(transport::fingerprint(&transport::random()?)));
+    let root = scratch.0.join("content");
+    assert!(std::process::Command::new("python3")
+        .args(["-B", "tools/content-demo/generate.py"])
+        .arg(&root)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .output()?
+        .status
+        .success());
+    let route = root.join("tracks/suncoast/route.json");
+    let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&route)?)?;
+    let spawns = data["spawns"].as_array_mut().unwrap();
+    let other_side: [f64; 3] = std::array::from_fn(|axis| {
+        2. * spawns[0][axis].as_f64().unwrap() - spawns[1][axis].as_f64().unwrap()
+    });
+    spawns.push(serde_json::json!(other_side));
+    std::fs::write(&route, serde_json::to_vec(&data)?)?;
+    let race = RaceId(33);
+    let source = Source::Content {
+        root: root.clone(),
+        kart: "pebble".into(),
+        character: "mochi".into(),
+    };
+    let rules = serde_json::from_str(r#"{"teams":[1,1,2]}"#)?;
+    let (_, mut a) = prepare(&rules, source.clone(), "suncoast", 3, race)?;
+    let manifest = a.manifest().clone();
+    a.begin_loading(0)?;
+    let mut seats = Vec::new();
+    for entry in manifest.roster.entries() {
+        a.loaded(0, race, entry.participant, &manifest)?;
+        seats.push(Seat::new(&manifest.roster, entry.participant, POLICY)?);
+    }
+    let mut steps = Vec::new();
+    let mut bytes = Vec::new();
+    let mask = |t| {
+        Action {
+            forward: t > 0,
+            left: (250..290).contains(&t),
+            drift: (250..275).contains(&t),
+            right: (290..314).contains(&t),
+            ..Action::default()
+        }
+        .mask()
+    };
+    for step in 0u32..350 {
+        let input = [
+            Controls(mask(step), vec![]).input(
+                race,
+                seats[0].id,
+                step,
+                mask(step.saturating_sub(1)),
+            )?,
+            Controls::default().input(race, seats[1].id, step, 0)?,
+            Controls::default().input(race, seats[2].id, step, 0)?,
+        ];
+        let batch = a.advance_batch(race, u64::from(step) + 1, &input)?;
+        steps.push(record::Step::capture(
+            &a,
+            &batch,
+            0,
+            &World::capture(&a),
+            &mut bytes,
+        )?);
+    }
+    let world = World::capture(&a);
+    let pools = world.team_nitro_pools.unwrap();
+    assert!(pools[0] > 0. && pools[1] == 0., "{pools:?}");
+    assert_eq!(a.frames()[0].team_nitro, a.frames()[1].team_nitro);
+    assert!(a.frames()[1].team_nitro.unwrap().ratio > 0.);
+    assert_eq!(a.frames()[2].team_nitro.unwrap().ratio, 0.);
+
+    for seat in [0, 2] {
+        let broadcast = Broadcast::new(&a, &seats, 0, world.clone());
+        let mut snap = broadcast.snapshot(&a, (seat == 2).then_some(1), true, true);
+        snap.frames.extend_from_slice(a.frames());
+        let Reliable::Baseline(wire) =
+            decode(race, &encode(race, &Reliable::Baseline(Box::new(snap)))?)?
+        else {
+            unreachable!()
+        };
+        let (tx, rx) = watch::channel(None);
+        let mut cold = FrameSink::new(tx, 3, None, Some(vec![1, 1, 2]));
+        cold.baseline(&wire, seat)?;
+        cold.flush()?;
+        let view = rx.borrow();
+        let frames = &view.as_ref().unwrap().as_ref().unwrap().frames;
+        assert!(frames
+            .iter()
+            .map(State::from)
+            .eq(a.frames().iter().map(State::from)));
+    }
+
+    while a.phase() != Phase::Settling {
+        let batch = a.advance_batch(race, u64::from(a.steps()) + 1, &[])?;
+        steps.push(record::Step::capture(
+            &a,
+            &batch,
+            0,
+            &World::capture(&a),
+            &mut bytes,
+        )?);
+    }
+    let result = Finish::from(a.pending().ok_or("missing room result")?.as_ref());
+    let path = scratch.0.to_str().ok_or("fixture path is not UTF-8")?;
+    record::save(path, &manifest, &rules, steps, &result)?;
+    record::verify(&scratch.0.join("race.okr").to_string_lossy(), source)?;
     Ok(())
 }
 

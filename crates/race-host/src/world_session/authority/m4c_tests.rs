@@ -280,27 +280,40 @@ fn m4c_team_scores() {
         })
         .collect();
     let four = roster(4).with_teams(vec![1, 2, 2, 1]).unwrap();
-    let scores = teams::standings(&four, &finishers[..3]).unwrap();
+    let scores = teams::standings(&four, &finishers[..3], false).unwrap();
     assert_eq!(
         (scores[0].team_id, scores[0].points, scores[1].points),
         (2, 14, 10)
     );
+    assert_eq!(TeamScore::winner(&scores), Some(2));
+    let item_scores = teams::standings(&four, &finishers[..3], true).unwrap();
+    assert_eq!(TeamScore::winner(&item_scores), Some(1));
+    assert_eq!(item_scores, [scores[1].clone(), scores[0].clone()]);
     let eight = roster(8).with_teams(vec![2, 1, 1, 2, 2, 1, 1, 2]).unwrap();
     let individual = roster(8).with_teams((1..=8).collect()).unwrap();
-    let table = teams::standings(&individual, &finishers).unwrap();
+    let table = teams::standings(&individual, &finishers, false).unwrap();
     assert_eq!(
         table.iter().map(|s| s.points).collect::<Vec<_>>(),
         [10, 8, 6, 5, 4, 3, 2, 1]
     );
     finishers.pop();
-    let scores = teams::standings(&eight, &finishers).unwrap();
+    let scores = teams::standings(&eight, &finishers, false).unwrap();
     assert_eq!(
         (scores[0].team_id, scores[0].points, scores[1].points),
         (2, 19, 19)
     );
-    assert_eq!(teams::standings(&eight, &[]).unwrap()[0].team_id, 1);
+    assert_eq!(TeamScore::winner(&scores), Some(2));
+    for items in [true, false] {
+        let dnf = teams::standings(&eight, &[], items).unwrap();
+        assert_eq!(dnf.len(), 2);
+        assert!(dnf.iter().all(|s| s.points == 0 && s.best_rank.is_none()));
+        assert_eq!(TeamScore::winner(&dnf), None);
+        assert!(teams::standings(&roster(4), &finishers[..3], items)
+            .unwrap()
+            .is_empty());
+    }
     finishers[2].slot = 0;
-    assert!(teams::standings(&eight, &finishers).is_err());
+    assert!(teams::standings(&eight, &finishers, false).is_err());
 }
 
 #[test]
@@ -392,9 +405,16 @@ fn m4c_eight_combined_branches() -> Result<(), String> {
     );
     assert_eq!(branches.len(), 4);
     assert_eq!(result.finishers.len(), 8);
+    assert_eq!(
+        result.winning_team(),
+        Some(result.manifest.roster.teams().unwrap()[result.finishers[0].slot as usize])
+    );
     let mut store = MemoryResults::default();
     let receipt = store.commit(result.clone())?;
     assert_eq!(store.commit(result.clone())?, receipt);
+    let mut invalid = (*result).clone();
+    invalid.teams.reverse();
+    assert!(MemoryResults::default().commit(Arc::new(invalid)).is_err());
     let mut invalid = (*result).clone();
     invalid.teams[0].points += 1;
     assert!(MemoryResults::default().commit(Arc::new(invalid)).is_err());
@@ -1524,7 +1544,14 @@ fn team_protection_on_fresh_and_late_display_snapshots() -> Result<(), String> {
         w.enable_items(seed, boxes.to_vec())?;
         drive_to_rear_pickup(&mut w, boxes[0])?;
         assert_eq!(w.items().unwrap().cars[2].slot, Some(item), "{kart}");
-        w.advance(&[tap(300, 3)])?;
+        let launch_step = REAR_PICKUP_STEP + PICKUP_WAIT_STEPS;
+        let launch_ms = launch_step as u32 * crate::TICK_MS;
+        for _ in REAR_PICKUP_STEP + 1..launch_step - 1 {
+            w.advance(&[])?;
+        }
+        w.advance(&[tap(launch_step - 1, 3)])?;
+        assert_eq!(w.items().unwrap().cars[2].slot, Some(item), "{kart}");
+        w.advance(&[tap(launch_step, 3)])?;
         let launched = w.checkpoint()?;
         let targets: &[usize] = if item == Item::Angel { &[0, 2] } else { &[2] };
         let name = item.name();
@@ -1542,16 +1569,19 @@ fn team_protection_on_fresh_and_late_display_snapshots() -> Result<(), String> {
             history.push((step, state.clone()));
             let wire = serde_json::to_vec(&state.presentation()).unwrap();
             let view: ItemView = serde_json::from_slice(&wire).unwrap();
-            assert!(view.validate(3, 301 + step, boxes.len()));
-            let age = view.now - 4800;
-            assert_eq!(age, step as u32 * 16);
+            assert!(view.validate(3, launch_step as u32 + 1 + step, boxes.len()));
+            let age = view.now - launch_ms;
+            assert_eq!(age, step * crate::TICK_MS);
             let launches: Vec<_> = view
                 .active
                 .iter()
                 .filter(|row| row.phase == "use")
                 .map(|row| (row.owner, row.target, row.at))
                 .collect();
-            assert_eq!(launches, (age < 500).then_some((2, 2, 4800)).as_slice());
+            assert_eq!(
+                launches,
+                (age < 500).then_some((2, 2, launch_ms)).as_slice()
+            );
             // Rebuild on both sides of the 250 ms audio window, then keep
             // the last displays alive across Use and Affect expiry.
             if step <= 16 {
@@ -1597,7 +1627,7 @@ fn team_protection_on_fresh_and_late_display_snapshots() -> Result<(), String> {
                     assert_eq!(
                         media.placement(&key, i, view.now),
                         (age < life)
-                            .then_some((place_world_matrix(media.poses[target]), Some(4800))),
+                            .then_some((place_world_matrix(media.poses[target]), Some(launch_ms))),
                     );
                 }
                 assert!(media.placement(&key, targets.len(), view.now).is_none());
@@ -1617,27 +1647,36 @@ fn team_protection_on_fresh_and_late_display_snapshots() -> Result<(), String> {
 }
 
 #[cfg(feature = "desktop")]
+const REAR_PICKUP_STEP: u64 = 299;
+// The 500 ms window spans 32 whole 16 ms racing steps.
+#[cfg(feature = "desktop")]
+const PICKUP_WAIT_STEPS: u64 = 32;
+
+#[cfg(feature = "desktop")]
 fn drive_to_rear_pickup(w: &mut WorldSession, pos: [f64; 3]) -> Result<(), String> {
-    for t in 0..300 {
-        if t == 299 {
-            w.grid.contact_fixture(2, pos, [0.; 3])?;
-        }
-        let drive = |step| Action {
-            forward: step >= 210,
-            ..Default::default()
-        };
-        let mut edges = [InputEdge::default(); 8];
-        let input = StepInput::from_edges(
-            RACE,
-            ParticipantId(1),
-            t,
-            t,
-            drive(t),
-            drive(t).edges(drive(t.saturating_sub(1)), &mut edges),
-        )?;
-        w.advance(&[input])?;
+    for t in 0..REAR_PICKUP_STEP {
+        w.advance(&[rear_pickup_input(t)?])?;
     }
+    w.grid.contact_fixture(2, pos, [0.; 3])?;
+    w.advance(&[rear_pickup_input(REAR_PICKUP_STEP)?])?;
     Ok(())
+}
+
+#[cfg(feature = "desktop")]
+fn rear_pickup_input(t: u64) -> Result<StepInput, &'static str> {
+    let drive = |step| Action {
+        forward: step >= 210,
+        ..Default::default()
+    };
+    let mut edges = [InputEdge::default(); 8];
+    StepInput::from_edges(
+        RACE,
+        ParticipantId(1),
+        t,
+        t,
+        drive(t),
+        drive(t).edges(drive(t.saturating_sub(1)), &mut edges),
+    )
 }
 
 #[cfg(feature = "desktop")]
@@ -1660,36 +1699,48 @@ fn skipped_display_keeps_both_fly_payloads() -> Result<(), String> {
         crate::Region::Cn,
     )?;
     let id = race.0.loadout.kart_item_id.unwrap();
-    for (teams, seed) in [(false, 1217), (true, 1053)] {
+    // Both draws happen before the first cast. The second roll must use
+    // the pickup sequence without a firing reward between rolls.
+    for (teams, seed) in [(false, 1218), (true, 1053)] {
         let mut r = roster(3);
         if teams {
             r = r.with_teams(vec![1, 1, 2])?;
         }
         let mut w = race.world_session(r, POLICY, None)?;
         w.enable_items(seed, boxes.to_vec())?;
+        let second_pickup = REAR_PICKUP_STEP + 5;
+        let first_launch = REAR_PICKUP_STEP + PICKUP_WAIT_STEPS;
+        let second_launch = second_pickup + PICKUP_WAIT_STEPS;
+        let before_timers = first_launch + 124;
         drive_to_rear_pickup(&mut w, boxes[0])?;
-        for t in 300..=424 {
-            if t == 304 {
-                w.grid.contact_fixture(2, boxes[1], [0.; 3])?;
-            }
-            if t == 300 || t == 305 {
+        for _ in REAR_PICKUP_STEP + 1..second_pickup {
+            w.advance(&[])?;
+        }
+        w.grid.contact_fixture(2, boxes[1], [0.; 3])?;
+        w.advance(&[])?;
+        assert!(w.items().unwrap().cars[2].names().eq(["waterbombFly"; 2]));
+        for t in second_pickup + 1..=before_timers {
+            if t == first_launch || t == second_launch {
                 assert_eq!(w.items().unwrap().cars[2].slot, Some(Item::WaterbombFly));
                 w.advance(&[tap(t, 3)])?;
+                assert!(w.items().unwrap().events.iter().any(|e| {
+                    e.owner == 2 && e.item == Item::WaterbombFly && e.outcome == Outcome::Cast
+                }));
             } else {
                 w.advance(&[])?;
             }
         }
-        // The two timers start on steps 425 and 430. A skipped display
-        // receives both events in a single view, without another launch.
+        // The two timers start five steps apart. A skipped display receives
+        // both events in a single view, without another launch.
         let saved = w.checkpoint()?;
         let mut views = vec![];
-        for t in 424..=446 {
-            if t != 424 {
+        for t in before_timers..=before_timers + 22 {
+            if t != before_timers {
                 w.advance(&[])?;
             }
             let wire = serde_json::to_vec(&w.items().unwrap().presentation()).unwrap();
             let view: ItemView = serde_json::from_slice(&wire).unwrap();
-            assert!(view.validate(3, t + 1, boxes.len()));
+            assert!(view.validate(3, t as u32 + 1, boxes.len()));
             views.push(view);
         }
         let timers: Vec<_> = views[6]
@@ -1719,13 +1770,9 @@ fn skipped_display_keeps_both_fly_payloads() -> Result<(), String> {
         };
         let consume = |media: &mut crate::item_media::ItemMedia, view: &ItemView| {
             media.accept_view(view.clone(), view.now);
-            let cues = std::mem::take(&mut media.cues);
-            if media.focus == 2 {
-                // The launcher also picked up a box in this view.
-                assert_eq!(cues, ["eaten"]);
-            } else {
-                assert!(cues.iter().all(|c| c == "waterbombFly-countdown:target"));
-            }
+            let mut cues = std::mem::take(&mut media.cues);
+            cues.retain(|c| c != "eaten");
+            assert!(cues.iter().all(|c| c == "waterbombFly-countdown:target"));
             assert_eq!(media.take_released(2), 0);
             media.accept_view(view.clone(), view.now);
             assert!(media.cues.is_empty());
@@ -1744,7 +1791,7 @@ fn skipped_display_keeps_both_fly_payloads() -> Result<(), String> {
             assert_eq!(consume(&mut display(0)?, &views[i]), count);
         }
         assert_eq!(consume(&mut display(1)?, &views[6]), 0);
-        assert_eq!(consume(&mut display(2)?, &views[6]), 1);
+        assert_eq!(consume(&mut display(2)?, &views[6]), 0);
         w.restore(&saved)?;
         for expected in &views[1..] {
             w.advance(&[])?;
@@ -1756,13 +1803,13 @@ fn skipped_display_keeps_both_fly_payloads() -> Result<(), String> {
         // Separate the launcher from the blast. The carrier still owns both
         // attacks, but the payload's sounds follow the receiving kart.
         let mut blasts = vec![];
-        for t in 447..=525 {
-            if t == 505 {
+        for t in before_timers + 23..=before_timers + 101 {
+            if t == before_timers + 81 {
                 w.grid.contact_fixture(0, [145., 27., -610.], [0.; 3])?;
                 w.grid.contact_fixture(2, [145., 27., -560.], [0.; 3])?;
             }
             w.advance(&[])?;
-            if matches!(t, 518 | 524 | 525) {
+            if [before_timers + 94, before_timers + 100, before_timers + 101].contains(&t) {
                 blasts.push(w.items().unwrap().presentation());
             }
         }

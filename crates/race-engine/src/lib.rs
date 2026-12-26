@@ -36,6 +36,7 @@ pub use desktop_api::{
     DriverActorOptions, DriverCoating, DriverDecoration, DriverDecorationScene,
     DriverDecorationSlot, DriverLinkedCharacter, DriverPetModel, DriverPets, HeadlessRaceHost,
     KartMotion, RiderPose, RolloutCheckpoint, RolloutFrame, SharedCourse, SharedRoad,
+    TeamNitroFrame,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use race_lifecycle::orchestrator::grid::{

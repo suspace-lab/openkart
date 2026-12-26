@@ -119,6 +119,9 @@ fn m6_agreement_and_team_journal() -> Outcome<()> {
         }
     }
     let r = a.pending().unwrap();
+    assert!(r.finishers.is_empty());
+    assert_eq!(r.winning_team(), None);
+    assert_eq!(Finish::from(r.as_ref()).winning_team, None);
     let path = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
     let mut wal = wal::Wal::open(&path)?;
     let mut bad = (*r).clone();

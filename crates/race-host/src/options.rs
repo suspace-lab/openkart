@@ -430,6 +430,24 @@ pub enum RaceMode {
 }
 
 impl RaceMode {
+    /// The invitation fixes both axes before any driver's assets are loaded.
+    pub fn grid(items: bool, teams: bool) -> Self {
+        match (items, teams) {
+            (false, false) => Self::SpeedSolo,
+            (false, true) => Self::SpeedTeam,
+            (true, false) => Self::ItemSolo,
+            (true, true) => Self::ItemTeam,
+        }
+    }
+
+    pub(crate) fn is_grid_speed(self) -> bool {
+        matches!(self, Self::SpeedSolo | Self::SpeedTeam)
+    }
+
+    pub(crate) fn is_item(self) -> bool {
+        matches!(self, Self::ItemSolo | Self::ItemTeam)
+    }
+
     pub(crate) fn equipment_mode(self) -> openkart_resources::parameters::EquipmentRaceMode {
         use openkart_resources::parameters::EquipmentRaceMode;
         if self == Self::InfiniteBoost {

@@ -41,7 +41,8 @@ pub struct Manifest {
 impl Manifest {
     pub fn requires_baselines(&self) -> bool {
         self.dynamic
-            || (self.rules.kart_draft && self.roster.entries().len() > 1)
+            || ((self.rules.kart_draft || self.rules.mode.is_grid_speed())
+                && self.roster.entries().len() > 1)
             || !self.rules.peers.is_empty()
             || self.rules.contact.is_some()
             || self.rules.items.is_some()
@@ -104,8 +105,14 @@ pub struct Results {
     pub steps: u32,
     pub finishers: Vec<GateEvent>,
     pub dnf: Vec<ParticipantId>,
-    /// Winning team first. Empty for individual races.
+    /// Standings in mode order. Empty for individual races.
     pub teams: Vec<TeamScore>,
+}
+
+impl Results {
+    pub fn winning_team(&self) -> Option<u8> {
+        TeamScore::winner(&self.teams)
+    }
 }
 
 /// Only the store issues a receipt. The same RaceId must resolve to the
@@ -123,7 +130,12 @@ pub struct MemoryResults(HashMap<RaceId, Receipt>);
 impl MemoryResults {
     pub fn commit(&mut self, results: Arc<Results>) -> Result<Receipt, String> {
         let roster = &results.manifest.roster;
-        if results.teams != teams::standings(roster, &results.finishers)?
+        if results.teams
+            != teams::standings(
+                roster,
+                &results.finishers,
+                results.manifest.rules.items.is_some(),
+            )?
             || (roster.teams().is_some()
                 && (results.dnf.len() + results.finishers.len() != roster.entries().len()
                     || roster.entries().iter().any(|e| {
@@ -454,6 +466,10 @@ impl Authority {
     }
     pub fn frames(&self) -> &[RolloutFrame] {
         self.world.grid.frames()
+    }
+
+    pub fn team_nitro_pools(&self) -> Option<&[f32; 8]> {
+        self.world.team_nitro_pools()
     }
     pub fn is_dnf(&self, id: ParticipantId) -> Result<bool, String> {
         Ok(self.cursor.dnf[self.world.roster().index(self.world.roster().race(), id)?])

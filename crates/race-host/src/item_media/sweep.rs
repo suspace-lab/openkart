@@ -3006,45 +3006,74 @@ fn pack_persistent_protection_keeps_the_original_recipient_clock() -> Result<(),
 fn pack_team_angel_filters_converted_devil_at_launch() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
-    let mut cars = field();
-    for (car, team) in cars.iter_mut().zip([1, 2, 2]) {
-        car.team = Some(team);
-    }
-    // Both pursuers collect boxes. Only the first kart converts its Devil.
-    let bank = RaceItems::field_for_grid(
-        &mut client,
-        "village_R01",
-        vec![1511, 1, 1],
-        &[cars[1].pos, cars[0].pos],
-        true,
-        Purpose::Grid,
-    )?;
-    let mut picked = ItemState::new(3, 2, 1870);
-    picked.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
-    assert_eq!(picked.cars[0].slot, Some(Item::NewDevil));
-    assert_eq!(picked.cars[1].slot, Some(Item::Angel));
-    for order in [[1, 0], [0, 1]] {
-        let mut game = picked.clone();
-        for (step, owner) in [1, 16].into_iter().zip(order) {
-            cars[owner].pressed = true;
-            game.tick(
-                &bank.rules,
-                &cars,
-                step * 16,
-                step.into(),
-                0,
-                fixed_destination,
-            )?;
-            cars[owner].pressed = false;
+    for swapped in [false, true] {
+        let mut cars = field();
+        for (car, team) in cars.iter_mut().zip([1, 2, 2]) {
+            car.team = Some(team);
         }
-        let recipients: Vec<_> = game
-            .casts
-            .iter()
-            .filter(|c| c.item == Item::NewDevil && c.phase == "pre")
-            .map(|c| c.target)
-            .collect();
-        let expected: &[usize] = if order[0] == 1 { &[] } else { &[1, 2] };
-        assert_eq!(recipients, expected);
+        let (devil, angel) = if swapped {
+            cars.swap(0, 1);
+            cars[0].slot = 0;
+            cars[1].slot = 1;
+            (1, 0)
+        } else {
+            (0, 1)
+        };
+        // Keep kart, pose and pickup order with each driver when swapping seats.
+        let mut karts = vec![1; 3];
+        karts[devil] = 1511;
+        let bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            karts,
+            &[cars[angel].pos, cars[devil].pos],
+            true,
+            Purpose::Grid,
+        )?;
+        let mut picked = ItemState::new(3, 2, 1870);
+        picked.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+        assert_eq!(picked.cars[devil].slot, Some(Item::NewDevil));
+        assert_eq!(picked.cars[angel].slot, Some(Item::Angel));
+        for (devil_step, angel_step) in [(2, 1), (1, 1), (1, 2)] {
+            let mut game = picked.clone();
+            for step in [1, 2] {
+                cars[devil].pressed = step == devil_step;
+                cars[angel].pressed = step == angel_step;
+                game.tick(
+                    &bank.rules,
+                    &cars,
+                    step * 16,
+                    step.into(),
+                    0,
+                    fixed_destination,
+                )?;
+            }
+            let view = game.presentation();
+            for (owner, item) in [(devil, Item::NewDevil), (angel, Item::Angel)] {
+                assert_eq!(
+                    view.cues
+                        .iter()
+                        .filter(|e| e.owner == owner && e.item == Some(item) && e.phase == "use")
+                        .count(),
+                    1
+                );
+            }
+            let recipients: Vec<_> = game
+                .casts
+                .iter()
+                .filter(|c| c.item == Item::NewDevil && c.phase == "pre")
+                .map(|c| c.target)
+                .collect();
+            let expected = if devil_step < angel_step {
+                vec![angel, 2]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                recipients, expected,
+                "swapped={swapped} devil={devil_step} angel={angel_step}"
+            );
+        }
     }
     Ok(())
 }

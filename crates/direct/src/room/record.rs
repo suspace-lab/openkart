@@ -395,6 +395,7 @@ fn recording_checks_rules_independently_of_file_checksum() -> Outcome<()> {
             ranked: vec![],
             dnf: vec![1, 2],
             teams: vec![],
+            winning_team: None,
         },
     };
     let read = |r: &Recording| -> Outcome<Recording> {

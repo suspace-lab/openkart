@@ -150,6 +150,19 @@ mod team_gauge {
     }
 
     #[test]
+    fn external_team_gauge_counts_raw_drift_even_with_a_full_personal_gauge() {
+        let mut kart = team_kart(0.);
+        kart.values[kart_word::DRIFT_MAX_GAUGE] = 1000.;
+        kart.set(RuntimeField::CommittedGauge, 1000.);
+        for pending in [600., 700.] {
+            kart.set(RuntimeField::PendingGauge, pending);
+            kart.retire_gauge(true);
+        }
+        assert_eq!(kart.n(RuntimeField::CommittedGauge), 1000.);
+        assert_eq!(kart.n(RuntimeField::TeamGaugeCharge), 1300.);
+    }
+
+    #[test]
     fn full_target_waits_at_equality_then_converts_and_unlocks_by_edition() {
         for (legacy, cue_duration, release_delay) in
             [(1333., 1333., 1.), (1000., 1000., 1.), (0., 1000., 0.)]

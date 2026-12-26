@@ -154,6 +154,21 @@ impl PhysicsPhase<'_> {
             || self.flag(Flag::PressProtected1C0)
             || self.flag(Flag::FullPhysicsBypass)
     }
+    pub fn set_catch_up(&mut self, drag: f32, steering: f32) {
+        self.kart.set(RuntimeField::CatchupDragScale, drag.into());
+        self.kart
+            .set(RuntimeField::CatchupSteeringScale, steering.into());
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    pub fn catch_up_scales(&self) -> [f64; 2] {
+        [
+            RuntimeField::CatchupDragScale,
+            RuntimeField::CatchupSteeringScale,
+        ]
+        .map(|field| self.kart.n(field))
+    }
+
     pub fn set_draft_scale(&mut self, scale: f32) {
         self.kart
             .set(RuntimeField::DraftAccelerationScale, scale.into());
@@ -194,6 +209,26 @@ impl PhysicsPhase<'_> {
         let charge = self.kart.n(RuntimeField::TeamGaugeCharge);
         self.kart.set(RuntimeField::TeamGaugeCharge, 0.);
         charge
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    pub fn team_drift_fixture(&mut self, pending: f64, slot: Option<f64>) {
+        if let Some(item) = slot {
+            self.kart.values[kart_word::SPEED_SLOTS] = item;
+            self.kart.recount_boosters();
+        }
+        self.kart.set(RuntimeField::PendingGauge, pending);
+        self.kart.retire_gauge(true);
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    pub fn team_duration_fixture(&self) -> (f64, Option<u32>) {
+        (
+            self.kart.values[kart_word::TEAM_BOOSTER_TIME],
+            self.kart
+                .booster_hud_event
+                .and_then(|event| event.duration_ms),
+        )
     }
     pub(crate) fn synchronize_clock(&mut self, time: f64, preserve: bool) {
         let words = &mut self.kart.values;

@@ -1135,6 +1135,7 @@ impl ItemState {
         // Resolve magnet gifts after every driver has handled their input. A
         // recipient may spend an old item and free a slot in this same update.
         let mut magnet_rewards = Vec::new();
+        let mut first_team_devil = None;
         for (i, car) in field.iter().enumerate() {
             let direct = launch.filter(|l| l.actor == i);
             let previous = std::mem::take(&mut self.cars[i].aim);
@@ -1256,6 +1257,9 @@ impl ItemState {
                 actions.push(Action::Boost(i, d.use_ms + d.life("siren")));
             }
             if matches!(item, Item::Devil | Item::NewDevil) {
+                if car.team.is_some() {
+                    first_team_devil.get_or_insert(self.casts.len());
+                }
                 self.launch_devil(field, i, item, d);
                 continue;
             }
@@ -1404,6 +1408,9 @@ impl ItemState {
             self.reward(who, &field[who], Some(entry));
         }
         let mut queue = std::mem::take(&mut self.casts);
+        if let Some(first) = first_team_devil {
+            self.select_devil_recipients(field, &mut queue, first);
+        }
         let sources = course.contact_sources();
         // Check the entire batch before advancing any projectile. The order of
         // the launchers in the grid must not change which UFO gets dispelled.

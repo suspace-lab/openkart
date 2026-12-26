@@ -137,6 +137,18 @@ All participants must agree on the rules and use a build supporting the same
 item simulation. Native players and spectators receive active effects, recent
 cues and slot contents with each authoritative snapshot. See [the full rules example](README.zh-CN.md#动态赛道接触道具和组队).
 
+| Four-driver rules | Race | How to win |
+| --- | --- | --- |
+| `{}` | Individual speed | Finish first |
+| `{"teams":[1,1,2,2]}` | Team speed | Score the most points. Best finish breaks ties. |
+| `{"items":{"seed":683}}` | Individual item | Finish first |
+| `{"teams":[1,1,2,2],"items":{"seed":683}}` | Team item | The first finisher wins for their team. |
+
+Both speed modes adjust drag and steering based on the gap to the leader.
+In team speed, drifting fills a shared gauge. When it fills, normal boosts
+already held by teammates turn into team boosts after a brief slot lock.
+When nobody finishes, no team wins. All multiplayer rooms use full-field snapshots.
+
 ### Karts and equipment
 
 A room can select a different kart, character, goggles, headband, balloon, pet and flying pet by adding
@@ -254,7 +266,7 @@ required. The script runs each course three times in fresh processes.
 
 | Course | Clients and rules |
 | --- | --- |
-| `village_R01` | Eight drivers. Each receives a datagram with a short input history. |
+| `village_R01` | Eight drivers in an individual speed race with ordered world snapshots. |
 | `desert_I01` | Eight drivers with contact, items and two teams. Each receives ordered world snapshots, route samples and the final standings. |
 
 Each trial starts with one room and doubles up to 32. Clients send inputs

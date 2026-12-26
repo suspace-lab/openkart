@@ -251,6 +251,19 @@ impl PhysicsRead<'_> {
     pub fn booster_hud_event(&self) -> Option<BoosterHudEvent> {
         self.booster_hud_event
     }
+
+    pub fn team_nitro(&self) -> Option<(f64, u32)> {
+        (self.numbers[kart_word::TEAM_BOOSTER] != 0.
+            && self.numbers[kart_word::EXTERNAL_TEAM_GAUGE] != 0.)
+            .then(|| {
+                (
+                    self.numbers[RuntimeField::TeamGaugeValue.word()],
+                    crate::app_runtime::number_word(
+                        self.numbers[RuntimeField::TeamGaugeSettledAtMs.word()],
+                    ),
+                )
+            })
+    }
     pub fn charger(&self) -> NativeResult<ChargerPresentation> {
         let mut duration = (((self.numbers[kart_word::CHARGER_SYSTEM_USE_TIME] as f32 as f64)
             * self.numbers[RuntimeField::ChargerDurationScale.word()])

@@ -71,6 +71,28 @@ fn room_mines_match_classic_ground_contacts() -> Result<(), String> {
 }
 
 #[test]
+fn team_placed_trap_can_be_triggered_by_teammate() -> Result<(), String> {
+    for item in [Item::Banana, Item::Mine] {
+        let mut cars = [racer(0, 10.), racer(1, 0.), racer(2, 10.)];
+        for (car, team) in cars.iter_mut().zip([1, 1, 2]) {
+            car.team = Some(team);
+        }
+        let rules = test_rules(item);
+        let mut game = ItemState::new(3, 0, 42);
+        let mut course = FixedSite([0.; 3]);
+        cars[0].pressed = true;
+        game.cars[0].slot = Some(item);
+        game.tick_on_course(&rules, &cars, 0, 0, 0, &mut course)?;
+        cars[0].pressed = false;
+        game.tick_on_course(&rules, &cars, 1504, 94, 0, &mut course)?;
+        assert_eq!(game.events.len(), 1, "{item:?}");
+        let hit = &game.events[0];
+        assert_eq!((hit.owner, hit.target, hit.outcome), (0, 1, Outcome::Hit));
+    }
+    Ok(())
+}
+
+#[test]
 fn placed_mine_requires_strict_up_alignment_at_the_same_distance() -> Result<(), String> {
     let rules = test_rules(Item::Mine);
     for dot in [-1., 0.4999, 0.5, 0.5001, 1.] {

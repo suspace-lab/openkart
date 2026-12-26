@@ -749,6 +749,6 @@ mod tests {
 }
 
 mod rollout;
-pub use rollout::{KartMotion, RiderPose, RolloutCheckpoint, RolloutFrame};
+pub use rollout::{KartMotion, RiderPose, RolloutCheckpoint, RolloutFrame, TeamNitroFrame};
 
 pub use openkart_simulation::app_runtime::{SharedCourse, SharedRoad};

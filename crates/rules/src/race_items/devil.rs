@@ -39,15 +39,10 @@ impl ItemState {
         self.signal_at(item, "use", owner, owner, self.now, Some(id));
         self.casts.push(launch.clone());
         for (target, other) in field.iter().enumerate() {
-            // The recipient's Angel is active while the caster is still
-            // playing Use. Check it only when selecting Preaffect targets.
-            let protected = car.team.is_some()
-                && self
-                    .shields
-                    .iter()
-                    .any(|s| s.owner == target && s.item == Item::Angel);
-            if car.opponent(other) && !protected {
-                self.signal_at(item, "pre", owner, target, self.now, Some(id));
+            if car.opponent(other) {
+                if car.team.is_none() {
+                    self.signal_at(item, "pre", owner, target, self.now, Some(id));
+                }
                 self.casts.push(Cast {
                     target,
                     phase: "pre",
@@ -56,6 +51,37 @@ impl ItemState {
                 });
             }
         }
+    }
+
+    pub(super) fn select_devil_recipients(
+        &mut self,
+        field: &[Racer],
+        queue: &mut Vec<Cast>,
+        first_new: usize,
+    ) {
+        // All valid item uses in this step have registered their protection.
+        // Keep the existing cast order and only filter new team Preaffects.
+        let mut index = 0;
+        queue.retain(|c| {
+            let fresh = index >= first_new;
+            index += 1;
+            if !fresh
+                || c.phase != "pre"
+                || !matches!(c.item, Item::Devil | Item::NewDevil)
+                || field[c.owner].team.is_none()
+            {
+                return true;
+            }
+            if self
+                .shields
+                .iter()
+                .any(|s| s.owner == c.target && s.item == Item::Angel && s.until > self.step)
+            {
+                return false;
+            }
+            self.signal_at(c.item, "pre", c.owner, c.target, c.start, Some(c.id));
+            true
+        });
     }
 
     pub(super) fn resolve_devil(
@@ -277,6 +303,98 @@ mod tests {
                         !protected,
                         "{item:?} at {at}, target {target}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn same_step_angel_filters_new_team_devil_regardless_of_seats() {
+        for item in [Item::Devil, Item::NewDevil] {
+            for swapped in [false, true] {
+                for (usable_at, cancelled, hit_until) in [
+                    (16, false, 0),
+                    (17, false, 0),
+                    (16, true, 0),
+                    (16, false, 2),
+                ] {
+                    let (mut game, mut bank, mut field) = setup(item);
+                    bank.defs.insert(
+                        "angel".into(),
+                        Definition {
+                            use_ms: 500,
+                            affect_ms: 4000,
+                            ..Default::default()
+                        },
+                    );
+                    bank.bonuses
+                        .entry(0)
+                        .or_default()
+                        .firing
+                        .insert(item.name().into(), ("booster".into(), 100));
+                    bank.bonuses
+                        .entry(4)
+                        .or_default()
+                        .fired
+                        .insert(item.name().into(), ("booster".into(), 100));
+                    let (caster, angel) = if swapped {
+                        field.swap(0, 2);
+                        field[0].slot = 0;
+                        field[2].slot = 2;
+                        bank.karts.swap(0, 2);
+                        game.cars.swap(0, 2);
+                        (2, 0)
+                    } else {
+                        (0, 2)
+                    };
+                    field[4].team = Some(3);
+                    field[4].active = true;
+                    field[angel].pressed = true;
+                    field[angel].cancel = cancelled;
+                    game.cars[angel].insert(Item::Angel, 2, usable_at);
+                    game.cars[angel].hit_until = hit_until;
+                    let protected = usable_at == 16 && !cancelled && hit_until == 0;
+                    let expected = if protected {
+                        vec![4]
+                    } else {
+                        vec![angel, 3, 4]
+                    };
+
+                    assert!(tick(&mut game, &bank, &field, 16).is_empty());
+                    let casts: Vec<_> = game.events.iter().filter(|e| e.item == item).collect();
+                    assert_eq!(casts.len(), 1);
+                    assert_eq!(
+                        (casts[0].owner, casts[0].target, casts[0].outcome),
+                        (caster as u8, caster as u8, Outcome::Cast)
+                    );
+                    assert_eq!(game.cars[caster].slot, Some(Item::Booster));
+                    assert_eq!(game.cars[caster].usable_at[0], 516);
+                    assert_eq!(game.cars[angel].slot, (!protected).then_some(Item::Angel));
+                    assert_eq!(game.awards, 1);
+                    assert_eq!(
+                        game.history
+                            .events
+                            .iter()
+                            .filter(|e| e.item == Some(item) && e.phase == "pre")
+                            .map(|e| (e.target, e.time))
+                            .collect::<Vec<_>>(),
+                        expected
+                            .iter()
+                            .map(|&target| (target, 16))
+                            .collect::<Vec<_>>()
+                    );
+                    field[caster].pressed = false;
+                    field[angel].pressed = false;
+                    assert!(tick(&mut game, &bank, &field, 1008).is_empty());
+                    assert_eq!(tick(&mut game, &bank, &field, 1024), expected);
+                    assert!(game
+                        .casts
+                        .iter()
+                        .filter(|c| c.item == item)
+                        .all(|c| c.phase == "hit" && c.impact == 1016));
+                    assert_eq!(game.cars[4].slot, Some(Item::Booster));
+                    assert_eq!(game.cars[4].usable_at[0], 1524);
+                    assert_eq!(game.awards, 2);
                 }
             }
         }

@@ -282,6 +282,16 @@ impl Hud {
             if input.gauge_ratio > 0. {
                 ui.rect([w - 248., h - 82., 198. * input.gauge_ratio, 8.], CYAN);
             }
+            if obs.dashboard.team_booster {
+                ui.text(w - 248., h - 72., 1., "TEAM", GOLD);
+                ui.rect([w - 219., h - 71., 169., 5.], empty);
+                if obs.dashboard.team_ratio > 0. {
+                    ui.rect(
+                        [w - 219., h - 71., 169. * obs.dashboard.team_ratio, 5.],
+                        GOLD,
+                    );
+                }
+            }
             ui.text(w - 248., h - 59., 2., "BOOST", CYAN);
             let slots = openkart_race_hud::touch::nitro_slots(
                 input.slots.into_iter().zip(input.slot_disabled),
@@ -289,7 +299,13 @@ impl Hud {
             for (i, available) in slots.into_iter().take(input.slot_count).enumerate() {
                 ui.rect(
                     [w - 170. + i as f64 * 42., h - 60., 34., 16.],
-                    if available { GOLD } else { empty },
+                    if obs.dashboard.team_booster && input.slots[i] == 14. && !input.slot_disabled[i] {
+                        CYAN
+                    } else if available {
+                        GOLD
+                    } else {
+                        empty
+                    },
                 );
             }
             if !hud.pause_menu_visible {
@@ -297,6 +313,8 @@ impl Hud {
                     Some(("WRONG WAY", GOLD))
                 } else if obs.small_boost_ready == Some(true) {
                     Some(("MINI READY", CYAN))
+                } else if obs.booster_state == 4 {
+                    Some(("TEAM BOOST", CYAN))
                 } else if obs.booster_state != 0 {
                     Some(("BOOST", GOLD))
                 } else {

@@ -25,7 +25,7 @@ desktop = [
     "bevy/bevy_window",
 ]
 perf-timing = []
-test-fixtures = []
+test-fixtures = ["openkart-simulation/test-fixtures"]
 diagnostics = ["desktop", "bevy_render/trace", "dep:tracing"]
 browser = ["webgl"]
 browser-host = ["desktop", "openkart-race-core/browser-host", "dep:js-sys", "dep:web-sys", "dep:getrandom"]

@@ -8,11 +8,13 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Revision 3 adds per-vehicle slipstream forces to shared race grids.
-pub const PHYSICS_REVISION: u16 = 3;
+/// Revision 4 selects the room mode before loading, with shared gauge and catch-up.
+pub const PHYSICS_REVISION: u16 = 4;
 pub const CONTACT_REVISION: u16 = 2;
-/// Every pack uses P3563 contact rolls and ordinary water-fly launch.
-pub const ITEM_REVISION: u16 = 41;
+/// Same-step team protection is independent of starting order.
+pub const ITEM_REVISION: u16 = 42;
+/// Revision 2 separates team item victories from the speed points table.
+pub const TEAM_REVISION: u16 = 2;
 pub const TEAM_POINTS: [u8; 8] = [10, 8, 6, 5, 4, 3, 2, 1];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,7 +162,7 @@ impl MatchRules {
     pub(crate) fn with_grid(mut self, roster: &Roster, policy: Policy) -> Self {
         self.policy = policy;
         self.teams = roster.teams().map(|ids| TeamRules {
-            revision: 1,
+            revision: TEAM_REVISION,
             ids: ids.to_vec(),
             points: TEAM_POINTS,
         });

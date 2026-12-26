@@ -1,4 +1,5 @@
-//! Retained progress-based handicaps. Neither depends on following a trail.
+//! Progress-based drag and steering for speed grids, independent of slipstream.
+//! The retained charger curve is not a speed-grid driving input.
 #[derive(Debug, PartialEq)]
 pub struct CatchUp {
     pub drag: f32,
@@ -22,7 +23,7 @@ pub fn catch_up(progress: f64, peers: impl IntoIterator<Item = f64>) -> CatchUp 
     if leader == progress {
         return result;
     }
-    let gap = (leader - progress) as f32;
+    let gap = leader as f32 - progress as f32;
     result.drag -= if gap < 300. {
         (gap / 400.).min(0.1)
     } else {

@@ -7,7 +7,7 @@ pub(super) fn manifest() -> Manifest {
     // Intentionally use different JSON key order than the canonical encoding.
     let rules = serde_json::from_value(json!({
         "items": {"revision":3,"seed":0,"layout":vec![8;32],"digest":vec![7;32]},
-        "contact":2,"teams":{"ids":[1,2],"revision":1,"points":[10,8,6,5,4,3,2,1]},
+        "contact":2,"teams":{"ids":[1,2],"revision":2,"points":[10,8,6,5,4,3,2,1]},
         "policy":{"hold_steps":3,"ahead":20},"laps":1,"countdown_ms":3000,"tick_ms":16,
         "source":{"legacy":{"flying_pet_id":1,"pet_id":87,"balloon":"blue","head_band":null,"goggle":5,
             "character_id":4,"kart_id":3,"character":"driver"}},
@@ -50,8 +50,8 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
     assert_eq!(
         wire.rules_digest,
         [
-            255, 38, 109, 187, 211, 134, 220, 36, 40, 115, 211, 29, 79, 180, 88, 116, 109, 66, 205,
-            53, 163, 25, 25, 69, 159, 81, 125, 17, 150, 168, 178, 156
+            253, 165, 8, 160, 7, 195, 118, 30, 189, 63, 210, 66, 197, 185, 5, 234, 14, 94, 166,
+            175, 59, 155, 174, 207, 192, 56, 142, 161, 22, 232, 33, 97
         ]
     );
     let packet = encode(race, &wire)?;
@@ -80,7 +80,7 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
         ("/source/legacy/flying_pet_id", json!(2)),
         ("/policy/hold_steps", json!(4)),
         ("/teams/ids", json!([2, 1])),
-        ("/teams/revision", json!(2)),
+        ("/teams/revision", json!(1)),
         ("/teams/points", json!([9, 8, 6, 5, 4, 3, 2, 1])),
         ("/items/layout", json!(vec![9; 32])),
         ("/contact", json!(1)),

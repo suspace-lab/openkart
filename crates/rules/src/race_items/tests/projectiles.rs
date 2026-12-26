@@ -81,12 +81,14 @@ fn rocket_balloon_replaces_countdown_and_emp() -> Result<(), String> {
 #[test]
 fn lockdown_launcher_feedback_precedes_defenses_and_latches_on_entry() -> Result<(), String> {
     for item in [Item::LockdownRocket, Item::BlockRocket] {
-        check_launcher_feedback(item)?;
+        for teams in [false, true] {
+            check_launcher_feedback(item, teams)?;
+        }
     }
     Ok(())
 }
 
-fn check_launcher_feedback(item: Item) -> Result<(), String> {
+fn check_launcher_feedback(item: Item, teams: bool) -> Result<(), String> {
     let mut rules = test_rules(item);
     rules.defs.get_mut(item.name()).unwrap().duration.extend([
         ("set", 1000),
@@ -107,6 +109,13 @@ fn check_launcher_feedback(item: Item) -> Result<(), String> {
         gear.pet_rocket = Some(100);
     }
     let mut cars = field();
+    cars[0].team = teams.then_some(2);
+    cars[2].team = teams.then_some(1);
+    let launcher = |distance| Racer {
+        team: teams.then_some(1),
+        ..racer(1, distance)
+    };
+    cars[1] = launcher(0.);
     let mut armed = ItemState::new(3, 0, 42);
     armed.cars[1].slot = Some(item);
     cars[1].pressed = true;
@@ -119,9 +128,9 @@ fn check_launcher_feedback(item: Item) -> Result<(), String> {
         state.cars[1].shield_until = shield;
         state.cars[1].special_shield_until = special;
         state.cars[2].shield_until = 250;
-        cars[1] = racer(1, 17.);
+        cars[1] = launcher(17.);
         // The launcher is outside. The primary is hit and the other driver
-        // spends a shield, despite all three having ordinary rocket pets.
+        // spends a shield, even on the same team as the launcher.
         state.tick(&rules, &cars, 2016, 126, 0, fixed_destination)?;
         assert_eq!(
             state
@@ -138,7 +147,7 @@ fn check_launcher_feedback(item: Item) -> Result<(), String> {
             .any(|c| c.target == 2 && c.phase == "empShield"));
         let rng = state.rng;
         let inventory = state.cars[1];
-        cars[1] = racer(1, 18.);
+        cars[1] = launcher(18.);
         cars[1].active = false;
         state.tick(&rules, &cars, 2032, 127, 0, fixed_destination)?;
         assert!(state.events.is_empty());
@@ -159,7 +168,7 @@ fn check_launcher_feedback(item: Item) -> Result<(), String> {
             .iter()
             .any(|c| c.target == 1 && c.phase == "empIgnore" && c.end == 3048));
         for (step, distance) in [(129, 17.), (130, 19.)] {
-            cars[1] = racer(1, distance);
+            cars[1] = launcher(distance);
             state.tick(&rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
             assert!(state.events.is_empty());
         }
@@ -304,10 +313,10 @@ fn lockdown_variants_keep_distinct_rewards_and_share_the_pulse() -> Result<(), S
         assert_eq!(game.events.len(), 2);
         for (slot, phase) in [(0, "hit"), (2, "sub")] {
             assert_eq!(game.cars[slot].slot, Some(reward));
-            assert!(game.casts.iter().any(|c| c.id == id
-                && c.target == slot
-                && c.phase == phase
-                && c.item == item));
+            assert!(game
+                .casts
+                .iter()
+                .any(|c| c.id == id && c.target == slot && c.phase == phase && c.item == item));
             assert!(game.events.iter().any(|e| e.target as usize == slot
                 && e.item == item
                 && e.cast == Some(id)

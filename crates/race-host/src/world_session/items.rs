@@ -135,7 +135,8 @@ impl WorldSession {
     /// Empty placement lists use the course's own item cubes.
     pub fn enable_items(&mut self, seed: u32, boxes: Vec<[f64; 3]>) -> Result<(), String> {
         self.ready()?;
-        if self.steps() != 0
+        if self.header.rules.mode.is_grid_speed()
+            || self.steps() != 0
             || self.items.is_some()
             || boxes.len() > 4096
             || boxes.iter().flatten().any(|v| !v.is_finite())

@@ -125,7 +125,7 @@ fn capacity(track: &str, dynamic: bool, rules: Rules) -> Outcome<()> {
         track,
         kart,
         CHARACTER,
-        RaceOptions::new(LAPS),
+        rules.options(),
         REGION,
     )?;
     println!("capacity track={track} dynamic={dynamic}");
@@ -168,7 +168,7 @@ fn capacity(track: &str, dynamic: bool, rules: Rules) -> Outcome<()> {
                 let race = RaceId(inv.race);
                 let m = configured(&mut p, 8, race, &rules)?.manifest().clone();
                 assert_eq!(m.dynamic, dynamic);
-                assert_eq!(requires_baselines(&m), dynamic);
+                assert!(requires_baselines(&m));
                 rooms.push((addr, path, race, m));
             }
             // Admit the last seat across all rooms in one round.
@@ -216,7 +216,7 @@ fn capacity(track: &str, dynamic: bool, rules: Rules) -> Outcome<()> {
                         match msg {
                             Reliable::Start { .. } => driver.clock = Some((t, 0)),
                             Reliable::Baseline(s) => {
-                                assert!(dynamic && s.world.is_some() && s.ahead.is_some());
+                                assert!(s.world.is_some() && s.ahead.is_some());
                                 // No reconnects or resyncs. Expect step 1, every third
                                 // step and the settlement frame, in reliable order.
                                 let previous = driver.clock.unwrap().1;
@@ -233,7 +233,7 @@ fn capacity(track: &str, dynamic: bool, rules: Rules) -> Outcome<()> {
                                 driver.snapshot(t, *i, *s);
                             }
                             Reliable::Result(r) => {
-                                if dynamic {
+                                {
                                     let world =
                                         driver.world.as_ref().ok_or("missing final world")?;
                                     assert_eq!(driver.clock.map(|(_, end)| end), Some(r.steps));
@@ -241,7 +241,7 @@ fn capacity(track: &str, dynamic: bool, rules: Rules) -> Outcome<()> {
                                     assert_eq!(world.ranked, r.ranked);
                                     assert_eq!(world.scores, r.teams);
                                     assert_eq!(world.teams, rules.teams);
-                                    assert!(world.items.is_some());
+                                    assert_eq!(world.items.is_some(), rules.items.is_some());
                                 }
                                 driver.result = Some(r);
                             }
@@ -255,10 +255,7 @@ fn capacity(track: &str, dynamic: bool, rules: Rules) -> Outcome<()> {
                             _ => (),
                         }
                     }
-                    while let Some(b) = l.packet() {
-                        assert!(!dynamic, "unexpected dynamic datagram");
-                        driver.snapshot(t, *i, decode(*race, &b)?);
-                    }
+                    assert!(l.packet().is_none(), "unexpected single-car datagram");
                     if let Some((first, base)) = driver.clock {
                         let step = base + t - first + 6u32;
                         if step < 400 {

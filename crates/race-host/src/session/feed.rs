@@ -404,6 +404,10 @@ impl FrameObservation {
         self.dashboard.state_code = frame.booster_state;
         self.dashboard.main_ratio = frame.gauge_ratio;
         self.dashboard.draft_on = frame.draft.hud_active;
+        let team = frame.team_nitro.unwrap_or_default();
+        self.dashboard.team_booster = frame.team_nitro.is_some();
+        self.dashboard.team_ratio = team.ratio;
+        self.dashboard.team_settled_at_ms = team.settled_at_ms;
         self.wrong_way_since = frame
             .wrong_way
             .then(|| self.wrong_way_since.unwrap_or(frame.time_ms));

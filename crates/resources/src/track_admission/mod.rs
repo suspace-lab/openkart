@@ -144,6 +144,16 @@ pub(super) fn bytes(v: &Value) -> &[Value] {
 pub(super) fn integer(v: f64, max: f64) -> bool {
     v.is_finite() && v.fract() == 0. && v >= 0. && v <= max
 }
+fn item_grid(mode: &str) -> bool {
+    matches!(mode, "item-individual" | "item-team")
+}
+
+// The item grid shares the obstacle and hazard runtime, but also admits
+// placements marked onlyItemGame. Keep this separate from loader omission.
+fn shared_course(mode: &str) -> bool {
+    shared(mode) || item_grid(mode)
+}
+
 pub(super) fn shared(mode: &str) -> bool {
     [
         "time-attack",
@@ -363,10 +373,10 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
             continue;
         }
         let map_kind = match property.movable_type {
-            Some("banana" | "mine" | "mineHidden" | "waterMine") if shared(mode) => {
+            Some("banana" | "mine" | "mineHidden" | "waterMine") if shared_course(mode) => {
                 property.movable_type
             }
-            Some("forceZone") if factory_track && shared(mode) => property.movable_type,
+            Some("forceZone") if factory_track && shared_course(mode) => property.movable_type,
             _ => None,
         };
         if let Some(kind) = map_kind {
@@ -423,7 +433,7 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
                     obstacles.push(obstacle);
                 }
             }
-            None | Some("") | Some("dummy") if shared(mode) => {
+            None | Some("") | Some("dummy") if shared_course(mode) => {
                 if graph.track_node(root_id).is_some() {
                     collect_invisible_nodes(graph, root_id, false, &mut invisible_nodes);
                     dummy_visual_roots.push(json!({
@@ -436,7 +446,7 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
             _ => {}
         }
     }
-    let item_mode = matches!(mode, "item" | "item-individual" | "item-team");
+    let item_mode = mode == "item" || item_grid(mode);
     let obstacle_capacity: u64 = obstacles
         .iter()
         .filter_map(|row| row["admission"]["collisionTriangleCount"].as_u64())

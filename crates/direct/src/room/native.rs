@@ -1,7 +1,7 @@
 //! Nonblocking desktop handle for the regular direct client. Networking,
 //! prediction, and input pacing stay on the same room worker as the CLI.
 use super::{display::Transition, *};
-use openkart_race_host::{session::FieldStatus, TeamScore};
+use openkart_race_host::session::FieldStatus;
 use std::{
     net::SocketAddr,
     path::PathBuf,
@@ -429,6 +429,8 @@ impl FrameSink {
             || s.owner != u64::from(seat)
             || s.frames.iter().any(|f| !finite(f))
             || s.frames[usize::from(seat.max(1) - 1)].draft != s.state.draft
+            || TeamNitroState::for_frame(&s.frames[usize::from(seat.max(1) - 1)])
+                != s.state.team_nitro
         {
             return Err("invalid native presentation baseline".into());
         }
@@ -438,6 +440,15 @@ impl FrameSink {
         }
         if s.world.as_ref().and_then(|w| w.teams.as_deref()) != self.teams.as_deref() {
             return Err("teams disagree with the race agreement".into());
+        }
+        let pools = s.world.as_ref().and_then(|w| w.team_nitro_pools);
+        if (pools.is_some() && (items.is_some() || self.teams.is_none()))
+            || pools.is_some_and(|p| p.iter().any(|v| !(0. ..1.).contains(v)))
+            || s.frames
+                .iter()
+                .any(|f| f.team_nitro.is_some() != pools.is_some())
+        {
+            return Err("invalid team nitro baseline".into());
         }
         let mut status = FieldStatus {
             draft: s.state.draft,
@@ -454,15 +465,7 @@ impl FrameSink {
             }
             if let Some(teams) = &world.teams {
                 status.team = Some(*teams.get(focus).ok_or("missing driver team")?);
-                status.scores = world
-                    .scores
-                    .iter()
-                    .map(|s| TeamScore {
-                        team_id: s.team_id,
-                        points: s.points,
-                        best_rank: s.best_rank,
-                    })
-                    .collect();
+                status.scores.clone_from(&world.scores);
             }
             if let Some(items) = &world.items {
                 if items.cars.len() != self.count
@@ -561,12 +564,8 @@ impl FrameSink {
         if frame.step != result.steps {
             return Err("stale final display baseline".into());
         }
-        if !frame
-            .status
-            .scores
-            .iter()
-            .map(Score::from)
-            .eq(result.teams.iter().cloned())
+        if frame.status.scores != result.teams
+            || TeamScore::winner(&frame.status.scores) != result.winning_team
         {
             return Err("final team scores disagree with the receipt".into());
         }

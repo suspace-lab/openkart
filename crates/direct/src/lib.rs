@@ -5,7 +5,7 @@ use openkart_race_host::{
     authority::{Authority, Manifest, Results},
     host::inputs::*,
     session::Action,
-    DraftOutput, GateEvent, InputEdge, RolloutFrame,
+    DraftOutput, GateEvent, InputEdge, RolloutFrame, TeamNitroFrame, TeamScore,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -86,9 +86,9 @@ impl From<&Manifest> for Agreement {
     }
 }
 impl Agreement {
-    pub fn check(&self, m: &Manifest) -> Result<(), String> {
+    fn roster(&self, race: RaceId) -> Result<Roster, String> {
         let mut roster = Roster::new(
-            m.roster.race(),
+            race,
             self.roster
                 .iter()
                 .map(|&(id, v, slot)| Entry {
@@ -101,6 +101,11 @@ impl Agreement {
         if let Some(teams) = &self.rules.teams {
             roster = roster.with_teams(teams.ids.clone())?;
         }
+        Ok(roster)
+    }
+
+    pub fn check(&self, m: &Manifest) -> Result<(), String> {
+        let roster = self.roster(m.roster.race())?;
         // Exhaustive construction forces every new manifest field through
         // the wire. Never fill missing peer values from the local manifest.
         m.validate(&Manifest {
@@ -127,6 +132,13 @@ impl Agreement {
         // manifest exists. A valid historic digest alone cannot admit them.
         if self.rules.physics != openkart_race_host::match_rules::PHYSICS_REVISION {
             return Err("Incompatible rules.physics".into());
+        }
+        if let Some(team) = &self.rules.teams {
+            if team.revision != openkart_race_host::match_rules::TEAM_REVISION
+                || team.points != openkart_race_host::match_rules::TEAM_POINTS
+            {
+                return Err("Incompatible rules.teams".into());
+            }
         }
         Ok(())
     }
@@ -161,12 +173,15 @@ pub struct Finish {
     pub ranked: Vec<Event>,
     pub dnf: Vec<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub teams: Vec<Score>,
+    pub teams: Vec<TeamScore>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub winning_team: Option<u8>,
 }
 impl From<&Results> for Finish {
     fn from(r: &Results) -> Self {
         Self {
-            teams: r.teams.iter().map(Score::from).collect(),
+            teams: r.teams.clone(),
+            winning_team: r.winning_team(),
             steps: r.steps,
             ranked: r.finishers.iter().map(Event::from).collect(),
             dnf: r.dnf.iter().map(|id| id.0).collect(),
@@ -377,6 +392,25 @@ impl Seat {
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
 pub struct Remote(pub [i32; 3], pub [i16; 3], pub u64, pub bool);
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+pub struct TeamNitroState {
+    pub gauge: TeamNitroFrame,
+    pub slots: [f64; 3],
+    pub disabled: [bool; 3],
+    pub lock_started_ms: f64,
+}
+
+impl TeamNitroState {
+    fn for_frame(frame: &RolloutFrame) -> Option<Self> {
+        frame.team_nitro.map(|gauge| Self {
+            gauge,
+            slots: frame.slots,
+            disabled: frame.slot_disabled,
+            lock_started_ms: frame.slot_window_start_ms,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
 pub struct State {
     pub position: [f64; 3],
     pub velocity: [f64; 3],
@@ -384,6 +418,8 @@ pub struct State {
     pub drifting: bool,
     #[serde(default, skip_serializing_if = "DraftOutput::is_idle")]
     pub draft: DraftOutput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_nitro: Option<TeamNitroState>,
     pub booster: u32,
     pub lap: u32,
     pub section: u32,
@@ -398,6 +434,7 @@ impl From<&RolloutFrame> for State {
             gauge: f.gauge_ratio,
             drifting: f.drifting,
             draft: f.draft,
+            team_nitro: TeamNitroState::for_frame(f),
             booster: f.booster_state,
             lap: f.lap,
             section: f.section,

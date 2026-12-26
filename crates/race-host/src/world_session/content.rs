@@ -101,7 +101,7 @@ fn rematch_requires_a_new_grid_for_independent_vehicles() -> Result<(), String> 
             let mut invalid = load(&path);
             invalid.0.mode = crate::RaceMode::InfiniteBoost;
             let err = grid.rematch(&mut invalid, next).unwrap_err();
-            assert!(err.contains("ordinary time attack"));
+            assert_eq!(err, "Race mode does not match the shared grid");
             assert_eq!(grid.phase(), authority::Phase::Settled);
             assert_eq!(grid.manifest(), &original);
             assert_eq!(grid.receipt(), Some(&receipt));

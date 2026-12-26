@@ -53,7 +53,7 @@ pub(super) fn configure(
         args.laps = Some(room::LAPS);
         None
     };
-    args.mode = Some("time-attack".into());
+    args.mode = Some(rules.mode().as_str().into());
     args.speed = Some("standard".into());
     args.ghost = Some("off".into());
     args.records = Some(super::RecordMode::Off);

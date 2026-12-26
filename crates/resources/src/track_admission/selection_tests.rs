@@ -2358,6 +2358,22 @@ fn runtime_features_report_admitted_events_obstacles_and_mode_map_items() {
     assert_eq!(item["obstacleCapacity"], json!(0));
     assert_eq!(item["mapItems"], json!(0));
     assert_eq!(item["itemCubes"], json!(0));
+    let only_item = parsed_admission_course_with_map_item(Some(&[]), "banana", true);
+    assert_eq!(
+        runtime_features(&only_item, "time-attack").unwrap()["mapItemDescriptors"],
+        json!([])
+    );
+    for mode in ["item-individual", "item-team"] {
+        let room = runtime_features(&obstacle, mode).unwrap();
+        assert_eq!(room["obstacles"], features["obstacles"]);
+        let layout = runtime_features(&only_item, mode).unwrap();
+        assert_eq!(layout["mapItemDescriptors"][0]["kind"], "banana");
+        assert!(layout["admissionLedger"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["reason"] == "map-item-runtime-admitted"));
+    }
 }
 
 #[test]

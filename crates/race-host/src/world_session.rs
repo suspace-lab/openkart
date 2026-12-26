@@ -105,8 +105,12 @@ impl PreparedRace {
         capture: Option<String>,
         peers: impl Iterator<Item = Result<PreparedRace, String>>,
     ) -> Result<WorldSession, String> {
-        if self.0.story.is_some() || self.0.mode != RaceMode::TimeAttack {
-            return Err("Shared grid requires ordinary time attack".into());
+        let mode = self.0.mode;
+        if self.0.story.is_some()
+            || (mode != RaceMode::TimeAttack
+                && mode != RaceMode::grid(mode.is_item(), roster.teams().is_some()))
+        {
+            return Err("Race mode does not match the shared grid".into());
         }
         let entries = roster.entries();
         // Keep the course once. Defer clearance checks on authored slots until
@@ -190,7 +194,7 @@ impl PreparedRace {
             extra.into_iter().map(|(_, p)| p).collect()
         };
         let item_source = self.0.item_source(&session);
-        let grid = session
+        let mut grid = session
             .engine
             .into_vehicle_grid(
                 session.session,
@@ -201,6 +205,9 @@ impl PreparedRace {
                 vehicles,
             )
             .map_err(|e| e.to_string())?;
+        if mode.is_grid_speed() {
+            grid.enable_speed_rules(roster.teams())?;
+        }
         Ok(WorldSession {
             peer_sources,
             items: None,
@@ -226,6 +233,10 @@ impl WorldSession {
     }
     pub fn contact_events(&self) -> &[crate::ContactEvent] {
         self.grid.contact_events()
+    }
+
+    pub fn team_nitro_pools(&self) -> Option<&[f32; 8]> {
+        self.grid.team_nitro_pools()
     }
     pub fn roster(&self) -> &Roster {
         self.inputs.roster()
@@ -264,7 +275,7 @@ impl WorldSession {
     }
     /// Current totals from accepted ranks, in tie-break order.
     pub fn team_scores(&self) -> Result<Vec<TeamScore>, String> {
-        teams::standings(self.roster(), self.finishers())
+        teams::standings(self.roster(), self.finishers(), self.items.is_some())
     }
     pub fn all_finished(&self) -> bool {
         self.grid.all_finished()
@@ -319,6 +330,9 @@ impl WorldSession {
         select: impl FnOnce(&InputQueue) -> [bool; 8],
     ) -> Result<Vec<StepInput>, String> {
         self.ready()?;
+        if self.header.rules.mode.is_item() && self.items.is_none() {
+            return Err("Item grid requires its pickup layout before driving".into());
+        }
         let batch = self.inputs.freeze_batch(inputs)?;
         let active = select(&self.inputs);
         self.failed = true;
@@ -431,7 +445,8 @@ impl WorldSession {
         if saved.inputs.roster() != self.roster() {
             return Err("Checkpoint roster or configuration mismatch".into());
         }
-        if saved.teams != teams::standings(self.roster(), saved.grid.finishers())?
+        if saved.teams
+            != teams::standings(self.roster(), saved.grid.finishers(), self.items.is_some())?
             || saved.items.is_some() != self.items.is_some()
             || saved.items.as_ref().is_some_and(|i| {
                 self.item_field

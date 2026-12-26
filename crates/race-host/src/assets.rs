@@ -424,16 +424,6 @@ impl<'a> Client<'a> {
         self.index == PackIndex::P3563Cn
     }
 
-    // The launcher profile includes external model extents. Neither a
-    // matching HUD layout nor the same vehicle name establishes that data.
-    pub(crate) fn launcher_calibration(&self, mode: crate::RaceMode) -> bool {
-        self.is_p3563()
-            && matches!(
-                mode,
-                crate::RaceMode::TimeAttack | crate::RaceMode::InfiniteBoost
-            )
-    }
-
     // These indices share the license-era archive and HUD layout. Only the
     // matching regional time-attack tables can supply their S-series rows.
     pub(crate) fn legacy_time_attack(&self) -> Option<LegacyTimeAttack> {

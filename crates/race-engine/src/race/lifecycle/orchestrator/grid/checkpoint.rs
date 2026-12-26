@@ -102,6 +102,16 @@ impl StaticGrid {
         if self.field().progress.contacts.is_some() != saved.progress.contacts.is_some() {
             return Err("Grid contact policy changed");
         }
+        let live = &self.field().progress;
+        if live.catch_up != saved.progress.catch_up
+            || match (&live.team_nitro, &saved.progress.team_nitro) {
+                (Some(a), Some(b)) => !a.same_lineup(b),
+                (None, None) => false,
+                _ => true,
+            }
+        {
+            return Err("Grid mode changed");
+        }
         if let Some(events) = &saved.progress.contacts {
             let mut previous = None;
             for (seq, event) in events.iter().enumerate() {
