@@ -70,18 +70,29 @@ pub(super) fn prepare(
         if args.track.is_none() && args.kart.is_none() && args.character.is_none() && !search {
             return Ok(Prepared::Data(None));
         }
-        let selectors = match (
+        let pair = match (
             args.track.as_deref(),
             args.kart.as_deref(),
             args.character.as_deref(),
         ) {
-            _ if search => None,
-            (Some(track), Some(kart), Some(character)) => Some([track, kart, character]),
-            _ if args.kart_item_id.is_some() => None,
-            _ => config_selectors(request, args, resolved, profile),
-        };
-        let pair = RacePack::discover_for_race(client, request.region, selectors, &mut |_| {})
-            .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?;
+            _ if search => RacePack::discover(client, request.region, &mut |_| {}),
+            (Some(track), Some(kart), Some(character)) => RacePack::discover_for_race(
+                client,
+                request.region,
+                Some([track, kart, character]),
+                &mut |_| {},
+            ),
+            _ if args.kart_item_id.is_some() => {
+                RacePack::discover(client, request.region, &mut |_| {})
+            }
+            _ => RacePack::discover_with_defaults(
+                client,
+                request.region,
+                config_selectors(request, args, resolved, profile),
+                &mut |_| {},
+            ),
+        }
+        .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?;
         Prepared::Data(Some(pair))
     };
     let mut session = parameter_session(&resolved.config_path, client, request.region, args);

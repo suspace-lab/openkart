@@ -1105,7 +1105,7 @@ impl<'a> Client<'a> {
     }
 
     pub(crate) fn available_ids(&mut self, kind: AssetKind) -> Result<Vec<String>, String> {
-        self.matching_ids(kind, None)
+        self.matching_ids(kind, None, true)
     }
 
     // Share the catalog's admission and canonical spelling rules. Only an
@@ -1114,6 +1114,7 @@ impl<'a> Client<'a> {
         &mut self,
         kind: AssetKind,
         exact: Option<&str>,
+        validate_siblings: bool,
     ) -> Result<Vec<String>, String> {
         let mut ids = Vec::new();
         let mut seen = HashSet::new();
@@ -1139,7 +1140,7 @@ impl<'a> Client<'a> {
                 continue;
             };
             if let Some(id) = parts.next() {
-                if !matches(id) {
+                if !matches(id) && !validate_siblings {
                     // Missing or truncated siblings must still surface in
                     // catalog order, even when the requested ID is present.
                     let meta = fs::metadata(self.directory.join(&mount.file_name))

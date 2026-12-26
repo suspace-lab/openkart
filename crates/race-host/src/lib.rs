@@ -145,9 +145,35 @@ impl RacePack {
         selectors: Option<[&str; 3]>,
         progress: &mut dyn FnMut(&str),
     ) -> Result<(Self, Catalog), String> {
+        Self::discover_selection(directory, region, selectors, false, progress)
+    }
+
+    /// Keep full catalog archive validation when selectors include inherited
+    /// defaults, even if all three IDs can skip localized name lookup.
+    pub fn discover_with_defaults(
+        directory: &Path,
+        region: Region,
+        selectors: Option<[&str; 3]>,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(Self, Catalog), String> {
+        Self::discover_selection(directory, region, selectors, true, progress)
+    }
+
+    fn discover_selection(
+        directory: &Path,
+        region: Region,
+        selectors: Option<[&str; 3]>,
+        validate_siblings: bool,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(Self, Catalog), String> {
         progress(loading_text::get("reading_pack"));
         let mut client = assets::Client::open_race(directory.to_owned(), region)?;
-        let catalog = match selectors.and_then(|ids| Catalog::exact(&mut client, ids)) {
+        let selection = match selectors {
+            Some(ids) if validate_siblings => Catalog::exact(&mut client, ids, true)?,
+            Some(ids) => Catalog::exact(&mut client, ids, false).ok().flatten(),
+            None => None,
+        };
+        let catalog = match selection {
             Some(catalog) => catalog,
             None => Catalog::from_client(&mut client, progress)?,
         };
@@ -2247,7 +2273,7 @@ mod tests {
             .as_deref()
             .unwrap();
         for query in [name, "dragonSab", "missing"] {
-            assert!(Catalog::exact(&mut client, ["village_R01", query, "bazzi"]).is_none());
+            assert!(Catalog::exact(&mut client, ["village_R01", query, "bazzi"], false)?.is_none());
         }
         Ok(())
     }

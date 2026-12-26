@@ -99,12 +99,15 @@ impl Catalog {
         Self::from_client(&mut client, progress)
     }
 
-    pub(crate) fn exact(client: &mut Client<'_>, ids: [&str; 3]) -> Option<Self> {
+    pub(crate) fn exact(
+        client: &mut Client<'_>,
+        ids: [&str; 3],
+        validate_siblings: bool,
+    ) -> Result<Option<Self>, String> {
         // A canonical ID outranks any localized alias. Qualified owners
-        // and classic selectors still use full discovery. matching_ids also
-        // checks sibling mounts, falling back on any unverified archive.
+        // and classic selectors still use full discovery.
         if client.is_p2626()
-            || !client.modern_layout().ok()?
+            || !client.modern_layout().unwrap_or(false)
             || ids.iter().any(|id| {
                 id.is_empty()
                     || !id
@@ -112,22 +115,25 @@ impl Catalog {
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
             })
         {
-            return None;
+            return Ok(None);
         }
-        let mut entry = |kind, id: &str| {
-            let ids = client.matching_ids(kind, Some(id)).ok()?;
-            (ids.len() == 1).then(|| build_entries(ids, |_| Vec::new()))
-        };
-        Some(Self {
-            tracks: entry(AssetKind::Track, ids[0])?,
-            karts: entry(AssetKind::Kart, ids[1])?,
-            characters: entry(AssetKind::Character, ids[2])?,
+        let mut entry = |kind, id: &str| client.matching_ids(kind, Some(id), validate_siblings);
+        let tracks = entry(AssetKind::Track, ids[0])?;
+        let karts = entry(AssetKind::Kart, ids[1])?;
+        let characters = entry(AssetKind::Character, ids[2])?;
+        if tracks.len() != 1 || karts.len() != 1 || characters.len() != 1 {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            tracks: build_entries(tracks, |_| Vec::new()),
+            karts: build_entries(karts, |_| Vec::new()),
+            characters: build_entries(characters, |_| Vec::new()),
             track_laps: load_track_laps(client),
-            modern: client.modern_layout().ok()?,
-            p2626: client.is_p2626(),
+            modern: true,
+            p2626: false,
             legacy_s: false,
             paints: PaintTable::load(client),
-        })
+        }))
     }
 
     pub(crate) fn from_client(
