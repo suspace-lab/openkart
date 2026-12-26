@@ -1383,7 +1383,7 @@ impl Desktop {
             return false;
         };
         let room = world.room();
-        if !room.native_pages {
+        if room.observed_seat.is_none() {
             return false;
         }
         if key == KeyCode::Backspace {

@@ -206,6 +206,9 @@ impl Results {
 
     /// Both columns travel their own width. The left column owns advancement.
     pub(crate) fn page(&self) -> Option<(bool, f64)> {
+        if !self.native_pages {
+            return (!self.rows.is_empty()).then_some((false, 0.));
+        }
         self.pages.current(self.age_ms)
     }
 
@@ -471,6 +474,24 @@ mod tests {
             frames.map(|f| f.rider.unwrap().finish_motion),
             [12, 13, 13, 12]
         );
+    }
+
+    #[test]
+    fn ui_fallback_keeps_legacy_dnf_receipt_visible_until_exit() {
+        let mut room = Results::default();
+        assert_eq!(room.page(), None);
+        room.rows = project(
+            &mut [driver(None), driver(Some(1234.))],
+            0,
+            Some(&[None, Some(1)]),
+            None,
+            &["A".into(), "B".into()],
+            None,
+        );
+        assert!(!room.advance(Results::RACE_OVER_MS));
+        assert_eq!(room.page(), Some((false, 0.)));
+        assert!(!room.advance(30000.));
+        assert!(room.page().is_some());
     }
 
     #[test]

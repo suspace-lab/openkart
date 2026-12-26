@@ -25,7 +25,7 @@ pub(super) fn display_layout(
     room: &Results,
 ) -> DisplayLayout {
     let [w, h] = metrics.physical;
-    let size = if room.page().is_none() {
+    let size = if !room.native_pages || room.page().is_none() {
         driving_size
     } else if u64::from(w) * 3 <= u64::from(h) * 4 {
         [1400., 1050.]

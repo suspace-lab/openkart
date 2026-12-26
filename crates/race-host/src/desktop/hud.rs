@@ -1,5 +1,6 @@
 //! NativeUI quads with a procedural bitmap alphabet and a cached route.
 use super::*;
+pub(crate) mod room_overlay;
 use crate::host::FrameObservation;
 use openkart_race_engine::RuntimeError;
 type Gpu = BevyRenderer;
@@ -543,12 +544,14 @@ fn alphabet() -> Vec<u8> {
         (b'G', [15, 16, 16, 23, 17, 17, 15]),
         (b'H', [17, 17, 17, 31, 17, 17, 17]),
         (b'I', [14, 4, 4, 4, 4, 4, 14]),
+        (b'J', [7, 2, 2, 2, 2, 18, 12]),
         (b'K', [17, 18, 20, 24, 20, 18, 17]),
         (b'L', [16, 16, 16, 16, 16, 16, 31]),
         (b'M', [17, 27, 21, 21, 17, 17, 17]),
         (b'N', [17, 25, 25, 21, 19, 19, 17]),
         (b'O', [14, 17, 17, 17, 17, 17, 14]),
         (b'P', [30, 17, 17, 30, 16, 16, 16]),
+        (b'Q', [14, 17, 17, 17, 21, 18, 13]),
         (b'R', [30, 17, 17, 30, 20, 18, 17]),
         (b'S', [15, 16, 16, 14, 1, 1, 30]),
         (b'T', [31, 4, 4, 4, 4, 4, 4]),
@@ -557,6 +560,7 @@ fn alphabet() -> Vec<u8> {
         (b'W', [17, 17, 17, 21, 21, 21, 10]),
         (b'X', [17, 17, 10, 4, 10, 17, 17]),
         (b'Y', [17, 17, 10, 4, 4, 4, 4]),
+        (b'Z', [31, 1, 2, 4, 8, 16, 31]),
     ] {
         for (j, row) in rows.into_iter().enumerate() {
             for i in 0..5 {

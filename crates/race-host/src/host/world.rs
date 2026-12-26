@@ -2641,12 +2641,20 @@ impl WorldScene {
             return Ok(frame.hud.finish);
         }
         progress.receipt = self.receipt;
-        if let Some(podium) = self
-            .podium
-            .as_mut()
-            .filter(|_| self.hud.room.page().is_some())
-        {
-            let view = podium.prepare(renderer, client, &surface, &mut self.hud.room)?;
+        if self.hud.room.native_pages && self.hud.room.page().is_some() {
+            let mounted = match &mut self.podium {
+                Some(podium) => podium.prepare(renderer, client, &surface, &mut self.hud.room)?,
+                None => None,
+            };
+            let view = if let Some(view) = mounted {
+                view
+            } else {
+                // A failed mount already released its partial view. Keep the
+                // race camera behind both pages without retrying each frame.
+                self.podium = None;
+                surface.prepare(renderer, &frame, obs, time_ms, 0., false)?;
+                surface.view
+            };
             // Only the result stage and the existing NativeUI tree are
             // visible here. Race bars, mirrors and item effects stay behind.
             frame.passes.retain(|p| {
@@ -2803,6 +2811,13 @@ impl WorldScene {
                         for sprite in aim.iter().flatten() {
                             sprite.append(self.target, commands, bytes);
                         }
+                        self.hud.emit_room_overlay(
+                            renderer,
+                            self.target,
+                            self.size,
+                            commands,
+                            bytes,
+                        )?;
                     }
                     FramePass::Present => {}
                     _ => return Err("Normal-race pass has no desktop encoder".into()),

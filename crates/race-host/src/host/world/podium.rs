@@ -125,6 +125,15 @@ pub(super) fn live_label(
         .then(|| [0.5 + 0.5 * x / w, 0.5 - 0.5 * y / w])
 }
 
+fn keep_mount(result: Result<(), String>, remove: impl FnOnce()) -> bool {
+    if let Err(error) = result {
+        remove();
+        eprintln!("Podium unavailable, displaying results over the track: {error}");
+        return false;
+    }
+    true
+}
+
 impl Podium {
     pub(super) fn rider(&self, index: usize) -> &Rider {
         &self.riders[if self.riders.len() == 1 { 0 } else { index }]
@@ -143,14 +152,16 @@ impl Podium {
         client: &mut Client<'_>,
         surface: &frame::RaceSurface,
         results: &mut Results,
-    ) -> Result<u32, RuntimeError> {
+    ) -> Result<Option<u32>, RuntimeError> {
         let view = if let Some(view) = self.view {
             view
         } else {
             let view = renderer.create_view()?;
-            if let Err(err) = self.mount(renderer, client, surface, view, results) {
+            let mounted = self.mount(renderer, client, surface, view, results);
+            if !keep_mount(mounted, || {
                 let _ = renderer.remove_view(view);
-                return Err(RuntimeError::from(format!("Result scene: {err}")));
+            }) {
+                return Ok(None);
             }
             self.view = Some(view);
             view
@@ -172,7 +183,7 @@ impl Podium {
                 project_label(&camera, [input[24], input[25] + 2.5 + extra, input[26]]);
         }
         results.podium_positions = positions;
-        Ok(view)
+        Ok(Some(view))
     }
 
     fn mount(
@@ -400,6 +411,13 @@ mod tests {
             let path = format!("stuff/award/stand/{name}.1s");
             let bytes = client.find(&path)?.ok_or(path)?;
             let asset = ResourceAsset::new("scene", &bytes).map_err(msg)?;
+            let missing = asset
+                .scene_anchors(&["missing-test-anchor"])
+                .map(|_| ())
+                .map_err(msg);
+            let mut released = false;
+            assert!(!keep_mount(missing, || released = true));
+            assert!(released);
             let mounts = asset.scene_anchors(anchors).map_err(msg)?;
             assert_eq!(mounts.len(), anchors.len());
             assert!(mounts.iter().flatten().all(|v| v.is_finite()));
@@ -414,4 +432,18 @@ mod tests {
         }
         Ok(())
     }
+}
+
+#[test]
+fn ui_fallback_discards_partial_podium_only_on_failure() {
+    for failure in [
+        "Missing stand/indi.1s",
+        "Missing textures",
+        "Missing anchor first",
+    ] {
+        let mut removed = false;
+        assert!(!keep_mount(Err(failure.into()), || removed = true));
+        assert!(removed);
+    }
+    assert!(keep_mount(Ok(()), || panic!("removed a complete podium")));
 }
