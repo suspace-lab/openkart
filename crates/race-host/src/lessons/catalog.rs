@@ -104,7 +104,7 @@ fn parse(key: Id, row: &Value, locale: &Value) -> Result<Course, String> {
 
 /// Only the matching native catalog is eligible, even if legacy files coexist.
 pub fn list(data: &Path) -> Result<Vec<Course>, String> {
-    let mut client = Client::open(data)?;
+    let mut client = Client::open_with_region(data, crate::Region::Auto)?;
     let (rules, locale, school) = if client.is_p872() {
         (
             "track_/common/challenge.bml",

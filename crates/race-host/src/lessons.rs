@@ -142,14 +142,20 @@ impl Session {
             return Err("Unsupported course objective".into());
         }
         let progress = Progress::read(directory).map_err(|e| e.to_string())?;
-        let mut race = PreparedRace::load(
-            data,
-            &course.track,
-            kart,
-            character,
-            RaceOptions::new(course.laps),
-            Region::Cn,
-        )?;
+        let mut options = RaceOptions::new(course.laps);
+        if let Id::Exam(id) = key {
+            use crate::SpeedGrade;
+            options.speed = match id >> 4 {
+                0 => SpeedGrade::Rookie,
+                1 => SpeedGrade::Beginner,
+                2 => SpeedGrade::L3,
+                3 => SpeedGrade::L2,
+                4 => SpeedGrade::L1,
+                _ => return Err("Unknown exam speed group".into()),
+            };
+        }
+        let mut race =
+            PreparedRace::load(data, &course.track, kart, character, options, Region::Cn)?;
         if let crate::RaceSource::Legacy(pack) = &mut race.0.source {
             pack.preparation
                 .as_mut()

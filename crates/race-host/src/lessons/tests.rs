@@ -22,6 +22,29 @@ fn catalogs() -> Result<(), String> {
     assert_eq!(exam(0x45).limit_ms, Some(156000));
     assert_eq!(exam(0x35).limit_ms, Some(170000));
     assert_eq!(exam(0x43).limit_ms, Some(39000));
+    // Offline grade validation must use the same active IDs and inclusive
+    // deadlines as the regional catalog, even without a mounted pack.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lessons-v1.json");
+    for course in &old {
+        let Id::Exam(id) = course.key else {
+            unreachable!()
+        };
+        let limit = course.limit_ms.unwrap().max(1);
+        let write = |ms: u32| {
+            let save = serde_json::json!({"exams": {(id.to_string()): ms}, "school": {}});
+            std::fs::write(&file, save.to_string()).unwrap();
+        };
+        write(limit);
+        assert_eq!(
+            Progress::read(dir.path()).unwrap().license_grade(),
+            course.grade
+        );
+        if course.grade.is_some() {
+            write(limit + 1);
+            assert!(Progress::read(dir.path()).is_err());
+        }
+    }
     assert_eq!(school(19).kind, Kind::ChangeItem);
     assert_eq!(school(19).limit_ms, Some(4500));
     assert_ne!(school(9).kind, Kind::ChangeItem);
@@ -113,6 +136,42 @@ fn timed_retry() -> Result<(), String> {
             .is_none());
     }
     Ok(())
+}
+
+#[test]
+fn grade_cache_must_agree_with_exam_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let file = path.join("lessons-v1.json");
+    let course = Course {
+        key: Id::Exam(0x45),
+        title: String::new(),
+        track: String::new(),
+        limit_ms: Some(156000),
+        laps: 1,
+        kind: Kind::Timed,
+        grade: Some(4),
+        start_hint: None,
+        pass_message: None,
+    };
+    for invalid in [
+        r#"{"exams":{},"school":{},"license_grade":255}"#,
+        r#"{"exams":{},"school":{"5":1200},"license_grade":0}"#,
+        r#"{"exams":{"69":155000},"school":{},"license_grade":3}"#,
+        r#"{"exams":{"69":0},"school":{},"license_grade":4}"#,
+        r#"{"exams":{"69":156001},"school":{},"license_grade":4}"#,
+        r#"{"exams":{"70":15000},"school":{},"license_grade":4}"#,
+    ] {
+        std::fs::write(&file, invalid).unwrap();
+        assert!(Progress::read(path).is_err(), "{invalid}");
+        assert!(Progress::complete(path, &course, 150000).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), invalid);
+    }
+    std::fs::write(&file, r#"{"exams":{"69":155000},"school":{}}"#).unwrap();
+    assert_eq!(Progress::read(path).unwrap().license_grade(), Some(4));
+    let repeated = Progress::complete(path, &course, 150000).unwrap();
+    assert_eq!(repeated.license_grade(), Some(4));
+    assert_eq!(repeated.completion_ms(&course), Some(155000));
 }
 
 #[test]
