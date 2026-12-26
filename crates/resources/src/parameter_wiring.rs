@@ -24,7 +24,7 @@ pub const BODY_PARAM_FIELD_COVERAGE: &[FieldCoverage] = &[
     FieldCoverage { name: "antiCollideBalance", disposition: FieldDisposition::Parsed },
     FieldCoverage { name: "backwardAccel", disposition: FieldDisposition::Parsed },
     FieldCoverage { name: "boostAccelFactor", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "boostAccelFactorOnlyItem", disposition: FieldDisposition::Ignored("item-only boost acceleration is outside the supported solo modes") },
+    FieldCoverage { name: "boostAccelFactorOnlyItem", disposition: FieldDisposition::Parsed },
     FieldCoverage { name: "chargeBoostBySpeed", disposition: FieldDisposition::Parsed },
     FieldCoverage { name: "cornerDrawFactor", disposition: FieldDisposition::Parsed },
     FieldCoverage { name: "draftMulAccelFactor", disposition: FieldDisposition::Parsed },

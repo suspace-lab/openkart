@@ -1708,7 +1708,10 @@ impl Race {
             self.story.as_ref().map(|m| {
                 (
                     m.track.as_str(),
-                    m.items.as_ref().is_some_and(|items| !items.attack),
+                    m.items
+                        .as_ref()
+                        .filter(|items| !items.attack)
+                        .map(|items| items.bank.rules.mode),
                 )
             }),
             legacy.preparation.as_deref(),

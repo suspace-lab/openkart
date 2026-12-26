@@ -70,7 +70,6 @@ impl TuningReport {
 struct Config {
     words: [f64; 512],
     stock: [u16; 4],
-    tail_light: Value,
 }
 
 fn config(
@@ -89,7 +88,7 @@ fn config(
         &inventory.base,
         &inventory.local,
     )?;
-    let (words, _, presentation, _, _, _, stock) = equipment_configuration(
+    let (words, _, _, _, _, _, stock) = equipment_configuration(
         client,
         &rig.root,
         &rig.graph,
@@ -98,11 +97,7 @@ fn config(
         &Default::default(),
         Some(&resolved),
     )?;
-    Ok(Config {
-        words,
-        stock,
-        tail_light: presentation["tailLampColorSource"].clone(),
-    })
+    Ok(Config { words, stock })
 }
 
 struct OnKart<'a, 'data> {
@@ -529,37 +524,38 @@ fn factory(
     }
 }
 
-fn plant_parts(report: &mut TuningReport, kart: &mut OnKart<'_, '_>) {
-    for ((kind, id), item) in &kart.inventory.items {
-        if !matches!(
-            kind.as_str(),
-            "tuneEnginePatch" | "tuneHandle" | "tuneWheel" | "tuneSupportKit"
-        ) {
+fn plant_parts(
+    report: &mut TuningReport,
+    client: &mut Client<'_>,
+    inventory: &Inventory,
+    rig: &Rig,
+) -> Result<(), String> {
+    let stock =
+        super::resolved_assembly(client, inventory, rig, json!({"kartItemId": rig.id}), None)?;
+    for ((kind, id), item) in &inventory.items {
+        let Some(slot) = super::inventory::plant_slot(kind) else {
             continue;
-        }
+        };
         let system = "旧工厂 AddSpec/SetSpec";
         let option = format!("{kind}/{id}");
-        let has_speed_effect = item.props.keys().any(|(source, field)| {
-            source == "tune"
-                && matches!(
-                    super::inventory::disposition(source, field),
-                    Some(super::Key::Bound | super::Key::Missing)
-                )
-        });
-        if !has_speed_effect {
+        if id
+            .parse()
+            .ok()
+            .and_then(|id| inventory.plant_modes.get(&(slot, id)))
+            .is_none_or(Vec::is_empty)
+        {
             report.record(system, &option, Status::Ignored, "仅库存或其他模式效果");
             continue;
         }
-        let Some(request) = selection(kind, id, kart.rig, kart.inventory, item) else {
+        let Some(request) = selection(kind, id, rig, inventory, item) else {
             report.record(system, &option, Status::Missing, "没有可用目录选择");
             continue;
         };
-        match kart.apply(request) {
+        match super::resolved_assembly(client, inventory, rig, request, None) {
             Ok(actual) => {
                 let tail = item.props.get(&("tune".into(), "tailLampColor".into()));
                 let tail_matches = tail.is_none_or(|tail| {
-                    actual
-                        .tail_light
+                    actual.cosmetics["tailLight"]
                         .as_str()
                         .is_some_and(|color| color.split_whitespace().eq(tail.split_whitespace()))
                 });
@@ -570,7 +566,7 @@ fn plant_parts(report: &mut TuningReport, kart: &mut OnKart<'_, '_>) {
                         Status::ValueMismatch,
                         "旧工厂尾灯颜色与原表不一致",
                     );
-                } else if actual.words != kart.baseline.words || tail.is_some() {
+                } else if actual.words != stock.words || tail.is_some() {
                     report.record(system, &option, Status::Wiring, "");
                 } else {
                     report.record(system, &option, Status::Missing, "驾驶向量与原配相同");
@@ -579,6 +575,7 @@ fn plant_parts(report: &mut TuningReport, kart: &mut OnKart<'_, '_>) {
             Err(error) => report.record(system, &option, Status::Missing, &error),
         }
     }
+    Ok(())
 }
 
 fn xun_parts(
@@ -965,7 +962,7 @@ fn sweep(client: &mut Client<'_>, inventory: &Inventory) -> Result<TuningReport,
         &classic_rules.groups,
     );
     let plant = rig(client, "classic")?;
-    plant_parts(&mut report, &mut OnKart::new(client, inventory, &plant)?);
+    plant_parts(&mut report, client, inventory, &plant)?;
     xv1(&mut report, &mut OnKart::new(client, inventory, &x)?, 7)?;
     xv1(&mut report, &mut OnKart::new(client, inventory, &v1)?, 8)?;
     let mut kart = OnKart::new(client, inventory, &xun)?;

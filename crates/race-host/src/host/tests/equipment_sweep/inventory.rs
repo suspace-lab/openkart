@@ -1,5 +1,6 @@
 //! Read the expectations independently of the desktop equipment resolver.
 use super::super::bootstrap::parse_pack_table_root;
+use super::{sweep_modes, RaceMode};
 use crate::assets::{table_attr, Client};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -194,8 +195,6 @@ pub(super) fn disposition(source: &str, key: &str) -> Option<Key> {
             | "itemSlotCapacity"
             | "startForwardAccelItem"
             | "startForwardAccelFactorItem"
-            | "startBoosterTimeItem"
-            | "boostAccelFactorOnlyItem"
             | "teamBoosterTime"
             | "ability"
             | "fired"
@@ -205,6 +204,10 @@ pub(super) fn disposition(source: &str, key: &str) -> Option<Key> {
         (
             "tune",
             "startBoosterTimeSpeed"
+            | "speedSlotCapacity"
+            | "startBoosterTimeItem"
+            | "animalBoosterTime"
+            | "boostAccelFactorOnlyItem"
             | "transAccelFactor"
             | "cornerDrawFactor"
             | "driftEscapeForce"
@@ -215,14 +218,12 @@ pub(super) fn disposition(source: &str, key: &str) -> Option<Key> {
         ) => Bound,
         (
             "tune",
-            "speedSlotCapacity"
-            | "slipBrake"
+            "slipBrake"
             | "rearGripFactor"
             | "frontGripFactor"
             | "driftSlipFactor"
             | "gripBrake"
             | "startForwardAccelSpeed"
-            | "animalBoosterTime"
             | "antiCollideBalance"
             | "steerConstraint"
             | "tailLampColor"
@@ -282,6 +283,18 @@ pub(super) struct Item {
     pub ambiguous: bool,
 }
 
+fn matches_mode(node: &Value, mode: RaceMode) -> bool {
+    let token = match mode {
+        RaceMode::TimeAttack | RaceMode::InfiniteBoost => "TimeAttack",
+        RaceMode::SpeedSolo => "SpeedIndi",
+        RaceMode::SpeedTeam => "SpeedTeam",
+        RaceMode::ItemSolo => "ItemIndi",
+        RaceMode::ItemTeam => "ItemTeam",
+    };
+    table_attr(node, "gameType")
+        .is_none_or(|list| list.trim().is_empty() || list.split(';').any(|s| s.trim() == token))
+}
+
 impl Item {
     pub fn attr(&self, name: &str) -> Option<&str> {
         self.props
@@ -295,15 +308,12 @@ impl Item {
         );
     }
 
-    fn effects(&mut self, row: &Value) {
+    fn effects(&mut self, row: &Value, modes: &[RaceMode]) {
         for effect in children(row) {
             let source = match effect["name"].as_str().unwrap_or("") {
                 "UiValue" | "UiKartSpec" => continue,
                 "EnchanterAddSpec" | "EnchanterAddExistSpec" | "EnchanterSetSpec"
-                    if table_attr(effect, "gameType").is_none_or(|modes| {
-                        modes.trim().is_empty()
-                            || modes.split(';').any(|mode| mode.trim() == "TimeAttack")
-                    }) =>
+                    if modes.iter().any(|&mode| matches_mode(effect, mode)) =>
                 {
                     "tune"
                 }
@@ -333,6 +343,16 @@ impl Item {
     }
 }
 
+pub(super) fn plant_slot(kind: &str) -> Option<&'static str> {
+    match kind {
+        "tuneEnginePatch" => Some("engine"),
+        "tuneHandle" => Some("handle"),
+        "tuneWheel" => Some("wheel"),
+        "tuneSupportKit" => Some("booster"),
+        _ => None,
+    }
+}
+
 pub(super) fn part_slot(category: &str) -> Option<usize> {
     PARTS.iter().position(|slot| {
         category
@@ -357,6 +377,8 @@ pub(super) struct Inventory {
     pub local: Value,
     pub items: BTreeMap<(String, String), Item>,
     pub x_scores: Value,
+    // Keep the per-node admission rules even after the sweep takes the item map.
+    pub plant_modes: BTreeMap<(&'static str, u16), Vec<RaceMode>>,
 }
 
 impl Inventory {
@@ -407,6 +429,7 @@ impl Inventory {
             }
         }
         let region = format!("zeta_/{}", client.pack_region());
+        let supported = sweep_modes(client);
         let mut catalog = Self {
             base: std::sync::Arc::unwrap_or_clone(base),
             local: std::sync::Arc::unwrap_or_clone(local),
@@ -474,7 +497,25 @@ impl Inventory {
                         .items
                         .entry(((*kind).into(), id.into()))
                         .or_default();
-                    item.effects(definition);
+                    item.effects(definition, supported);
+                    let Some(slot) = plant_slot(kind) else {
+                        continue;
+                    };
+                    let modes = supported
+                        .iter()
+                        .copied()
+                        .filter(|mode| {
+                            children(definition).any(|node| {
+                                matches!(
+                                    node["name"].as_str(),
+                                    Some("EnchanterAddSpec" | "EnchanterSetSpec")
+                                ) && matches_mode(node, *mode)
+                            })
+                        })
+                        .collect();
+                    catalog
+                        .plant_modes
+                        .insert((slot, id.parse().map_err(|_| "invalid plant ID")?), modes);
                     if let Some(name) =
                         table_attr(definition, "name").filter(|_| item.title.is_empty())
                     {
@@ -510,7 +551,7 @@ impl Inventory {
                         .or_default();
                     item.read("tune", group);
                     item.read("tune", row);
-                    item.effects(row);
+                    item.effects(row, supported);
                     if let Some(skill) = skills.get(group_id) {
                         item.read("tune", skill);
                         item.title = table_attr(skill, "skillName").unwrap_or("").into();

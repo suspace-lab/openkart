@@ -997,25 +997,80 @@ mod tests {
     #[test]
     #[ignore = "requires OPENKART_TEST_P3563_DATA"]
     fn p3563_item_enchant_groups_are_separate_from_kart_defaults() -> Result<(), String> {
-        use std::collections::BTreeSet;
+        use std::collections::{BTreeMap, BTreeSet};
         let data = std::env::var_os("OPENKART_TEST_P3563_DATA").expect("P3563 Data directory");
         let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
         let table = enchant_table(&mut client)?.expect("P3563 enchant table");
+        let path = "zeta_/cn/engine/kart12TuningData.xml";
+        let file = client.find_exact(path)?.ok_or("missing Xun skill table")?;
+        let tuning = parse_pack_table_root(path, &file.bytes)?;
+        let skills = tuning["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "tuningSkillSet")
+            .unwrap();
+        let mut groups = BTreeMap::new();
+        for skill in skills["children"].as_array().unwrap() {
+            let id = table_attr(skill, "idx").unwrap().parse::<u16>().unwrap();
+            let group = table_attr(skill, "tuneGroupId")
+                .unwrap()
+                .parse::<u16>()
+                .unwrap();
+            if id >= 10 {
+                assert!(groups.insert(id, group).is_none());
+            }
+        }
+        assert_eq!(
+            groups,
+            (10..=21)
+                .zip([511, 512, 513, 514, 521, 522, 523, 524, 531, 532, 533, 534])
+                .collect()
+        );
         let mut tiers = BTreeSet::new();
-        let mut effects = BTreeSet::new();
+        let mut counts = [BTreeMap::new(), BTreeMap::new()];
         for group in table["children"].as_array().unwrap() {
             let id = table_attr(group, "id").unwrap().parse::<u16>().unwrap();
-            if !(101..=120).contains(&id) {
+            let xun = groups.values().any(|&group| group == id);
+            if !xun && !(101..=120).contains(&id) {
                 continue;
             }
-            for tune in group["children"].as_array().unwrap() {
-                let tier = table_attr(tune, "id").unwrap().parse::<u16>().unwrap();
-                assert!(tiers.insert((id, tier)));
-                for effect in tune["children"].as_array().unwrap() {
-                    effects.insert(effect["name"].as_str().unwrap());
+            let levels = group["children"].as_array().unwrap();
+            if xun {
+                assert_eq!(levels.len(), 5, "group {id}");
+            }
+            for tier in levels {
+                let level = table_attr(tier, "id").unwrap().parse::<u16>().unwrap();
+                assert!(tiers.insert((id, level)));
+                for effect in tier["children"].as_array().unwrap() {
+                    *counts[usize::from(xun)]
+                        .entry(effect["name"].as_str().unwrap())
+                        .or_insert(0) += 1;
                 }
             }
         }
+        assert_eq!(
+            counts[0],
+            BTreeMap::from([
+                ("EnchanterShield", 49),
+                ("EnchanterGain", 20),
+                ("EnchanterFiredGain", 4),
+                ("EnchanterFiringGain", 3),
+                ("EnchanterGetLucci", 3),
+                ("EnchanterWaterEscape", 1),
+                ("EnchanterTwoRocket", 1),
+            ])
+        );
+        assert_eq!(
+            counts[1],
+            BTreeMap::from([
+                ("EnchanterShield", 75),
+                ("EnchanterGain", 30),
+                ("EnchanterFiredGain", 5),
+                ("EnchanterFiringGain", 5),
+                ("EnchanterWaterEscape", 5),
+            ])
+        );
         let expected = (101..=120).flat_map(|id| {
             let max = match id {
                 104 | 109 | 110 | 112 | 113 | 115 | 116 | 117 => 1,
@@ -1023,19 +1078,10 @@ mod tests {
             };
             (1..=max).map(move |tier| (id, tier))
         });
-        assert_eq!(tiers, expected.collect());
-        assert_eq!(
-            effects,
-            BTreeSet::from([
-                "EnchanterShield",
-                "EnchanterGain",
-                "EnchanterFiredGain",
-                "EnchanterFiringGain",
-                "EnchanterGetLucci",
-                "EnchanterWaterEscape",
-                "EnchanterTwoRocket",
-            ])
-        );
+        let xun = groups
+            .values()
+            .flat_map(|&id| (1..=5).map(move |tier| (id, tier)));
+        assert_eq!(tiers, expected.chain(xun).collect());
 
         // Check both source tables, including defaults hidden by localized rows.
         let mut defaults = BTreeSet::new();

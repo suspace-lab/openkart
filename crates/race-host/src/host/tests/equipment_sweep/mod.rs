@@ -16,14 +16,21 @@ use std::{
 };
 
 mod inventory;
-#[path = "../vehicle_sweep/mod.rs"]
-mod vehicle_sweep;
 mod triggers;
 mod tuning;
+#[path = "../vehicle_sweep/mod.rs"]
+mod vehicle_sweep;
 use inventory::{children, disposition, ignored, part_slot, Inventory, Item, Key, PARAMS, PARTS};
 
 type Words = ([f64; 512], [f64; 36]);
-const MODES: [RaceMode; 2] = [RaceMode::TimeAttack, RaceMode::InfiniteBoost];
+const MODES: [RaceMode; 6] = [
+    RaceMode::TimeAttack,
+    RaceMode::InfiniteBoost,
+    RaceMode::SpeedSolo,
+    RaceMode::SpeedTeam,
+    RaceMode::ItemSolo,
+    RaceMode::ItemTeam,
+];
 const PACKS: [&str; 6] = ["P3563", "P872", "P1141", "P1243", "P1616", "P2626"];
 
 #[derive(Default, PartialEq)]
@@ -152,6 +159,16 @@ fn read_actor_texture(
     Ok(rgba)
 }
 
+fn sweep_modes(client: &Client<'_>) -> &'static [RaceMode] {
+    if client.is_p3563() {
+        &MODES
+    } else if client.is_p2626() {
+        &MODES[..1]
+    } else {
+        &MODES[..2]
+    }
+}
+
 fn resolved_assembly(
     client: &mut Client<'_>,
     inventory: &Inventory,
@@ -173,23 +190,41 @@ fn resolved_assembly(
         cosmetics::RaceCosmetics::default()
     };
     let has_exceed_selection = selection.exceed.is_some();
-    let resolved = if !client.is_p2626() && selection.uses_explicit_build() {
-        Some(resolve_with_tables(
-            client,
-            &rig.name,
-            RaceMode::TimeAttack,
-            selection,
-            &inventory.base,
-            &inventory.local,
-        )?)
-    } else {
-        None
-    };
     let mut result = Assembly::default();
-    for mode in MODES {
-        if client.is_p2626() && mode != RaceMode::TimeAttack {
-            continue;
-        }
+    for &mode in sweep_modes(client) {
+        let resolved = if !client.is_p2626() && selection.uses_explicit_build() {
+            let mut request = selection.clone();
+            // The production resolver rejects a part with no effects for this
+            // race. Compare against stock in those modes, keeping rows aligned.
+            if let Some(parts) = &mut request.plant_parts {
+                for (slot, part) in [
+                    ("engine", &mut parts.engine),
+                    ("handle", &mut parts.handle),
+                    ("wheel", &mut parts.wheel),
+                    ("booster", &mut parts.booster),
+                ] {
+                    if let Some(crate::EquipmentItem::Id(id)) = part {
+                        if inventory
+                            .plant_modes
+                            .get(&(slot, *id))
+                            .is_some_and(|allowed| !allowed.is_empty() && !allowed.contains(&mode))
+                        {
+                            *part = None;
+                        }
+                    }
+                }
+            }
+            Some(resolve_with_tables(
+                client,
+                &rig.name,
+                mode,
+                request,
+                &inventory.base,
+                &inventory.local,
+            )?)
+        } else {
+            None
+        };
         let (words, flags, presentation, grade, single_rear_wheel, options, stock_parts) =
             equipment_configuration(
                 client,
@@ -391,12 +426,7 @@ fn selection(
             selection[format!("{category}Id")] = json!(id.parse::<u16>().ok()?);
         }
         "tuneEnginePatch" | "tuneHandle" | "tuneWheel" | "tuneSupportKit" => {
-            let slot = match category {
-                "tuneEnginePatch" => "engine",
-                "tuneHandle" => "handle",
-                "tuneWheel" => "wheel",
-                _ => "booster",
-            };
+            let slot = inventory::plant_slot(category)?;
             selection["plantParts"] = json!({slot: id.parse::<u16>().ok()?});
         }
         "enchant" => {
@@ -744,12 +774,27 @@ fn compare(
         if matches!(source.as_str(), "part" | "tune" | "pet")
             && disposition(source, key) == Some(Key::Bound)
         {
-            if let Some(index) = field_index(key) {
-                let changed = baseline
-                    .words
-                    .iter()
-                    .zip(&actual.words)
-                    .any(|((a, _), (b, _))| a[index] != b[index]);
+            let index = match key.as_str() {
+                "boostAccelFactorOnlyItem" => Some(269),
+                "startBoosterTimeItem" => Some(312),
+                "animalBoosterTime" => Some(334),
+                "speedSlotCapacity" => Some(308),
+                _ => field_index(key),
+            };
+            if let Some(index) = index {
+                let changed = baseline.words.iter().zip(&actual.words).zip(MODES).any(
+                    |(((a, _), (b, _)), mode)| {
+                        let applies = match key.as_str() {
+                            "boostAccelFactorOnlyItem" | "startBoosterTimeItem" => mode.is_item(),
+                            "speedSlotCapacity"
+                            | "startBoosterTimeSpeed"
+                            | "startForwardAccelSpeed"
+                            | "StartForwardAccelSpeed" => !mode.is_item(),
+                            _ => true,
+                        };
+                        applies && a[index] != b[index]
+                    },
+                );
                 if !changed {
                     result.issue(
                         format!("physical:{source}.{key}"),
@@ -835,7 +880,7 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
     }
     let categories = std::env::var("OPENKART_TEST_EQUIPMENT_CATEGORIES").ok();
     let mut report = String::from("# OpenKart 装备全量扫描\n\n");
-    report.push_str("范围为桌面单人计时赛与无限氮气。道具赛必杀、队伍配色、联机房间、车手奖励和限时驾照按有意忽略处理。\n\n");
+    report.push_str("P3563 驾驶参数覆盖计时、无限氮气、个人与组队竞速、个人与组队道具。旧版沿用原扫描范围。道具赛必杀、队伍配色、联机房间、车手奖励和限时驾照按有意忽略处理。\n\n");
     report.push_str("同一物品在不同原版包分别计数。分类表独有条目按表内 ID 计数。未接入的分类仍枚举全量物品、属性和可定位资源。\n\n");
     let mut listed =
         String::from("| 版本 | 分类 | ID | 名称 | 疑似漏接 |\n| --- | --- | --- | --- | --- |\n");
@@ -1410,5 +1455,67 @@ fn p3563_skid_mounts_the_authored_texture() -> Result<(), String> {
         result.changed,
         "P3563 skidMark:3 left the stock assembly unchanged"
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn equipment_mode_resolves_plant_parts_for_each_race() -> Result<(), String> {
+    let path = PathBuf::from(
+        std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("set OPENKART_TEST_P3563_DATA")?,
+    );
+    let mut client = Client::open(&path)?;
+    let inventory = Inventory::load(&mut client)?.ok_or("missing ItemTable")?;
+    let rig = choose_rig(&mut client, &inventory, "classic")?.ok_or("missing classic kart")?;
+    let assemble = |client: &mut Client<'_>, parts: Value| {
+        resolved_assembly(
+            client,
+            &inventory,
+            &rig,
+            json!({"kartItemId": rig.id, "plantParts": parts}),
+            None,
+        )
+    };
+    let stock = assemble(&mut client, json!({}))?;
+    let wheel = assemble(&mut client, json!({"wheel": 14}))?;
+    let animal = assemble(&mut client, json!({"booster": 3}))?;
+    let pump = assemble(&mut client, json!({"booster": 12}))?;
+    let tuned = resolved_assembly(
+        &mut client,
+        &inventory,
+        &rig,
+        json!({"kartItemId": rig.id, "classicProgression": {"level": 5, "points": [0,0,0,10]}}),
+        None,
+    )?;
+    assert_eq!(stock.words.len(), 6);
+    for (i, mode) in MODES.into_iter().enumerate() {
+        assert_eq!(stock.words[i].0[293] != 0., mode == RaceMode::SpeedTeam);
+        let base = stock.words[i].0[269] as f32;
+        assert_eq!(
+            tuned.words[i].0[269],
+            if mode.is_item() {
+                (base + 0.05) as f64
+            } else {
+                base as f64
+            },
+            "{mode:?}"
+        );
+        assert_eq!(
+            wheel.words[i].0[277] - stock.words[i].0[277],
+            if mode.is_item() { 50. } else { 0. },
+            "{mode:?}"
+        );
+        assert_eq!(
+            animal.words[i].0[334] - stock.words[i].0[334],
+            if mode.is_item() { 200. } else { 0. },
+            "{mode:?}"
+        );
+        let expected = if matches!(mode, RaceMode::TimeAttack | RaceMode::InfiniteBoost) {
+            3.
+        } else {
+            stock.words[i].0[308]
+        };
+        assert_eq!(pump.words[i].0[308], expected, "{mode:?}");
+    }
     Ok(())
 }
