@@ -1,4 +1,5 @@
 //! Project the authoritative receipt into the camera's driver order and the result list.
+use crate::host::hud::ParticipantProgress;
 use crate::{RolloutFrame, TeamScore};
 use openkart_race_hud::finish::FinishOutcome;
 
@@ -85,8 +86,9 @@ pub(crate) struct Results {
     pub slot: Option<usize>,
     pub age_ms: f64,
     pub native_pages: bool,
+    pub podium_positions: [Option<[f64; 2]>; 8],
     pub notice: Option<crate::host::hud::RoomNotice>,
-    pub awards_started: bool,
+    pub(crate) live_item_leading_team: Option<u8>,
 }
 
 impl Results {
@@ -128,6 +130,42 @@ impl Results {
         !self.rows.is_empty() && self.age_ms > Self::RACE_OVER_MS + 2. * Self::PAGE_MS
     }
 
+    fn item_reference_team(
+        &mut self,
+        frames: &[RolloutFrame],
+        focus: usize,
+        teams: &[u8],
+        dnf: [bool; 8],
+        settled: bool,
+    ) -> Option<u8> {
+        let leading_team = |frames: &[RolloutFrame], dnf| {
+            ParticipantProgress::grid_ranks(frames, focus, None, dnf)
+                .iter()
+                .position(|&rank| rank == Some(1))
+                .map(|slot| teams[slot])
+        };
+        if !settled {
+            // The final stage reads the last displayed live leader even if no one finished.
+            if let Some(team) = leading_team(frames, dnf) {
+                self.live_item_leading_team = Some(team);
+            }
+            return None;
+        }
+        self.live_item_leading_team
+            .or_else(|| leading_team(frames, dnf))
+            .or_else(|| {
+                // A late viewer may receive only settled frames. Recover the leader from
+                // their race distances when terminal flags make every driver ineligible.
+                let mut running = frames.to_vec();
+                for frame in &mut running {
+                    if frame.phase == 4 && frame.finish_ms.is_none() {
+                        frame.phase = 2;
+                    }
+                }
+                leading_team(&running, [false; 8])
+            })
+    }
+
     pub(super) fn accept(
         &mut self,
         frames: &mut [RolloutFrame],
@@ -137,17 +175,11 @@ impl Results {
     ) -> Option<FinishOutcome> {
         let focus = feed.slot.unwrap_or(0);
         let winner = TeamScore::winner(&feed.status.scores);
-        // The direct item standings identify the first finisher's team.
-        // Use it as the reference for unfinished riders only in this mode.
-        let item_reference_team = if feed.items.is_some() { winner } else { None };
-        let rows = project(
-            frames,
-            focus,
-            ranks,
-            feed.teams(),
-            names,
-            item_reference_team,
-        );
+        let teams = feed.teams();
+        let item_reference_team = teams.filter(|_| feed.items.is_some()).and_then(|teams| {
+            self.item_reference_team(frames, focus, teams, feed.status.dnf, ranks.is_some())
+        });
+        let rows = project(frames, focus, ranks, teams, names, item_reference_team);
         if rows.is_empty() {
             return None;
         }
@@ -242,6 +274,83 @@ mod tests {
             .iter()
             .all(|row| row.finish.is_none() && row.outcome(None) == FinishOutcome::MissedTarget));
         assert!(frames.iter().all(|f| f.rider.unwrap().finish_motion == 13));
+    }
+
+    #[test]
+    fn unfinished_item_drivers_follow_the_last_displayed_leaders_team() {
+        let mut results = Results::default();
+        let teams = [2, 1, 1, 2];
+        let names = ["A", "B", "C", "D"].map(str::to_owned);
+        let focus = 2;
+        let mut frames = [30., 80., 50., 1000.].map(|distance| RolloutFrame {
+            phase: 2,
+            continuous_distance: distance,
+            ..driver(None)
+        });
+        frames[..=focus].rotate_right(1);
+        let mut dnf = [false; 8];
+        dnf[3] = true;
+        assert_eq!(
+            results.item_reference_team(&frames, focus, &teams, dnf, false),
+            None
+        );
+        assert_eq!(results.live_item_leading_team, Some(1));
+
+        // Slot 0 finishes and takes the official win after the last live view.
+        frames[1].finish_ms = Some(2000.);
+        frames.iter_mut().for_each(|frame| frame.phase = 4);
+        let ranks = [Some(1), None, None, None];
+        let reference = results.item_reference_team(&frames, focus, &teams, dnf, true);
+        assert_eq!(reference, Some(1));
+        let rows = project(
+            &mut frames,
+            focus,
+            Some(&ranks),
+            Some(&teams),
+            &names,
+            reference,
+        );
+        assert_eq!(rows[0].rank, Some(1));
+        assert_eq!(rows[0].outcome(Some(2)), FinishOutcome::BeatTarget);
+        assert!(rows[1..]
+            .iter()
+            .all(|row| row.rank.is_none() && row.finish.is_none()));
+        assert_eq!(
+            frames.map(|f| f.rider.unwrap().finish_motion),
+            [12, 12, 12, 13]
+        );
+    }
+
+    #[test]
+    fn first_item_result_can_find_a_leader_without_any_finishers() {
+        let mut frames = [20., 40., 90., 10.].map(|distance| RolloutFrame {
+            phase: 4,
+            continuous_distance: distance,
+            ..driver(None)
+        });
+        let teams = [1, 1, 2, 2];
+        let names = ["A", "B", "C", "D"].map(str::to_owned);
+        let focus = 3;
+        frames[..=focus].rotate_right(1);
+        let ranks = [None; 4];
+        let mut results = Results::default();
+        let reference = results.item_reference_team(&frames, focus, &teams, [true; 8], true);
+        assert_eq!(reference, Some(2));
+        let rows = project(
+            &mut frames,
+            focus,
+            Some(&ranks),
+            Some(&teams),
+            &names,
+            reference,
+        );
+        assert!(rows
+            .iter()
+            .all(|row| row.rank.is_none() && row.finish.is_none()));
+        assert_eq!(
+            frames.map(|f| f.rider.unwrap().finish_motion),
+            [12, 13, 13, 12]
+        );
     }
 
     #[test]

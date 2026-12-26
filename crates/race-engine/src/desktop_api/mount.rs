@@ -315,6 +315,17 @@ impl BevyRenderer {
         })
     }
 
+    /// Share an immutable race texture with the result view. Both views
+    /// keep independent animation clocks and release their own handles.
+    pub fn borrow_view_texture(
+        &self,
+        view: u32,
+        source: u32,
+        slot: u32,
+    ) -> Result<u32, RuntimeError> {
+        world_scene::borrow_immutable_texture(&mut *self.main_world()?, view, source, slot)
+    }
+
     /// Build a character-only HUD view from the active driver's admitted
     /// character, paint textures and clips. The HUD owns its animation clock.
     pub fn create_classic_rider_portrait(

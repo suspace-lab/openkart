@@ -4,6 +4,23 @@ use openkart_resources::AssetField;
 use resources::ResourceAsset;
 
 impl ResourceAsset {
+    /// Parent transforms are already composed by the same scene compiler
+    /// that admits the geometry, including non-identity grouping nodes.
+    pub fn scene_anchors(&self, names: &[&str]) -> Result<Vec<[f64; 16]>, RuntimeError> {
+        let scene = asset_core_scene::compile(&self.graph, &[]).map_err(RuntimeError::message)?;
+        names
+            .iter()
+            .map(|name| {
+                scene
+                    .nodes
+                    .iter()
+                    .find(|n| n.source.name() == *name)
+                    .map(|n| n.authored_world)
+                    .ok_or_else(|| RuntimeError::message(&format!("Missing scene anchor {name}")))
+            })
+            .collect()
+    }
+
     pub fn display_bounds(&self) -> Result<[[f64; 3]; 2], RuntimeError> {
         let graph = &self.graph;
         let scene = asset_core_scene::compile(graph, &[]).map_err(RuntimeError::message)?;
@@ -74,6 +91,16 @@ pub fn display_camera(
 }
 
 impl BevyRenderer {
+    pub fn result_camera(
+        eye: [f64; 3],
+        back: [f64; 3],
+        up: [f64; 3],
+        hfov: f64,
+        aspect: f64,
+    ) -> [f64; 53] {
+        crate::race_camera::matrix_camera(eye, back, up, hfov, aspect, 1.5, 500.).0
+    }
+
     pub fn display_model(
         &mut self,
         view: u32,

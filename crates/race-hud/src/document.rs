@@ -60,8 +60,28 @@ pub struct VehicleHudArt {
     item_mode: bool,
     race_roster: bool,
     story_actions: bool,
+    room_stage: Option<RoomHudStage>,
     slot_frame: Option<&'static str>,
     solo_boost_template: Option<&'static str>,
+}
+
+#[derive(Clone, Copy)]
+pub enum RoomHudStage {
+    SpeedSolo,
+    SpeedTeam,
+    ItemSolo,
+    ItemTeam,
+}
+
+impl RoomHudStage {
+    fn path(self) -> &'static str {
+        match self {
+            Self::SpeedSolo => "stage_/speedIndiGame/mq_window@zz.bml",
+            Self::SpeedTeam => "stage_/speedTeamGame/mq_window@zz.bml",
+            Self::ItemSolo => "stage_/itemIndiGame/mq_window@zz.bml",
+            Self::ItemTeam => "stage_/itemTeamGame/mq_window@zz.bml",
+        }
+    }
 }
 
 impl VehicleHudArt {
@@ -79,6 +99,12 @@ impl VehicleHudArt {
         self.race_roster = enabled;
         self
     }
+
+    pub fn with_room_stage(mut self, stage: Option<RoomHudStage>) -> Self {
+        self.room_stage = stage;
+        self
+    }
+
     pub fn p2626(tachometer: Option<&str>) -> Self {
         use crate::retained_boost::{BASE_SOLO_TEMPLATE, NINE_SOLO_TEMPLATE};
         let template = tachometer.unwrap_or_default().to_ascii_lowercase();
@@ -89,6 +115,7 @@ impl VehicleHudArt {
             item_mode: false,
             race_roster: false,
             story_actions: false,
+            room_stage: None,
             slot_frame: None,
             solo_boost_template: Some(if matches!(folder, Some("nine" | "nine_lodi")) {
                 NINE_SOLO_TEMPLATE
@@ -130,6 +157,7 @@ impl VehicleHudArt {
             item_mode: false,
             race_roster: false,
             story_actions: false,
+            room_stage: None,
             slot_frame: Some(slot_frame),
             solo_boost_template,
         }
@@ -858,6 +886,7 @@ pub fn build_solo_hud_document_with_ghost_count(
     slot_item_ids: &[u32],
 ) -> Result<HudUiDocument, Box<dyn std::error::Error>> {
     let early_monocoque = modern_layout && pack == "p2626";
+    let room_stage = art.room_stage.filter(|_| modern_layout && pack == "p3563");
     let mut load = |paths: &[String]| {
         load(paths).map(|asset| {
             asset.map(|(path, mut tree)| {
@@ -885,7 +914,9 @@ pub fn build_solo_hud_document_with_ghost_count(
     } else {
         ("item/slot/slot.png".into(), SlotDefinitions::classic())
     };
-    let candidates: Vec<String> = if modern_layout {
+    let candidates: Vec<String> = if let Some(stage) = room_stage {
+        vec![stage.path().into()]
+    } else if modern_layout {
         vec![
             "stage_/timeAttack/mq_window@zz.bml".into(),
             "stage_/timeAttack/stage_window.bml".into(),
@@ -1169,7 +1200,7 @@ pub fn build_solo_hud_document_with_ghost_count(
     }
 
     let pause_path = "stage_/speedIndiGame/retryPopup_2btn.bml";
-    if modern_layout && pause_popup_mut(&mut root).is_none() {
+    if modern_layout && room_stage.is_none() && pause_popup_mut(&mut root).is_none() {
         if let Some((_, popup)) = load(&[pause_path.into()])? {
             root["children"].as_array_mut().ok_or("Missing HUD root children")?.push(popup);
         }
@@ -1398,10 +1429,11 @@ pub fn build_solo_hud_document_with_ghost_count(
         })
         .unwrap_or_default();
 
-    let result_node =
-        result_panel.ok_or_else(|| format!("{stage_path}: required result panel missing"))?;
+    if room_stage.is_none() && result_panel.is_none() {
+        return Err(format!("{stage_path}: required result panel missing").into());
+    }
     for (node, name, requirement) in [
-        (Some(result_node), "time-attack results", Requirement::Required),
+        (result_panel, "time-attack results", Requirement::Required),
         (finish_panel, "finish action", Requirement::Optional),
         (new_record, "record action", Requirement::Optional),
     ] {
@@ -1544,7 +1576,7 @@ pub fn build_solo_hud_document_with_ghost_count(
             return Err(format!("{stage_path}: required HUD {component} node missing").into());
         }
     }
-    if result_time.iter().chain(&result_best).any(Option::is_none) {
+    if room_stage.is_none() && result_time.iter().chain(&result_best).any(Option::is_none) {
         return Err(format!("{stage_path}: required result timing digits missing").into());
     }
     let required_nodes: Vec<_> = core_nodes

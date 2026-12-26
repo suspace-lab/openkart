@@ -1,8 +1,11 @@
+pub(super) mod podium_names;
 pub(super) mod results;
 pub(super) mod room_notice;
 use super::*;
 use openkart_race_hud::assets::{resolve, Requirement};
-use openkart_race_hud::document::{build_solo_hud_document_with_ghost_count, VehicleHudArt};
+use openkart_race_hud::document::{
+    build_solo_hud_document_with_ghost_count, RoomHudStage, VehicleHudArt,
+};
 #[derive(Clone, Copy)]
 pub(super) struct DashboardClock {
     generation: u32,
@@ -269,6 +272,16 @@ fn canvas_rect(layout: &DisplayLayout) -> String {
     format!("0 0 {} {}", layout.canvas_width, layout.canvas_height)
 }
 
+fn room_hud_stage(mode: crate::RaceMode) -> Option<RoomHudStage> {
+    match mode {
+        crate::RaceMode::SpeedSolo => Some(RoomHudStage::SpeedSolo),
+        crate::RaceMode::SpeedTeam => Some(RoomHudStage::SpeedTeam),
+        crate::RaceMode::ItemSolo => Some(RoomHudStage::ItemSolo),
+        crate::RaceMode::ItemTeam => Some(RoomHudStage::ItemTeam),
+        crate::RaceMode::TimeAttack | crate::RaceMode::InfiniteBoost => None,
+    }
+}
+
 fn vehicle_document(
     windows: &[Value],
     client: &mut Client<'_>,
@@ -297,7 +310,9 @@ fn vehicle_document(
                         });
                         // Room pages stay visible when the racing instruments are hidden.
                         let (pages, controls) = controls.into_iter().partition::<Vec<_>, _>(|n| {
-                            results::is_window(n) || room_notice::is_window(n)
+                            podium_names::is_window(n)
+                                || results::is_window(n)
+                                || room_notice::is_window(n)
                         });
                         screen["children"]
                             .as_array_mut()
@@ -443,6 +458,7 @@ fn build_ui_hud(
     let pack = client.resource_version()?.to_owned();
     let tachometer = vehicle.path;
     let roster = vehicle.has_live_peers || vehicle.story.is_some_and(|m| !m.actors.is_empty());
+    let final_mode = vehicle.room_mode.filter(|_| client.is_p3563());
     let art = if pack == "p2626" {
         VehicleHudArt::p2626(tachometer)
     } else if modern_layout {
@@ -453,6 +469,7 @@ fn build_ui_hud(
     let art = art
         .with_race_roster(roster)
         .with_story_actions(vehicle.story.is_some())
+        .with_room_stage(final_mode.and_then(room_hud_stage))
         .with_item_mode(vehicle.item_mode);
     let mut slot_item_ids = available_slot_items(client)?;
     if vehicle.animal_icon.is_some() && !slot_item_ids.contains(&31) {
@@ -462,8 +479,8 @@ fn build_ui_hud(
     if let Some(mission) = vehicle.story {
         windows.extend(crate::story::hud::windows(client, mission)?);
     }
-    let final_mode = vehicle.room_mode.filter(|_| client.is_p3563());
     if let Some(mode) = final_mode {
+        windows.push(podium_names::window(client, participant_names.len() + 1)?);
         windows.push(results::window(client, mode, participant_names.len() + 1)?);
         windows.extend(room_notice::windows(client)?);
     }
@@ -528,19 +545,30 @@ fn build_ui_hud(
         doc.roots.push("gui_/windowTemplate".into());
     }
     let results = final_mode
-        .map(|mode| results::Bindings::bind(client, &mut doc, mode))
+        .map(|mode| results::Bindings::bind(client, &mut doc, mode, vehicle.kart_items_by_seat))
+        .transpose()?;
+    let podium_names = final_mode
+        .map(|_| {
+            let roster = format!("{}{}", vehicle.driver_name, participant_names.join(""));
+            podium_names::Bindings::bind(&mut doc, &fonts, &roster)
+        })
         .transpose()?;
     let room_notices = final_mode
         .map(|_| room_notice::Bindings::bind(&mut doc, &fonts))
         .transpose()?;
     let mut rank_team_nodes = Vec::new();
     if show_rows {
-        let labels = format!(
+        let mut labels = format!(
             "{}{}0123456789:-{}",
             vehicle.driver_name,
             participant_names.join(""),
             results.as_ref().map_or("", |v| v.retire.as_str())
         );
+        if let Some(bindings) = &results {
+            for name in bindings.kart_names.iter().flatten() {
+                labels.push_str(name);
+            }
+        }
         for row in doc.source["nodes"]
             .as_array_mut()
             .ok_or("Missing HUD nodes")?
@@ -897,6 +925,7 @@ fn build_ui_hud(
         rank_sizes,
         rank_board,
         results,
+        podium_names,
         room_notices,
         rank_team_nodes,
         scan_rows,
@@ -994,6 +1023,7 @@ where
 pub(super) struct HudNodeValues {
     attrs: HashMap<(u32, &'static str), String>,
     horizontal: HashMap<u32, f64>,
+    score_roll: Option<results::ScoreRoll>,
     pending_attrs: HashMap<(u32, &'static str), String>,
 }
 
@@ -1001,19 +1031,21 @@ impl HudNodeValues {
     fn submit(
         &mut self,
         mut horizontal: BTreeMap<u32, f64>,
+        score_roll: Option<results::ScoreRoll>,
         commit: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<(), String> {
         self.pending_attrs
             .retain(|key, value| self.attrs.get(key) != Some(value));
         horizontal.retain(|id, value| self.horizontal.get(id) != Some(value));
-        if self.pending_attrs.is_empty() && horizontal.is_empty() {
+        let score_roll = score_roll.filter(|roll| Some(roll) != self.score_roll.as_ref());
+        if self.pending_attrs.is_empty() && horizontal.is_empty() && score_roll.is_none() {
             return Ok(());
         }
 
         let mut rows = BTreeMap::<u32, Value>::new();
         for (&(id, key), value) in &self.pending_attrs {
             let row = rows.entry(id).or_insert_with(|| json!({"id": id}));
-            if key == "displayText" {
+            if matches!(key, "displayText" | "layoutText") {
                 row["metaPatch"][key] = json!(value);
             } else {
                 row["attrsPatch"][key] = json!(value);
@@ -1023,16 +1055,24 @@ impl HudNodeValues {
             let row = rows.entry(id).or_insert_with(|| json!({"id": id}));
             row["metaPatch"]["horizontal"] = json!(offset);
         }
+        if let Some(roll) = &score_roll {
+            for (id, glyphs) in roll {
+                let row = rows.entry(*id).or_insert_with(|| json!({"id": id}));
+                row["metaPatch"]["digitRoll"] = json!(glyphs);
+            }
+        }
         let rows: Vec<_> = rows.into_values().collect();
         commit(&json!({"nodes": rows}).to_string())?;
         self.attrs.extend(self.pending_attrs.drain());
         self.horizontal.extend(horizontal);
+        self.score_roll = score_roll.or(self.score_roll);
         Ok(())
     }
 
     fn invalidate(&mut self) {
         self.attrs.clear();
         self.horizontal.clear();
+        self.score_roll = None;
     }
 }
 
@@ -1202,11 +1242,14 @@ impl UiHud {
             plan.horizontal_offsets.into_iter().collect();
         self.story
             .patch(&self.layout, pending, &mut horizontal_by_node);
-        if let Some(bindings) = &self.results {
-            bindings.patch(room, pending, &mut horizontal_by_node);
+        let score_roll = self.results.as_mut().and_then(|bindings| {
             if room.page().is_some() {
                 pending.insert((bindings.root, "windowRect"), canvas_rect(&self.layout));
             }
+            bindings.patch(room, pending, &mut horizontal_by_node)
+        });
+        if let Some(names) = &self.podium_names {
+            names.patch(room, &self.layout, pending);
         }
         if let Some(bindings) = &self.room_notices {
             bindings.patch(room.notice, &self.layout, pending);
@@ -1215,10 +1258,11 @@ impl UiHud {
             .classic_rank_group
             .and_then(|node| horizontal_by_node.get(&node).copied())
             .unwrap_or(0.);
-        self.node_values.submit(horizontal_by_node, |patch| {
-            renderer.ui_tree_patch(self.tree_id, patch).map_err(msg)?;
-            Ok(())
-        })?;
+        self.node_values
+            .submit(horizontal_by_node, score_roll, |patch| {
+                renderer.ui_tree_patch(self.tree_id, patch).map_err(msg)?;
+                Ok(())
+            })?;
         if sample_dashboard {
             self.dashboard_clock = Some(dashboard_clock);
         }
@@ -1457,7 +1501,7 @@ mod tests {
         values.pending_attrs.insert((4, "displayText"), "2".into());
         values.pending_attrs.insert((4, "text"), "2".into());
         values
-            .submit(BTreeMap::from([(4, 12.)]), |patch| {
+            .submit(BTreeMap::from([(4, 12.)]), None, |patch| {
                 let v: Value = serde_json::from_str(patch).unwrap();
                 assert_eq!(
                     v["nodes"][0]["metaPatch"],
@@ -1476,7 +1520,7 @@ mod tests {
         values.pending_attrs.insert((4, "text"), "last".into());
         values.pending_attrs.insert((4, "visible"), "true".into());
         values
-            .submit(BTreeMap::from([(4, 3.)]), |patch| {
+            .submit(BTreeMap::from([(4, 3.)]), None, |patch| {
                 let patch: Value = serde_json::from_str(patch).unwrap();
                 assert_eq!(
                     patch["nodes"],
@@ -1489,11 +1533,11 @@ mod tests {
 
         values.pending_attrs.insert((4, "text"), "last".into());
         values
-            .submit(BTreeMap::from([(4, 3.)]), |_| panic!("unchanged HUD"))
+            .submit(BTreeMap::from([(4, 3.)]), None, |_| panic!("unchanged HUD"))
             .unwrap();
         for _ in 0..2 {
             values.pending_attrs.insert((4, "text"), "new".into());
-            let result = values.submit(BTreeMap::from([(4, 3.)]), |patch| {
+            let result = values.submit(BTreeMap::from([(4, 3.)]), None, |patch| {
                 let patch: Value = serde_json::from_str(patch).unwrap();
                 assert_eq!(
                     patch["nodes"],
@@ -1508,7 +1552,7 @@ mod tests {
         values.pending_attrs.clear();
         values.pending_attrs.insert((4, "text"), "last".into());
         values
-            .submit(BTreeMap::from([(4, 3.)]), |patch| {
+            .submit(BTreeMap::from([(4, 3.)]), None, |patch| {
                 let patch: Value = serde_json::from_str(patch).unwrap();
                 assert_eq!(
                     patch["nodes"],
@@ -1658,7 +1702,7 @@ mod tests {
             }
             let mut submitted = None;
             node_values
-                .submit(BTreeMap::new(), |wire| {
+                .submit(BTreeMap::new(), None, |wire| {
                     let patch: Value = serde_json::from_str(wire).unwrap();
                     let rows = patch["nodes"].as_array().unwrap();
                     assert_eq!(
@@ -2252,6 +2296,59 @@ fn unknown_button_art_keeps_the_authored_label() {
         assert_eq!(row_attr(&row, "text"), Some("#sb(retry)"));
         assert_eq!(row_attr(&row, "ariaLabel"), Some("#sb(retry)"));
     }
+}
+
+#[test]
+#[ignore = "requires the original P3563 Data directory"]
+fn p3563_direct_hud_loads_each_authored_room_stage() -> Result<(), String> {
+    use openkart_race_hud::document::row_attr;
+
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("Missing P3563 Data")?;
+    let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    assert!(client.is_p3563());
+    let tacho = Some("gui_/tachometer/dual/tacho.bml");
+    for (mode, folder, cloud, second_cut) in [
+        (crate::RaceMode::SpeedSolo, "speedIndiGame", false, false),
+        (crate::RaceMode::SpeedTeam, "speedTeamGame", false, true),
+        (crate::RaceMode::ItemSolo, "itemIndiGame", true, false),
+        (crate::RaceMode::ItemTeam, "itemTeamGame", true, true),
+    ] {
+        let mut windows = vec![results::window(&mut client, mode, 2)?];
+        windows.extend(room_notice::windows(&mut client)?);
+        let doc = vehicle_document(
+            &windows,
+            &mut client,
+            "p3563",
+            true,
+            tacho,
+            1,
+            None,
+            VehicleHudArt::modern(tacho, "", "")
+                .with_room_stage(room_hud_stage(mode))
+                .with_race_roster(true)
+                .with_item_mode(mode.is_item()),
+            &[],
+        )?;
+        assert_eq!(doc.stage_path, format!("stage_/{folder}/mq_window@zz.bml"));
+        let has = |name| {
+            doc.source["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row_attr(row, "name") == Some(name))
+        };
+        assert_eq!(has("cloud2Effect"), cloud, "{mode:?}");
+        assert_eq!(has("cutEffect2"), second_cut, "{mode:?}");
+        assert_eq!(
+            has("deadAp"),
+            mode == crate::RaceMode::SpeedTeam,
+            "{mode:?}"
+        );
+        assert!(!has("trainingResultPanel") && !has("pause"), "{mode:?}");
+        assert!(has("final.window") && has("room.notice.leave"), "{mode:?}");
+        assert!(doc.minimap_node.is_some() && doc.has_rank_rows, "{mode:?}");
+    }
+    Ok(())
 }
 
 #[test]

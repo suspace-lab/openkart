@@ -294,6 +294,8 @@ pub(super) struct RouteSummary<'a> {
     recorded_course_triangles: Vec<Vec<TrackPoint>>,
     first_section: usize,
     last_section: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    reverse_podium: bool,
     start: CourseFrame,
 }
 
@@ -606,7 +608,7 @@ impl<'a> Course<'a, '_> {
         self.order[1..].reverse();
         Ok(())
     }
-    fn result(mut self) -> Result<RouteSummary<'a>> {
+    fn result(mut self, reverse_podium: bool) -> Result<RouteSummary<'a>> {
         let first = *self.order.first().ok_or("route graph is empty")?;
         let frame = self.sections[first]
             .frames
@@ -650,6 +652,7 @@ impl<'a> Course<'a, '_> {
         // Canonical start pose; route consumers apply their own offsets.
         let position = add(frame.position.client(), scale(p, -0.5));
         Ok(RouteSummary {
+            reverse_podium,
             sections,
             recorded_course_triangles: self.recorded,
             first_section: 0,
@@ -684,13 +687,26 @@ pub(super) fn route_from_sources<'a>(
         })
         .and_then(projected_course)
         .ok_or("TrackObject \"track\" is missing its <course> definition")?;
-    let directives = read_directives(course);
+    let (directives, reverse_podium) = course_settings(course);
     let mut roads = BTreeMap::<_, Vec<_>>::new();
     for object in objects.filter(|object| object.field("kind").string() == Some("ToRoad")) {
         let road = Road::from_source(object, recorded);
         roads.entry(road.name).or_default().push(road);
     }
-    compile(&directives, &roads, reverse)
+    compile(&directives, &roads, reverse, reverse_podium)
+}
+
+fn podium_reversed(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
+    })
+}
+
+fn course_settings(course: Source<'_>) -> (Vec<CourseDirective<'_>>, bool) {
+    (
+        read_directives(course),
+        podium_reversed(course.attribute("reversePodium")),
+    )
 }
 
 fn projected_course(object: Source<'_>) -> Option<Source<'_>> {
@@ -743,7 +759,7 @@ pub(super) fn native_route<'a>(
             }
         }
     }
-    let directives = match track {
+    let (directives, reverse_podium) = match track {
         Some(CourseObject::Parsed(track)) => {
             track
                 .property
@@ -753,26 +769,33 @@ pub(super) fn native_route<'a>(
                         .children
                         .iter()
                         .find(|node| node.name == "course")
-                        .map(read_xml_directives),
+                        .map(|node| {
+                            let value = node.attributes.iter().find(|a| a.name == "reversePodium");
+                            (
+                                read_xml_directives(node),
+                                podium_reversed(value.map(|a| a.value.as_str())),
+                            )
+                        }),
                     Some(field) => Source::graph(graph, field.compatibility_value())
                         .field("children")
                         .array()
                         .find(|child| child.field("name").string() == Some("course"))
-                        .map(read_directives),
+                        .map(course_settings),
                     None => None,
                 })
         }
-        Some(CourseObject::Edited(track)) => projected_course(track).map(read_directives),
+        Some(CourseObject::Edited(track)) => projected_course(track).map(course_settings),
         None => None,
     }
     .ok_or("TrackObject \"track\" is missing its <course> definition")?;
-    compile(&directives, &roads, reverse)
+    compile(&directives, &roads, reverse, reverse_podium)
 }
 
 fn compile<'a>(
     directives: &[CourseDirective<'a>],
     roads: &BTreeMap<&'a str, Vec<Road<'a>>>,
     reverse: bool,
+    reverse_podium: bool,
 ) -> Result<RouteSummary<'a>> {
     let mut owner = Course {
         roads,
@@ -785,7 +808,7 @@ fn compile<'a>(
     if reverse {
         owner.reverse()?
     }
-    owner.result()
+    owner.result(reverse_podium)
 }
 
 #[cfg(test)]

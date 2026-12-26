@@ -2015,6 +2015,54 @@ mod retained_paint_tests {
     }
 
     #[test]
+    fn tp_board_roll_draws_two_slices_from_the_authored_glyphs() {
+        let mut world = World::new();
+        let tree = json!({"root":1,"nodes":[{
+            "id":1,"kind":"TpBoard",
+            "attrs":[["windowSize","90 40"],["texture","digits"]],
+            "children":[],"meta":{
+                "images":{"digits":"digits"},
+                "imageSizes":{"digits":[330,40]},
+                "character":{
+                    "left":0,"top":0,"right":90,"fontWidth":30,"fontHeight":40,
+                    "fontX":0,"fontY":0,"spaceOffset":0,"rowWidth":330,
+                    "fontCharacters":"0123456789-"
+                }
+            }
+        }]});
+        let handle = crate::tree::create(&mut world, &tree.to_string()).unwrap();
+        let patch = json!({"nodes":[{"id":1,"metaPatch":{"digitRoll":[
+            {"previous":9,"current":10,"offset":15}
+        ]}}]});
+        crate::tree::patch(&mut world, handle, &patch.to_string()).unwrap();
+        let paint = draw_focus_card(&mut world, handle, 0, &[("digits", 8, [330, 40])]);
+        assert_eq!(paint.batches().len(), 1);
+        let batch = &paint.batches()[0];
+        assert_eq!(batch.image, 8);
+        assert_eq!(batch.bytes.len(), 2 * 128);
+        let vertices = crate::quads::expand(&batch.bytes).unwrap();
+        let near = |value: f32, expected: f32| assert!((value - expected).abs() < 1e-6);
+        near(vertices[2], 9. / 11.);
+        near(vertices[3], 25. / 40.);
+        near(vertices[4 * 12 + 2], 10. / 11.);
+        near(vertices[4 * 12 + 3], 0.);
+
+        let stopped = json!({"nodes":[{"id":1,"metaPatch":{"digitRoll":[
+            {"previous":10,"current":0,"offset":0}
+        ]}}]});
+        crate::tree::patch(&mut world, handle, &stopped.to_string()).unwrap();
+        let paint = draw_focus_card(&mut world, handle, 0, &[("digits", 8, [330, 40])]);
+        assert_eq!(paint.batches().len(), 1);
+        let batch = &paint.batches()[0];
+        assert_eq!(batch.bytes.len(), 128);
+        let vertices = crate::quads::expand(&batch.bytes).unwrap();
+        near(vertices[2], 0.);
+        near(vertices[3], 0.);
+        near(vertices[2 * 12 + 2], 1. / 11.);
+        near(vertices[2 * 12 + 3], 1.);
+    }
+
+    #[test]
     fn skip_paint_descendants_keep_layout_without_emitting_host_barriers() {
         let mut world = World::new();
         let tree = json!({

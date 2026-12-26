@@ -11,6 +11,7 @@ use openkart_race_hud::{
 
 const ROOT: &str = "stage_/mqGameFinal";
 const TEAMS: [&str; 4] = ["red", "blue", "green", "yellow"];
+const MAX_SCORE_STEP_MS: u32 = 50;
 
 fn load(client: &mut Client<'_>, name: &str) -> Result<Value, String> {
     let path = format!("{ROOT}/{name}@zz.bml");
@@ -51,9 +52,17 @@ pub(super) fn window(
     let mut left = load(client, page)?;
     let list = node(&mut left, "resultList")?;
     let mut line = load(client, &format!("{page}_line"))?;
-    // Only bind the time variant. The other variant needs a localized kart name.
-    children(&mut line)?.retain(|n| !matches!(xml_attr(n, "name"), Some("timeCon2" | "titleCont")));
+    // The speed-team template puts the rider's points inside timeCon1.
+    children(&mut line)?.retain(|n| match xml_attr(n, "name") {
+        Some("titleCont") => false,
+        Some("timeCon2") => !speed_team,
+        _ => true,
+    });
     set(node(&mut line, "timeCon1")?, "visible", "true");
+    if !speed_team {
+        let kart = node(node(&mut line, "timeCon2")?, "kartOn")?;
+        set(kart, "text", "");
+    }
     for i in 0..count {
         let mut row = line.clone();
         let bg = node(&mut row, "bg")?;
@@ -67,7 +76,7 @@ pub(super) fn window(
             "name",
             &format!("final.{i}.team"),
         );
-        for field in ["rank", "id", "time", "meLine", "tp"] {
+        for field in ["rank", "id", "timeCon1", "time", "meLine", "tp"] {
             if field == "tp" && !speed_team {
                 continue;
             }
@@ -76,6 +85,13 @@ pub(super) fn window(
                 "name",
                 &format!("final.{i}.{field}"),
             );
+        }
+        if !speed_team {
+            let kart_time = node(&mut row, "timeCon2")?;
+            set(kart_time, "name", &format!("final.{i}.timeCon2"));
+            for (name, key) in [("time", "kartTime"), ("kartOn", "kartName")] {
+                set(node(kart_time, name)?, "name", &format!("final.{i}.{key}"));
+            }
         }
         children(list)?.push(row);
     }
@@ -260,21 +276,241 @@ struct TeamDetails {
 struct Line {
     rank: u32,
     name: u32,
+    time_panel: u32,
     time: u32,
+    kart: Option<KartTime>,
     me: u32,
     team: u32,
     points: Option<u32>,
 }
 
+struct KartTime {
+    panel: u32,
+    time: u32,
+    name: u32,
+}
+
+#[derive(Clone, Copy)]
+struct SpinConfig {
+    glyph_count: u8,
+    height: f32,
+    max_speed: f32,
+    brake: f32,
+    min_stop_speed: f32,
+    min_speed: f32,
+    final_speed: f32,
+    final_brake: f32,
+}
+
+impl SpinConfig {
+    fn bind(row: &Value) -> Result<Self, String> {
+        let number = |attr| {
+            row_attr(row, attr)
+                .and_then(|raw| raw.parse::<u16>().ok())
+                .filter(|&value| value > 0)
+                .map(f32::from)
+                .ok_or_else(|| format!("Invalid TpBoard {attr}"))
+        };
+        let height = row_attr(row, "fontSize")
+            .and_then(|raw| raw.split_whitespace().nth(1))
+            .and_then(|raw| raw.parse().ok())
+            .filter(|height: &f32| height.is_finite() && *height > 0.)
+            .ok_or("Invalid TpBoard glyph height")?;
+        let glyphs = row_attr(row, "fontStr")
+            .filter(|glyphs| glyphs.starts_with("0123456789"))
+            .ok_or("Invalid TpBoard glyphs")?;
+        let glyph_count =
+            u8::try_from(glyphs.chars().count()).map_err(|_| "Too many TpBoard glyphs")?;
+        if row_attr(row, "charNum") != Some("3") {
+            return Err("Invalid TpBoard column count".into());
+        }
+        Ok(Self {
+            glyph_count,
+            height,
+            max_speed: number("maxSpinSpeed")?,
+            brake: number("breakVal")?,
+            min_stop_speed: number("minStopSpeed")?,
+            min_speed: number("minSpinSpeed")?,
+            final_speed: number("slowestSpinSpeed")?,
+            final_brake: number("slowestBreakVal")?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub(super) struct ScoreGlyph {
+    previous: u8,
+    current: u8,
+    offset: f32,
+}
+
+pub(super) type ScoreRoll = [(u32, [ScoreGlyph; 3]); 2];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReelMotion {
+    Spinning,
+    Braking,
+    Settling,
+    Stopped,
+}
+
+#[derive(Clone, Copy)]
+struct Reel {
+    glyph: ScoreGlyph,
+    speed: f32,
+    target: u8,
+    motion: ReelMotion,
+}
+
+impl Reel {
+    fn new(config: SpinConfig, current: u8, target: u8) -> Self {
+        Self {
+            glyph: ScoreGlyph {
+                previous: current.checked_sub(1).unwrap_or(config.glyph_count - 1),
+                current,
+                offset: 0.,
+            },
+            speed: config.max_speed,
+            target,
+            motion: ReelMotion::Spinning,
+        }
+    }
+
+    fn update(&mut self, config: SpinConfig, elapsed_ms: f32) {
+        let seconds = elapsed_ms * 0.001;
+        match self.motion {
+            ReelMotion::Spinning | ReelMotion::Braking => {
+                self.glyph.offset -= seconds * self.speed;
+                if self.glyph.offset < 0. {
+                    self.glyph.previous = self.glyph.current;
+                    self.glyph.current = (self.glyph.current + 1) % config.glyph_count;
+                    self.glyph.offset += config.height;
+                }
+                if self.motion == ReelMotion::Braking {
+                    self.speed -= (config.brake * 0.001) * elapsed_ms;
+                    if self.glyph.current == self.target && self.speed < config.min_stop_speed {
+                        self.motion = ReelMotion::Settling;
+                    }
+                    self.speed = self.speed.max(config.min_speed);
+                }
+            }
+            ReelMotion::Settling => {
+                self.speed = (self.speed - config.final_brake).max(config.final_speed);
+                self.glyph.offset -= seconds * self.speed;
+                if self.glyph.offset <= 0. {
+                    self.glyph.offset = 0.;
+                    self.speed = 0.;
+                    self.motion = ReelMotion::Stopped;
+                }
+            }
+            ReelMotion::Stopped => {}
+        }
+    }
+}
+
+struct ScoreMotion {
+    reels: [[Reel; 3]; 2],
+    started_at: u32,
+    last_frame: u32,
+    last_stop: Option<u32>,
+    next_stop: usize,
+}
+
+impl ScoreMotion {
+    fn new(config: SpinConfig, points: [u8; 2], now: u32) -> Self {
+        Self {
+            reels: points.map(|points| {
+                let [hundreds, tens, units] = [points / 100, points / 10 % 10, points % 10];
+                [
+                    Reel::new(config, hundreds, hundreds),
+                    Reel::new(config, tens, tens),
+                    Reel::new(config, (units + 5) % 10, units),
+                ]
+            }),
+            started_at: now,
+            last_frame: now,
+            last_stop: None,
+            next_stop: 0,
+        }
+    }
+
+    fn update(&mut self, config: SpinConfig, now: u32) {
+        // A native update can advance at most one glyph. Keep ordinary
+        // frames intact and subdivide long gaps so they cannot leave a reel
+        // with negative offset or postpone braking past the page.
+        while self.last_frame < now {
+            let elapsed = (now - self.last_frame).min(MAX_SCORE_STEP_MS);
+            let step_time = self.last_frame + elapsed;
+            if self.next_stop < 3
+                && step_time - self.started_at > 300
+                && self.last_stop.is_none_or(|last| step_time - last > 1000)
+            {
+                for reels in &mut self.reels {
+                    reels[self.next_stop].motion = ReelMotion::Braking;
+                }
+                self.next_stop += 1;
+                self.last_stop = Some(step_time);
+            }
+            self.last_frame = step_time;
+            for reel in self.reels.iter_mut().flatten() {
+                reel.update(config, elapsed as f32);
+            }
+        }
+    }
+}
+
+struct ScoreBoards {
+    column: Column,
+    nodes: [u32; 2],
+    config: SpinConfig,
+    motion: Option<ScoreMotion>,
+}
+
+impl ScoreBoards {
+    fn sample(&mut self, age: f64, points: [u8; 2]) -> ScoreRoll {
+        // The right page begins rolling on its hold stage. During entry the
+        // native board still has its three initial zeroes.
+        let now = age as u32;
+        let hold_start = (Results::RACE_OVER_MS + Results::SLIDE_MS) as u32 + 1;
+        if now < hold_start {
+            self.motion = None;
+            return self.nodes.map(|id| {
+                (
+                    id,
+                    [ScoreGlyph {
+                        previous: 9,
+                        current: 0,
+                        offset: 0.,
+                    }; 3],
+                )
+            });
+        }
+        let motion = self.motion.get_or_insert_with(|| {
+            // Preserve the first rendered hold update at normal cadence. If
+            // rendering missed the transition by a whole slow frame, catch
+            // up from the start of the hold.
+            let start = if now - hold_start > MAX_SCORE_STEP_MS {
+                hold_start
+            } else {
+                now
+            };
+            ScoreMotion::new(self.config, points, start)
+        });
+        motion.update(self.config, now);
+        std::array::from_fn(|i| (self.nodes[i], motion.reels[i].map(|reel| reel.glyph)))
+    }
+}
+
 pub(in crate::host::hud) struct Bindings {
     pub(super) retire: String,
+    pub(super) kart_names: Vec<Option<String>>,
     pub(super) root: u32,
     list: Column,
     rank: u32,
     rank_group: u32,
     hide: Vec<u32>,
     lines: Vec<Line>,
-    scores: Option<(Column, [u32; 2])>,
+    scores: Option<ScoreBoards>,
     personal: Column,
     details: Vec<Detail>,
     teams: Option<TeamDetails>,
@@ -285,6 +521,7 @@ impl Bindings {
         client: &mut Client<'_>,
         doc: &mut HudUiDocument,
         mode: RaceMode,
+        kart_items_by_seat: &[Option<u16>],
     ) -> Result<Self, String> {
         let (_, bag) = load_bml_xml(client, &["etc_/baseStringBag.xml".into()])?
             .ok_or("Missing base string bag")?;
@@ -297,6 +534,17 @@ impl Bindings {
         .to_owned();
         doc.roots.push(ROOT.into());
         let speed_team = mode == RaceMode::SpeedTeam;
+        let kart_names = if speed_team || kart_items_by_seat.iter().all(Option::is_none) {
+            Vec::new()
+        } else {
+            let locales =
+                crate::discovery::region_order(client.region(), client.region_override().is_some());
+            let names = crate::discovery::load_item_names(client, &locales);
+            kart_items_by_seat
+                .iter()
+                .map(|&item| names.get(&("3".into(), item?.to_string())).cloned())
+                .collect()
+        };
         if speed_team || mode == RaceMode::ItemTeam {
             let winners = TEAMS.map(|t| format!("{t}Win@zz"));
             let images = TEAMS.map(|t| format!("{t}Bg"));
@@ -348,7 +596,17 @@ impl Bindings {
             lines.push(Line {
                 rank: field("rank")?,
                 name: field("id")?,
+                time_panel: field("timeCon1")?,
                 time: field("time")?,
+                kart: if speed_team {
+                    None
+                } else {
+                    Some(KartTime {
+                        panel: field("timeCon2")?,
+                        time: field("kartTime")?,
+                        name: field("kartName")?,
+                    })
+                },
                 me: field("meLine")?,
                 team: field("team")?,
                 points: speed_team.then(|| field("tp")).transpose()?,
@@ -383,6 +641,7 @@ impl Bindings {
                 None
             },
             retire,
+            kart_names,
             root: id("final.window")?,
             list,
             rank: id("riderRank")?,
@@ -398,10 +657,12 @@ impl Bindings {
             .collect(),
             lines,
             scores: if speed_team {
-                Some((
-                    column("final.scores")?,
-                    [id("final.score0")?, id("final.score1")?],
-                ))
+                Some(ScoreBoards {
+                    column: column("final.scores")?,
+                    nodes: [id("final.score0")?, id("final.score1")?],
+                    config: SpinConfig::bind(find("final.score0")?)?,
+                    motion: None,
+                })
             } else {
                 None
             },
@@ -409,11 +670,11 @@ impl Bindings {
     }
 
     pub(super) fn patch(
-        &self,
+        &mut self,
         room: &Results,
         attrs: &mut HashMap<(u32, &'static str), String>,
         offsets: &mut BTreeMap<u32, f64>,
-    ) {
+    ) -> Option<ScoreRoll> {
         let page = room.page();
         let visible = page.is_some();
         attrs.insert((self.root, "visible"), visible.to_string());
@@ -422,7 +683,12 @@ impl Bindings {
                 attrs.insert((id, "visible"), "false".into());
             }
         }
-        let Some((second, slide)) = page else { return };
+        let Some((second, slide)) = page else {
+            if let Some(boards) = &mut self.scores {
+                boards.motion = None;
+            }
+            return None;
+        };
         let local = room
             .rows
             .iter()
@@ -468,8 +734,9 @@ impl Bindings {
             }
         }
         if second {
-            if let Some((right, _)) = self.scores {
-                attrs.insert((right.id, "visible"), "false".into());
+            if let Some(boards) = &mut self.scores {
+                attrs.insert((boards.column.id, "visible"), "false".into());
+                boards.motion = None;
             }
             if !grouped {
                 offsets.insert(self.personal.id, -self.personal.width * slide);
@@ -477,7 +744,7 @@ impl Bindings {
                     d.patch(attrs, Some(r), room.slot);
                 }
             }
-            return;
+            return None;
         }
         offsets.insert(self.list.id, -self.list.width * slide);
         for (line, row) in self.lines.iter().zip(&room.rows) {
@@ -487,14 +754,27 @@ impl Bindings {
                 row.rank.map_or_else(|| "x".into(), |rank| rank.to_string()),
             );
             text(attrs, line.name, row.name.clone());
-            text(
-                attrs,
-                line.time,
-                row.finish.filter(|_| row.rank.is_some()).map_or_else(
-                    || self.retire.clone(),
-                    |ms| format_classic_time(ms).join(":"),
-                ),
+            let elapsed = row.finish.filter(|_| row.rank.is_some()).map_or_else(
+                || self.retire.clone(),
+                |ms| format_classic_time(ms).join(":"),
             );
+            let kart_name = self.kart_names.get(row.slot).and_then(Option::as_ref);
+            let time = if let Some(kart) = &line.kart {
+                attrs.insert((kart.panel, "visible"), kart_name.is_some().to_string());
+                attrs.insert(
+                    (line.time_panel, "visible"),
+                    kart_name.is_none().to_string(),
+                );
+                if let Some(name) = kart_name {
+                    text(attrs, kart.name, name.clone());
+                    kart.time
+                } else {
+                    line.time
+                }
+            } else {
+                line.time
+            };
+            text(attrs, time, elapsed);
             attrs.insert(
                 (line.me, "visible"),
                 (room.slot == Some(row.slot)).to_string(),
@@ -518,23 +798,101 @@ impl Bindings {
                 );
             }
         }
-        if let Some((right, boards)) = self.scores {
+        if let Some(boards) = &mut self.scores {
+            let right = boards.column;
             offsets.insert(right.id, right.width * slide);
             // scoreBox labels the left half blue and the right half red.
             // Other team sets have no matching two-column score art.
             let pair =
                 room.scores.len() == 2 && room.scores.iter().all(|s| matches!(s.team_id, 1 | 2));
             attrs.insert((right.id, "visible"), pair.to_string());
-            for (id, team) in boards.into_iter().zip([2, 1]) {
-                let score = room.scores.iter().find(|s| s.team_id == team);
-                text(
-                    attrs,
-                    id,
-                    score.map_or_else(|| "-".into(), |s| s.points.to_string()),
-                );
+            if pair {
+                let points = [2, 1].map(|team| {
+                    room.scores
+                        .iter()
+                        .find(|s| s.team_id == team)
+                        .map_or(0, |s| s.points)
+                });
+                for (id, score) in boards.nodes.into_iter().zip(points) {
+                    text(attrs, id, score.to_string());
+                }
+                return Some(boards.sample(room.age_ms, points));
             }
         }
+        None
     }
+}
+
+#[cfg(test)]
+fn test_spin_config() -> SpinConfig {
+    SpinConfig {
+        glyph_count: 11,
+        height: 40.,
+        max_speed: 200.,
+        brake: 300.,
+        min_stop_speed: 100.,
+        min_speed: 80.,
+        final_speed: 40.,
+        final_brake: 40.,
+    }
+}
+
+#[test]
+fn tp_board_uses_ordered_stop_requests_and_reaches_the_receipt_score() {
+    let config = test_spin_config();
+    let mut motion = ScoreMotion::new(config, [18, 0], 3251);
+    let digits = |motion: &ScoreMotion| motion.reels.map(|reels| reels.map(|r| r.glyph.current));
+    assert_eq!(digits(&motion), [[0, 1, 3], [0, 0, 5]]);
+    let mut hyphen = Reel::new(config, 9, 0);
+    hyphen.update(config, 10.);
+    assert_eq!((hyphen.glyph.previous, hyphen.glyph.current), (9, 10));
+    for t in 1..=2303 {
+        motion.update(config, 3251 + t);
+        let requested = match t {
+            300 => 0,
+            301 | 1301 => 1,
+            1302 | 2302 => 2,
+            2303 => 3,
+            _ => continue,
+        };
+        assert_eq!(motion.next_stop, requested, "at +{t} ms");
+    }
+    for t in (2313..=7000).step_by(10) {
+        motion.update(config, 3251 + t);
+    }
+    assert_eq!(digits(&motion), [[0, 1, 8], [0, 0, 0]]);
+    for reel in motion.reels.iter().flatten() {
+        assert_eq!(reel.motion, ReelMotion::Stopped);
+        assert_eq!(reel.glyph.offset, 0.);
+    }
+}
+
+#[test]
+fn tp_board_catches_up_after_a_late_first_draw_and_long_frames() {
+    let mut boards = ScoreBoards {
+        column: Column { id: 1, width: 674. },
+        nodes: [2, 3],
+        config: test_spin_config(),
+        motion: None,
+    };
+    let mut roll = boards.sample(4300., [6, 18]);
+    assert_eq!(boards.motion.as_ref().unwrap().started_at, 3251);
+    assert_ne!(
+        roll.map(|(_, glyphs)| glyphs.map(|g| g.current)),
+        [[0; 3]; 2]
+    );
+    for age in [4750., 6020., 7650., 9100., 9650.] {
+        roll = boards.sample(age, [6, 18]);
+        for (_, glyphs) in roll {
+            assert!(glyphs
+                .iter()
+                .all(|glyph| (0. ..=40.).contains(&glyph.offset)));
+        }
+    }
+    assert_eq!(
+        roll.map(|(_, glyphs)| glyphs.map(|g| (g.current, g.offset))),
+        [[(0, 0.), (0, 0.), (6, 0.)], [(0, 0.), (1, 0.), (8, 0.)]]
+    );
 }
 
 #[test]
@@ -560,7 +918,7 @@ fn room_receipt_binds_original_results_in_all_four_modes() -> Result<(), String>
                 .with_race_roster(true),
             &[],
         )?;
-        let b = Bindings::bind(&mut client, &mut doc, mode)?;
+        let mut b = Bindings::bind(&mut client, &mut doc, mode, &[None, Some(1170)])?;
         assert!(doc.lap_action_nodes.contains_key("raceover"));
         assert_eq!(b.lines.len(), 2);
         assert_eq!(b.scores.is_some(), teams && !items);
@@ -597,26 +955,48 @@ fn room_receipt_binds_original_results_in_all_four_modes() -> Result<(), String>
         ];
         let mut attrs = HashMap::new();
         let mut offsets = BTreeMap::new();
-        b.patch(&room, &mut attrs, &mut offsets);
+        assert!(b.patch(&room, &mut attrs, &mut offsets).is_none());
         assert_eq!(attrs[&(b.root, "visible")], "false");
         room.age_ms = Results::RACE_OVER_MS;
-        b.patch(&room, &mut attrs, &mut offsets);
+        let roll = b.patch(&room, &mut attrs, &mut offsets);
         assert_eq!(offsets[&b.list.id], -702.);
-        if let Some((column, _)) = b.scores {
-            assert_eq!(offsets[&column.id], 674.);
+        if let Some(boards) = &b.scores {
+            assert_eq!(offsets[&boards.column.id], 674.);
+            assert_eq!(boards.config.glyph_count, 11);
+            assert_eq!(boards.config.height, 40.);
+            assert_eq!(
+                roll.unwrap().map(|(_, glyphs)| glyphs.map(|g| g.current)),
+                [[0; 3]; 2]
+            );
         }
+        assert_eq!(roll.is_some(), teams && !items);
         room.age_ms += Results::SLIDE_MS;
         for slot in [None, Some(0), Some(1)] {
             room.slot = slot;
-            b.patch(&room, &mut attrs, &mut offsets);
+            let _ = b.patch(&room, &mut attrs, &mut offsets);
             assert_eq!(attrs[&(b.root, "visible")], "true");
             assert_eq!(
                 attrs[&(b.rank_group, "visible")],
                 (slot == Some(1)).to_string()
             );
-            assert_eq!(attrs[&(b.lines[0].time, "text")], "1:01:23");
-            if let Some((right, [blue, red])) = b.scores {
-                assert_eq!(attrs[&(right.id, "visible")], "true");
+            if let Some(kart) = &b.lines[0].kart {
+                assert_eq!(attrs[&(b.lines[0].time_panel, "visible")], "false");
+                assert_eq!(attrs[&(kart.panel, "visible")], "true");
+                assert_eq!(attrs[&(kart.name, "text")], "尖锋 X烈焰祥龙");
+                assert_eq!(attrs[&(kart.time, "text")], "1:01:23");
+                let fallback = b.lines[1].kart.as_ref().unwrap();
+                assert_eq!(attrs[&(b.lines[1].time_panel, "visible")], "true");
+                assert_eq!(attrs[&(fallback.panel, "visible")], "false");
+            } else {
+                assert_eq!(attrs[&(b.lines[0].time, "text")], "1:01:23");
+                assert_eq!(attrs[&(b.lines[0].points.unwrap(), "text")], "10");
+            }
+            if slot == Some(1) {
+                assert_eq!(attrs[&(b.rank, "text")], "1");
+            }
+            if let Some(boards) = &b.scores {
+                let [blue, red] = boards.nodes;
+                assert_eq!(attrs[&(boards.column.id, "visible")], "true");
                 assert_eq!(attrs[&(blue, "text")], "10");
                 assert_eq!(attrs[&(red, "text")], "0");
             }
@@ -627,15 +1007,24 @@ fn room_receipt_binds_original_results_in_all_four_modes() -> Result<(), String>
                 (slot == Some(0)).to_string()
             );
         }
+        if b.scores.is_some() {
+            room.age_ms += 1.;
+            let roll = b.patch(&room, &mut attrs, &mut offsets).unwrap();
+            assert_eq!(
+                roll.map(|(_, glyphs)| glyphs.map(|g| g.current)),
+                [[0, 1, 5], [0, 0, 5]]
+            );
+            room.age_ms -= 1.;
+        }
         room.age_ms += 7500. - Results::SLIDE_MS / 2.;
-        b.patch(&room, &mut attrs, &mut offsets);
+        assert!(b.patch(&room, &mut attrs, &mut offsets).is_none());
         let left = b.teams.as_ref().map_or(b.personal, |t| t.list);
         assert_eq!(offsets[&left.id], -450.);
         if let Some(t) = &b.teams {
             assert_eq!(offsets[&t.right.id], t.right.width / 2.);
         }
         room.age_ms += Results::SLIDE_MS / 2.;
-        b.patch(&room, &mut attrs, &mut offsets);
+        assert!(b.patch(&room, &mut attrs, &mut offsets).is_none());
         assert_eq!(attrs[&(b.list.id, "visible")], "false");
         assert_eq!(attrs[&(b.personal.id, "visible")], (!teams).to_string());
         assert_eq!(attrs[&(b.rank_group, "visible")], "true");
@@ -645,8 +1034,9 @@ fn room_receipt_binds_original_results_in_all_four_modes() -> Result<(), String>
             assert_eq!(attrs[&(t.groups[1][0].me, "visible")], "true");
             assert_eq!(attrs[&(t.groups[0][1].root, "visible")], "false");
             room.scores[0].best_rank = None;
-            b.patch(&room, &mut attrs, &mut offsets);
-            assert_eq!(attrs[&(t.right.id, "visible")], "false");
+            let right = t.right.id;
+            assert!(b.patch(&room, &mut attrs, &mut offsets).is_none());
+            assert_eq!(attrs[&(right, "visible")], "false");
         } else {
             assert_eq!(attrs[&(b.details[1].rank.unwrap(), "text")], "x");
         }

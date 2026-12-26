@@ -44,6 +44,10 @@ pub struct BootstrappedRace {
     pub session: u32,
     pub race: u32,
     pub spawn_position: [f64; 3],
+    #[cfg(feature = "desktop")]
+    pub podium_grid: openkart_resources::affine_math::M,
+    #[cfg(feature = "desktop")]
+    pub kart_item_id: Option<u16>,
     pub minimap: Option<MinimapProjection>,
     pub driver_options: DriverActorOptions,
     pub vehicle_presentation: Value,
@@ -711,6 +715,22 @@ fn raycast_down_road(road_verts: &[f64], ox: f64, oy: f64, oz: f64) -> Option<f6
         }
     }
     best_y
+}
+
+#[cfg(feature = "desktop")]
+fn podium_basis(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    reverse: bool,
+) -> openkart_resources::affine_math::M {
+    let forward = if reverse {
+        direction
+    } else {
+        direction.map(|x| -x)
+    };
+    let right = route_normalize(cross_f32(forward, [0., 1., 0.]));
+    let up = route_normalize(cross_f32(right, forward));
+    std::array::from_fn(|i| [right, forward, up, origin][i % 4][i / 4])
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -2554,49 +2574,38 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         race_kart_identity(client, kart_id, resource_version, selected_kart, equipment)?;
     let driving_grade = driving_identity.driving_grade;
     let classic_physics = era.resolve(driving_grade)?.classic_physics();
+    let first = sections_json
+        .get(first_section)
+        .and_then(|section| section["frames"].as_array())
+        .and_then(|frames| frames.first())
+        .ok_or("route first section lacks an authored start frame")?;
     let route_start = if route["start"].is_object() {
-        route["start"].clone()
+        &route["start"]
     } else {
-        let first = sections_json
-            .get(first_section)
-            .and_then(|section| section["frames"].as_array())
-            .and_then(|frames| frames.first())
-            .ok_or("route first section lacks an authored start frame")?;
-        json!({
-            "position": first["position"],
-            "forward": first["forward"],
-            "up": first["up"],
-        })
+        first
     };
-    // Reference start pose: original BodyParam cars use the authored route
-    // start frame; later engine grades recompute the 0.05 m grid offset from
-    // the first section's frame 0 while keeping the authored start basis.
-    let start_pose = if classic_physics {
-        route_start
+    // The result scene always uses frame zero. Only the classic grid uses
+    // the earlier, authored start position instead of this 5 cm offset.
+    let first_position = vec3(&first["position"]);
+    let first_forward = vec3(&first["forward"]);
+    let base =
+        std::array::from_fn(|i| f32_round(first_position[i] - f32_round(0.05 * first_forward[i])));
+    let grid_origin = if classic_physics {
+        vec3(&route_start["position"])
     } else {
-        let first = sections_json
-            .get(first_section)
-            .and_then(|section| section["frames"].as_array())
-            .and_then(|frames| frames.first())
-            .ok_or("route first section lacks frames")?;
-        let first_position = vec3(&first["position"]);
-        let first_forward = vec3(&first["forward"]);
-        let offset = 0.05_f64;
-        json!({
-            "position": {
-                "x": f32_round(first_position[0] - f32_round(offset * first_forward[0])),
-                "y": f32_round(first_position[1] - f32_round(offset * first_forward[1])),
-                "z": f32_round(first_position[2] - f32_round(offset * first_forward[2])),
-            },
-            "forward": route_start["forward"],
-            "up": route_start["up"],
-        })
+        base
     };
-    let spawn_forward = vec3(&start_pose["forward"]);
-    let spawn_up = vec3(&start_pose["up"]);
+    let spawn_forward = vec3(&route_start["forward"]);
+    let spawn_up = vec3(&route_start["up"]);
     let spawn_right = track_right_axis(spawn_forward, spawn_up);
+    let ground = |[x, y, z]: [f64; 3]| {
+        raycast_down_road(&road_verts, x, y + 10., z).map(|hit| [x, f32_round(hit), z])
+    };
+    // A normal grid and the podium use the same ray at slot zero.
+    let base_ground = std::cell::OnceCell::new();
+    let snap_base = || *base_ground.get_or_init(|| ground(base));
     let grid_position = |start_slot: u8| {
-        let mut spawn_position = vec3(&start_pose["position"]);
+        let mut spawn_position = grid_origin;
         // Grid slots alternate to either side of slot zero at two-metre intervals.
         if start_slot != 0 {
             let column = f64::from(start_slot / 2);
@@ -2609,18 +2618,18 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 *axis = f32_round(*axis + f32_round(right * offset));
             }
         }
-        // Ray-snap spawn position downward onto the authored road collision surface.
-        if let Some(hit_y) = raycast_down_road(
-            &road_verts,
-            spawn_position[0],
-            spawn_position[1] + 10.0,
-            spawn_position[2],
-        ) {
-            spawn_position[1] = f32_round(hit_y);
+        if start_slot == 0 && !classic_physics {
+            snap_base().unwrap_or(spawn_position)
+        } else {
+            ground(spawn_position).unwrap_or(spawn_position)
         }
-        spawn_position
     };
     let spawn_position = grid_position(start_slot);
+    #[cfg(feature = "desktop")]
+    let podium_grid = {
+        let origin = snap_base().unwrap_or_default();
+        podium_basis(origin, first_forward, route["reversePodium"] == true)
+    };
     #[cfg(feature = "desktop")]
     let grid_lines = if extra_grid.len() == 1 {
         sections_json
@@ -3656,6 +3665,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         session,
         race,
         spawn_position,
+        #[cfg(feature = "desktop")]
+        podium_grid,
+        #[cfg(feature = "desktop")]
+        kart_item_id: kart_identity.map(|(id, _)| id),
         minimap,
         vehicle_presentation: presentation,
         engine_grade: grade as u16,
@@ -3806,6 +3819,19 @@ pub(super) fn equipment_configuration(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn reversing_the_podium_preserves_the_projected_base_and_up_axis() {
+        let matrix = |reverse| podium_basis([5., 7., 9.], [0., 0., 1.], reverse);
+        let a = matrix(false);
+        let b = matrix(true);
+        for i in 0..12 {
+            assert_eq!(a[i], if i % 4 < 2 { -b[i] } else { b[i] });
+        }
+        assert_eq!([a[3], a[7], a[11]], [5., 7., 9.]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn content_matches_equivalent_ordinary_kart_inputs() {

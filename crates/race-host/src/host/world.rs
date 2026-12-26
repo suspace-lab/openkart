@@ -5,6 +5,7 @@
 //! and `HudRenderer` (`hud_scene` + `ui_tree`).
 pub(crate) mod frame;
 mod insets;
+mod podium;
 mod reticle;
 pub(crate) mod studio;
 
@@ -669,6 +670,7 @@ struct ItemRival {
 }
 
 pub struct WorldScene {
+    podium: Option<podium::Podium>,
     split: Option<(frame::SplitScreen, crate::desktop::hud::Hud)>,
     #[cfg(test)]
     pub(crate) offscreen: bool,
@@ -1247,6 +1249,9 @@ impl WorldScene {
         self.item_screens.reset();
         self.projection = None;
         self.projected_dnf = [false; 8];
+        if let Some(podium) = &mut self.podium {
+            podium.dispose(renderer);
+        }
         self.hud.room = crate::desktop::room::Results {
             native_pages: self.hud.room.native_pages,
             ..Default::default()
@@ -1410,6 +1415,7 @@ impl WorldScene {
                 ));
             }
         }
+        let texture_words = track_bindings.len();
         track_bindings.extend([-3.0, f64::from(boot.track_scene)]);
         uploader
             .renderer
@@ -2172,6 +2178,10 @@ impl WorldScene {
             );
         }
 
+        let mut kart_items_by_seat = vec![boot.kart_item_id; driver_names.len()];
+        for (i, peer) in peers.iter().enumerate() {
+            kart_items_by_seat[crate::desktop::room::grid_slot(primary_slot, i + 1)] = peer.kart;
+        }
         let mut hud = HudRenderer::load(
             renderer,
             client,
@@ -2180,6 +2190,7 @@ impl WorldScene {
             boot.modern_layout,
             super::hud::VehicleDashboard {
                 room_mode,
+                kart_items_by_seat: &kart_items_by_seat,
                 item_mode: item_media.is_some(),
                 animal_icon: item_media.and_then(|media| media.animal_icon),
                 story,
@@ -2272,9 +2283,59 @@ impl WorldScene {
                 }),
         );
         let peer_pets = custom
-            .into_iter()
-            .filter_map(|v| v.pet.map(|p| p.presentation))
+            .iter_mut()
+            .filter_map(|v| v.pet.take().map(|p| p.presentation))
             .collect::<Vec<_>>();
+        let podium = if hud.room.native_pages {
+            // The race scene handle is specific to that view. The result view
+            // uses the same immutable graph and bindings with its own clock.
+            track_bindings.truncate(texture_words);
+            let mut riders = vec![podium::Rider {
+                linked: linked_actor_assets,
+                kart,
+                character,
+                clips,
+                motions,
+                textures: [toon, kart_tex, suit_tex, face_tex],
+                options,
+            }];
+            riders.extend(custom.into_iter().map(|peer| {
+                let DriverAppearance {
+                    textures: [body, suit, face],
+                    clips,
+                    motions,
+                    options,
+                    ..
+                } = peer.appearance;
+                podium::Rider {
+                    linked: peer.linked,
+                    kart: peer.kart,
+                    character: peer.character,
+                    clips,
+                    motions,
+                    textures: [toon, body, suit, face],
+                    options,
+                }
+            }));
+            Some(podium::Podium {
+                track: boot.track_variant.retain().map_err(msg)?,
+                bindings: track_bindings,
+                track_root: track_root.into(),
+                directories: directories.to_vec(),
+                grid: boot.podium_grid,
+                riders,
+                kart_items_by_seat,
+                focus: primary_slot,
+                team: matches!(
+                    room_mode,
+                    Some(crate::RaceMode::SpeedTeam | crate::RaceMode::ItemTeam)
+                ),
+                view: None,
+                inputs: Vec::new(),
+            })
+        } else {
+            None
+        };
         let mut pet = pet.map(|pet| pet.presentation);
         if let Some(pet) = &mut pet {
             for ground in equipped_peers.into_iter().filter_map(|v| v.ground) {
@@ -2298,6 +2359,7 @@ impl WorldScene {
             None
         };
         Ok(Self {
+            podium,
             split,
             #[cfg(test)]
             offscreen: false,
@@ -2428,7 +2490,7 @@ impl WorldScene {
             #[cfg(test)]
             flags: if self.offscreen { 4 } else { 0 },
         };
-        let frame = surface.plan(
+        let mut frame = surface.plan(
             renderer,
             obs,
             self.frame_capabilities(),
@@ -2465,23 +2527,6 @@ impl WorldScene {
             };
         // Advance only presentation after the last authoritative frame.
         let time_ms = time_ms + self.hud.room.age_ms;
-        if self.hud.room.native_pages
-            && !self.hud.room.awards_started
-            && self.hud.room.page().is_some()
-        {
-            // Activate the already mounted award sequence once per podium
-            // rider. Never restart it on the second page or on every redraw.
-            for (slot, actor) in std::iter::once((self.primary_slot, self.driver_actor))
-                .chain(self.item_rivals.iter().map(|r| (r.slot, r.actor)))
-            {
-                if self.hud.room.on_podium(slot) {
-                    renderer
-                        .map_actor_control(self.view, actor, 0, 2, 0)
-                        .map_err(msg)?;
-                }
-            }
-            self.hud.room.awards_started = true;
-        }
         self.outlines.apply(
             renderer,
             self.view,
@@ -2536,6 +2581,51 @@ impl WorldScene {
             return Ok(frame.hud.finish);
         }
         progress.receipt = self.receipt;
+        if let Some(podium) = self
+            .podium
+            .as_mut()
+            .filter(|_| self.hud.room.page().is_some())
+        {
+            let view = podium.prepare(renderer, client, &surface, &mut self.hud.room)?;
+            // Only the result stage and the existing NativeUI tree are
+            // visible here. Race bars, mirrors and item effects stay behind.
+            frame.passes.retain(|p| {
+                matches!(
+                    p,
+                    FramePass::Clear
+                        | FramePass::World { .. }
+                        | FramePass::Antialiasing { .. }
+                        | FramePass::ClearHudDepth
+                        | FramePass::NativeUi { .. }
+                        | FramePass::Present
+                )
+            });
+            let stage = frame::RaceSurface { view, ..surface };
+            stage.submit(
+                renderer,
+                &frame,
+                time_ms,
+                white_image,
+                |renderer, pass, commands, floats, _, semantics| {
+                    if matches!(pass, FramePass::NativeUi { .. }) {
+                        self.hud.prepare(
+                            renderer,
+                            client,
+                            obs,
+                            &frame,
+                            ActionWindows::Hidden,
+                            time_ms,
+                            metrics,
+                            total_laps,
+                            &progress,
+                        )?;
+                        self.hud.emit_tree(self.target, commands, floats, semantics);
+                    }
+                    Ok(())
+                },
+            )?;
+            return Ok(frame.hud.finish);
+        }
         let aim = surface
             .prepare(renderer, &frame, obs, time_ms, 0., self.reticle.active())?
             .map_or([None, None], |camera| {
@@ -2757,6 +2847,9 @@ impl WorldScene {
         self.pet.take();
         self.peer_pets.clear();
         let portrait = self.hud.classic_rider_view();
+        if let Some(podium) = &mut self.podium {
+            podium.dispose(renderer);
+        }
         self.hud.dispose(renderer);
         self.insets.dispose(renderer);
         self.reticle.dispose(renderer);

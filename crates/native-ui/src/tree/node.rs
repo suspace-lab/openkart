@@ -818,7 +818,12 @@ impl MetadataPatch {
             is_empty = false;
             paint_fields_only &= matches!(
                 key.as_str(),
-                "font" | "widthFont" | "layoutText" | "translatedText" | "displayText"
+                "font"
+                    | "widthFont"
+                    | "layoutText"
+                    | "translatedText"
+                    | "displayText"
+                    | "digitRoll"
             );
             if let Some(edit) = RetainedEdit::from_wire(key, value) {
                 edits.push(edit);

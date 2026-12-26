@@ -256,30 +256,44 @@ impl PaintState {
         };
         let roll = roll.as_ref().map_err(|error| *error)?;
         let build = |previous: bool| -> Result<Vec<f64>> {
-            let value = roll
+            let glyphs = roll
                 .iter()
-                .map(|v| {
-                    let number = if previous {
-                        (v.previous + 10.) % 10.
+                .map(|v| -> Result<f64> {
+                    let index = if previous { v.previous } else { v.current };
+                    if n.kind == "TpBoard" {
+                        // TpBoard advances through the authored glyph table,
+                        // including any glyph after the ten decimal digits.
+                        let count = g.glyphs.len() as f64;
+                        let index = if previous {
+                            index.rem_euclid(count)
+                        } else {
+                            index
+                        };
+                        if index.fract() == 0. && (0. ..count).contains(&index) {
+                            return Ok(f64::from(g.glyphs[index as usize]));
+                        }
                     } else {
-                        v.current
-                    };
-                    if number.fract() != 0. || !(0. ..=9.).contains(&number) {
-                        return Err("Invalid digit roll character".into());
+                        let number = if previous { (index + 10.) % 10. } else { index };
+                        if number.fract() == 0. && (0. ..=9.).contains(&number) {
+                            return Ok(f64::from(b'0' + number as u8));
+                        }
                     }
-                    Ok(char::from(b'0' + number as u8))
+                    Err("Invalid digit roll character".into())
                 })
-                .collect::<Result<String>>()?;
+                .collect::<Result<Vec<_>>>()?;
             let mut input = v[..17].to_vec();
-            input[14] = value.len() as f64;
-            input[15] = value.len() as f64;
-            input.extend(value.chars().map(|c| c as u32 as f64));
+            input[14] = glyphs.len() as f64;
+            input[15] = glyphs.len() as f64;
+            input.extend(glyphs);
             input.extend(g.glyphs.iter().copied().map(f64::from));
             crate::presentation::character_rects(&input)
                 .map_err(|_| "Invalid digit roll layout".into())
         };
         let previous = build(true)?;
         let current = build(false)?;
+        if previous.len() != roll.len() * 9 || current.len() != roll.len() * 9 {
+            return Err("Invalid digit roll layout".into());
+        }
         let fw = g.glyph_width;
         let fh = g.glyph_height;
         for (i, q) in current.chunks_exact(9).enumerate() {

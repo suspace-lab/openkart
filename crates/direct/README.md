@@ -88,13 +88,19 @@ The server receipt determines final places.
 
 In team races the rank badges show team 1 in red and team 2 in blue.
 Riders play their finish gesture when they cross the line. On receipt of the
-final results, P3563 shows the race-over banner followed by two pages.
+final results, P3563 shows the race-over banner followed by two pages
+over the 3D podium. The top three finishers or the winning team appear
+with their karts.
 The first lists places, names and times. Retired drivers have an `x` in
 the rank column. Drivers see their own row highlighted. Spectators have
-no personal row. Red vs. blue speed races include team points. The second
+no personal row. Red vs. blue speed races show individual points and
+rolling team totals, blue on the left and red on the right. The other
+modes show kart names when available. The second
 page lists riders individually or by team and shows the winning team
 when there is one. In team item races the first finisher decides the win.
-Direct rooms have no account rewards or perfect-win flag.
+An unfinished teammate of the last live leader also plays the finish
+gesture in that mode and keeps their DNF. Direct rooms have no account
+rewards or perfect-win flag.
 
 The window closes after the second page, about 18 seconds after the
 receipt. Esc, Enter or Space exits early once the results arrive. Use the

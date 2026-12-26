@@ -131,6 +131,7 @@ struct UiHud {
     scan_rows: Vec<ui::ScanRow>,
     rank_sizes: BTreeMap<u32, [f64; 2]>,
     rank_board: Option<openkart_race_hud::rank::Board>,
+    podium_names: Option<ui::podium_names::Bindings>,
     room_notices: Option<ui::room_notice::Bindings>,
     rank_team_nodes: Vec<(usize, u32)>,
     results: Option<ui::results::Bindings>,
@@ -164,6 +165,7 @@ struct UiHud {
 
 pub(crate) struct VehicleDashboard<'a> {
     pub room_mode: Option<crate::RaceMode>,
+    pub kart_items_by_seat: &'a [Option<u16>],
     pub item_mode: bool,
     pub animal_icon: Option<u16>,
     pub story: Option<&'a crate::story::Mission>,
