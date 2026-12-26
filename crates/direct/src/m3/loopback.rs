@@ -195,7 +195,7 @@ fn percentiles<T: Copy + PartialOrd + Default>(v: &mut [T]) -> [T; 4] {
     })
 }
 fn run(n: u8, rtt: u32, loss: u32) -> Result<(), String> {
-    let mut p = load()?;
+    let mut p = load_kart(STATIC_KART)?;
     let mut a = authority(&mut p, n)?;
     let m = a.manifest().clone();
     let mut clients = vec![];

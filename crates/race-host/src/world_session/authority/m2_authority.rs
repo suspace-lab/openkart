@@ -343,7 +343,7 @@ fn typed_rules_are_order_independent_and_survive_rematch() -> Result<(), String>
         };
         let mut a = prepared.authority(roster.clone(), POLICY, LIMITS)?;
         let mut b = prepared.authority(roster, POLICY, LIMITS)?;
-        assert_eq!(a.manifest().requires_baselines(), teams);
+        assert!(a.manifest().requires_baselines());
         a.enable_car_contact()?;
         assert!(a.manifest().requires_baselines() && a.manifest().rules.items.is_none());
         b.enable_items(0, boxes.clone())?;
@@ -588,6 +588,123 @@ fn mixed_grid_matches_each_vehicle_and_restores() -> Result<(), String> {
         }
         assert!(different);
         assert!(flight_effect, "flight start, items={items}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn grid_slipstream_in_speed_and_item_rooms_with_and_without_teams() -> Result<(), String> {
+    use crate::{action, InputEdge};
+    let mut prepared = load("village_R01")?;
+    for (items, teams) in [(false, false), (false, true), (true, false), (true, true)] {
+        // Slot 1 leads both its teammate and an opponent. The two followers
+        // execute on opposite sides of the leader in grid order.
+        let roster = if teams {
+            roster(3).with_teams(vec![1, 1, 2])?
+        } else {
+            roster(3)
+        };
+        // Exercise independent vehicle parameters as well as cloned cars.
+        let peer_scale = if teams { 1.15_f32 } else { 1.10_f32 };
+        let mut a = if teams {
+            let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+            let peers = ["cotton5", "whiteKnight9"].into_iter().map(|kart| {
+                PreparedRace::load(
+                    data.as_ref(),
+                    "village_R01",
+                    kart,
+                    "bazzi",
+                    crate::RaceOptions::new(1),
+                    crate::Region::Cn,
+                )
+            });
+            prepared.authority_with_peers(roster, POLICY, LIMITS, peers)?
+        } else {
+            prepared.authority(roster, POLICY, LIMITS)?
+        };
+        if items {
+            a.enable_items(23, vec![[1e5; 3]])?;
+        }
+        let manifest = a.manifest().clone();
+        assert!(manifest.rules.kart_draft && manifest.requires_baselines());
+        assert_eq!(manifest.rules.teams.is_some(), teams);
+        assert_eq!(manifest.rules.items.is_some(), items);
+        a.begin_loading(0)?;
+        for id in 1..=3 {
+            a.loaded(1, RACE, ParticipantId(id), &manifest)?;
+        }
+        for t in 0..210 {
+            a.advance(RACE, 2 + t, &[1, 2, 3].map(|id| neutral(RACE, t, id)))?;
+        }
+        let start = a.frames()[1];
+        assert_eq!(start.phase, 2);
+        let forward = start.forward;
+        let speed = forward.map(|x| x * 35.);
+        let step = |a: &mut Authority, tick: u64, gap: f64| -> Result<(), String> {
+            let mut inputs = Vec::new();
+            for i in 0..3 {
+                let position = std::array::from_fn(|k| {
+                    start.position[k] + forward[k] * if i == 1 { gap } else { 0. }
+                });
+                a.world.grid.contact_fixture(i, position, speed)?;
+                let edges = [InputEdge {
+                    action: action::FORWARD,
+                    down: true,
+                }];
+                inputs.push(StepInput::from_edges(
+                    RACE,
+                    ParticipantId(i as u64 + 1),
+                    tick,
+                    tick,
+                    Action {
+                        forward: true,
+                        ..Default::default()
+                    },
+                    if tick == 210 { &edges } else { &[] },
+                )?);
+            }
+            a.advance(RACE, 2 + tick, &inputs)?;
+            Ok(())
+        };
+        // First sample at 210, second at 211. Strictly over 2500 ms
+        // requires 157 steps. A 2000 ms burst includes step 125.
+        let first = 211 + 157;
+        let expiry = first + 126;
+        let second = expiry + 188 + 157;
+        for tick in 210..=second {
+            if tick == first {
+                let saved = a.checkpoint()?;
+                step(&mut a, tick, 60.)?;
+                let unboosted = a.frames()[0].speed_kmh;
+                assert_eq!(a.world.grid.draft_scale_fixture(0)?, 1.);
+                a.restore(&saved)?;
+                step(&mut a, tick, 10.)?;
+                assert!(
+                    a.frames()[0].speed_kmh > unboosted,
+                    "{items} {teams} {unboosted} vs {}",
+                    a.frames()[0].speed_kmh
+                );
+            } else {
+                step(&mut a, tick, if tick == 210 { 0. } else { 10. })?;
+            }
+            for i in 0..3 {
+                let boosted = i != 1 && ((first..expiry).contains(&tick) || tick == second);
+                let scale = a.world.grid.draft_scale_fixture(i)?;
+                assert_eq!(
+                    scale,
+                    if boosted {
+                        f64::from(if i == 2 { peer_scale } else { 1.1f32 })
+                    } else {
+                        1.
+                    },
+                    "items={items} teams={teams} tick={tick} slot={i}"
+                );
+            }
+        }
+        assert!(a.world.request_reset(ParticipantId(1))?);
+        assert_eq!(a.world.grid.draft_scale_fixture(0)?, 1.);
+        assert_eq!(a.world.grid.draft_scale_fixture(2)?, f64::from(peer_scale));
     }
     Ok(())
 }

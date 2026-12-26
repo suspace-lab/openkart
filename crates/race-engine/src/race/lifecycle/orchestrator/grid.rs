@@ -91,6 +91,7 @@ type Access = SystemState<(
 use crate::race_multiplayer::pairs::grid as contact;
 pub use contact::ContactEvent;
 mod checkpoint;
+mod draft;
 pub use checkpoint::GridCheckpoint;
 mod finish;
 pub use finish::GateEvent;
@@ -114,6 +115,7 @@ pub(crate) struct RaceField {
 /// authority checkpoints. The scratch buffers are overwritten at the next step.
 #[derive(Clone)]
 pub(crate) struct FieldProgress {
+    drafts: Vec<draft::Car>,
     contacts: Option<Vec<ContactEvent>>,
     events: Vec<GateEvent>,
     finishers: Vec<GateEvent>,
@@ -401,6 +403,15 @@ impl StaticGrid {
             resident::reset(&mut state, &mut driver.with_kernel(k), true, &mut actions)?;
             Ok(!actions.is_empty())
         })?;
+        if reset {
+            if let Some(car) = field.progress.drafts.get_mut(index) {
+                *car = draft::Car::default();
+                kernel.physics_for(binding, |phase| {
+                    phase.set_draft_scale(1.);
+                    Ok(())
+                })?;
+            }
+        }
         self.failed = false;
         Ok(reset)
     }
@@ -588,6 +599,18 @@ impl StaticGrid {
 
 #[cfg(feature = "test-fixtures")]
 impl StaticGrid {
+    pub fn draft_scale_fixture(&mut self, index: usize) -> core::Result<f64> {
+        let binding = if index == 0 {
+            self.primary
+        } else {
+            self.field().peers[index - 1].0
+        };
+        let (mut kernel, _) = self.access.get_mut(&mut self.world);
+        kernel.physics_for(binding, |phase| {
+            Ok(phase.values()[openkart_simulation::peer_driving::DRAFT_SCALE])
+        })
+    }
+
     /// Set up a controlled encounter without altering route progress.
     pub fn contact_fixture(
         &mut self,
@@ -689,6 +712,11 @@ impl RaceField {
     ) -> Self {
         Self {
             progress: FieldProgress {
+                drafts: if grid_slots.len() > 1 {
+                    vec![draft::Car::default(); grid_slots.len()]
+                } else {
+                    Vec::new()
+                },
                 contacts: None,
                 events: Vec::new(),
                 finishers: Vec::with_capacity(grid_slots.len()),
@@ -747,6 +775,29 @@ impl RaceField {
                 samples[1] += 1;
             }
         }
+        let draft_scales = if self.progress.drafts.is_empty() {
+            None
+        } else {
+            let drivers = std::iter::once((primary, &*first))
+                .chain(self.peers.iter().map(|(binding, life)| (*binding, life)))
+                .zip(&self.progress.frames)
+                .enumerate()
+                .map(|(i, ((binding, life), prior))| {
+                    let eligible = active[i]
+                        && prior.finish_ms.is_none()
+                        && life
+                            .driver
+                            .as_ref()
+                            .is_some_and(|driver| driver.reset_phase == 0.);
+                    (binding, eligible)
+                });
+            Some(draft::advance(
+                &mut self.progress.drafts,
+                kernel,
+                drivers,
+                core::number_word(sample.effective),
+            )?)
+        };
         let cars = std::iter::once((primary, &mut *first)).chain(
             self.peers
                 .iter_mut()
@@ -762,6 +813,12 @@ impl RaceField {
             .zip(&mut self.staging)
             .enumerate()
         {
+            if let Some(scales) = &draft_scales {
+                kernel.physics_for(binding, |phase| {
+                    phase.set_draft_scale(scales[i]);
+                    Ok(())
+                })?;
+            }
             if !active[i] {
                 *output = *prior;
                 continue;
@@ -1180,6 +1237,7 @@ impl RaceField {
             self.pending.clear();
         }
         if control.kind == ControlKind::Restart {
+            self.progress.drafts.fill(draft::Car::default());
             self.progress.request = 0;
             self.progress.events.clear();
             self.progress.finishers.clear();

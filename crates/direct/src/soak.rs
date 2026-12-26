@@ -114,10 +114,16 @@ impl LoadDriver {
 fn capacity(track: &str, dynamic: bool, rules: Rules) -> Outcome<()> {
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
     let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
+    let kart = if dynamic {
+        KART
+    } else {
+        crate::m3::STATIC_KART
+    };
+    let rules = rules.with_defaults(kart, CHARACTER);
     let mut p = PreparedRace::load(
         data.as_ref(),
         track,
-        KART,
+        kart,
         CHARACTER,
         RaceOptions::new(LAPS),
         REGION,

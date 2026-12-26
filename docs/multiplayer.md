@@ -54,13 +54,23 @@ training and FFI builds do not depend on a network runtime. Keep the
    and validate race ID, sequence, tick window and control ranges. On loss,
    retain held state briefly, then return to neutral. Discard expired commands
    and deduplicate one-shot actions by event ID.
-3. Advance with the existing 16 ms step. Sample course mechanisms once, update
-   vehicles, then resolve contacts and rules in stable order. Validate
+3. Advance with the existing 16 ms step. Sample course mechanisms once and
+   capture all active kart trails before moving any car. Apply each follower's
+   own draft multiplier, advance vehicles, then resolve contacts and rules
+   in stable order. Validate
    checkpoints and finishes against the same route history. Sort finishes by
    crossing time within the step; break exact ties by published starting slot.
 4. Commit once and emit events keyed by race, tick and event ID. Record applied
    inputs, missing-input decisions and random seeds for replay. Retransmission
    and redraw do not advance the race again.
+
+### Slipstream
+
+Individual and team races share the [same draft rules](../crates/rules/src/slipstream.rs)
+in both speed and item rooms. A kart can follow a teammate or opponent.
+A leader needs no draft ability. Each follower uses its own duration and
+acceleration factor. The race checkpoint retains trail history and timers.
+Resetting a car clears its slot. Restarting the race clears all slots.
 
 ## Room lifecycle
 
@@ -206,15 +216,15 @@ always includes every secondary seat, even for identical loadouts.
 Recompute each entry locally before admission and use full-grid baselines
 for these rooms, including individual speed races.
 
-Physics revision 2 corrects static collision coverage on negative grid
-coordinates and at corners. Drivers and spectators must match the host's
-physics revision. Use a revision 1 build for old recordings and settlement
-journals. Local bests and tagged ghosts use the same physics revision in
+Physics revision 3 adds multiplayer drafting. The required boolean
+`kart_draft` follows `physics` and records the primary kart's draft capability.
+Drivers and spectators must match the host's physics revision. Use a matching
+earlier build for older recordings and settlement journals. Local bests and tagged ghosts use the same physics revision in
 their competition identity. Earlier files remain in their own directories.
 
 Compute `rules_digest = SHA256("openkart.match/1\0" || JSON(rules))` with
 one trailing zero byte in the prefix. The [test vector](../crates/direct/src/agreement_tests.rs)
-has digest `22407085eb636e1024c4308bd534f36b1b168a4bc9c9d9d77d4e28e75d5824da`.
+has digest `ff266dbbd386dc242873d31d4fb458746d42cd35a31919459f517d1196a8b29c`.
 Keep IDs as unsigned 64-bit integers throughout parsing and encoding.
 The Python round trip uses race ID 9007199254740993 and participant ID
 18446744073709551615. A JSON parser that converts numbers to binary64
@@ -295,7 +305,10 @@ M6 carries these rules through [direct rooms](../crates/direct/README.md),
 spectating and settlement recovery. Peers compare dynamic and contact flags,
 grid and team assignments, shared kart, character, protective gear, pet,
 seed and ordered box digest. The standalone client uses version 3
-datagrams, prediction and replay for a default static individual race. Native
+datagrams, prediction and replay for a static individual race without
+interactions or draft capability. Multiplayer rooms with a shared draft-capable
+kart use full-grid baselines because local inputs cannot reconstruct other
+cars' trails. Native
 windows request full ordered frames even in a default room. Use matching
 builds for native windows and for optional rules. In these cases drivers
 and spectators receive full

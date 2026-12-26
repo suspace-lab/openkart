@@ -41,6 +41,7 @@ pub struct Manifest {
 impl Manifest {
     pub fn requires_baselines(&self) -> bool {
         self.dynamic
+            || (self.rules.kart_draft && self.roster.entries().len() > 1)
             || !self.rules.peers.is_empty()
             || self.rules.contact.is_some()
             || self.rules.items.is_some()

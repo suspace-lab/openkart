@@ -1128,3 +1128,60 @@ fn opening_items_on_first_countdown_number_survive_rewind() -> Result<(), String
     }
     Err("missing countdown".into())
 }
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn grid_slipstream_native_restart_clears_burst_and_old_trails() -> Result<(), String> {
+    let mut prepared = load("village_R01")?;
+    let mut race = prepared.native_race(roster(2), POLICY)?;
+    let (session, handle) = (race.session, race.race);
+    for attempt in 0..2 {
+        if attempt == 1 {
+            race.restart(0.)?;
+        }
+        let mut start = None;
+        for t in 0..=368 {
+            if t == 210 {
+                start = Some(race.driver_frames()?[0]);
+            }
+            if let Some(origin) = start {
+                for i in 0..2 {
+                    let gap = if i == 1 && t > 210 { 10. } else { 0. };
+                    let position =
+                        std::array::from_fn(|k| origin.position[k] + origin.forward[k] * gap);
+                    race.engine
+                        .race_contact_fixture(
+                            session,
+                            handle,
+                            i,
+                            position,
+                            origin.forward.map(|x| x * 35.),
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            let inputs = [1, 2].map(|id| {
+                StepInput::from_edges(RACE, ParticipantId(id), t, t, Action::default(), &[])
+                    .unwrap()
+            });
+            race.advance_batch(&inputs)?;
+            let scale = race
+                .engine
+                .simulation_read(
+                    session,
+                    1,
+                    0,
+                    0,
+                    openkart_simulation::peer_driving::DRAFT_SCALE as u32,
+                    1,
+                )
+                .map_err(|e| e.to_string())?[0];
+            assert_eq!(
+                scale,
+                if t == 368 { f64::from(1.1f32) } else { 1. },
+                "attempt {attempt} tick {t}"
+            );
+        }
+    }
+    Ok(())
+}

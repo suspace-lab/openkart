@@ -149,6 +149,18 @@ impl PhysicsPhase<'_> {
     pub fn magnet_force(&mut self, force: [f64; 3]) {
         put(&mut self.kart.values, EXTRA, force);
     }
+    pub fn draft_locked(&self) -> bool {
+        self.flag(Flag::RaceMotionLocked)
+            || self.flag(Flag::PressProtected1C0)
+            || self.flag(Flag::FullPhysicsBypass)
+    }
+    pub fn set_draft_scale(&mut self, scale: f32) {
+        self.kart
+            .set(RuntimeField::DraftAccelerationScale, scale.into());
+        if let Some(charge) = &mut self.kart.drift_infinite {
+            charge.draft(scale > 1.);
+        }
+    }
     pub fn set_velocity(&mut self, value: [f64; 3]) {
         self.kart.values[VELOCITY..ANGULAR].copy_from_slice(&value);
     }

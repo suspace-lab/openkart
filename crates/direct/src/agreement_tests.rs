@@ -12,7 +12,7 @@ pub(super) fn manifest() -> Manifest {
         "source":{"legacy":{"flying_pet_id":1,"pet_id":87,"balloon":"blue","head_band":null,"goggle":5,
             "character_id":4,"kart_id":3,"character":"driver"}},
         "kart":"kart","era":"modern","speed":"standard","mode":"time-attack",
-        "physics":openkart_race_host::match_rules::PHYSICS_REVISION
+        "kart_draft":true,"physics":openkart_race_host::match_rules::PHYSICS_REVISION
     }))
     .unwrap();
     let entries = (0..2)
@@ -50,8 +50,8 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
     assert_eq!(
         wire.rules_digest,
         [
-            34, 64, 112, 133, 235, 99, 110, 16, 36, 196, 48, 139, 213, 52, 243, 107, 27, 22, 138,
-            75, 201, 201, 217, 215, 125, 78, 40, 231, 93, 88, 36, 218
+            255, 38, 109, 187, 211, 134, 220, 36, 40, 115, 211, 29, 79, 180, 88, 116, 109, 66, 205,
+            53, 163, 25, 25, 69, 159, 81, 125, 17, 150, 168, 178, 156
         ]
     );
     let packet = encode(race, &wire)?;
@@ -67,6 +67,7 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
     assert!(bad.check(&m).unwrap_err().contains("rules digest"));
     for (path, value) in [
         ("/physics", json!(1)),
+        ("/kart_draft", json!(false)),
         ("/mode", json!("infinite-boost")),
         ("/speed", json!("s1")),
         ("/era", json!("classic")),
@@ -95,7 +96,14 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
         let reason = Agreement::from(&peer).check(&m).unwrap_err();
         assert!(reason.contains(&path.replace('/', ".")), "{reason}");
     }
-    for field in ["teams", "items", "contact", "physics", "source"] {
+    for field in [
+        "teams",
+        "items",
+        "contact",
+        "physics",
+        "kart_draft",
+        "source",
+    ] {
         let mut peer = serde_json::to_value(&wire)?;
         peer["rules"].as_object_mut().unwrap().remove(field);
         assert!(

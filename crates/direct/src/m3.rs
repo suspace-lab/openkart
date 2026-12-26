@@ -7,12 +7,19 @@ const POLICY: Policy = Policy {
     hold_steps: 3,
 };
 pub(super) fn load() -> Result<PreparedRace, String> {
+    load_kart("dragonSaberX")
+}
+
+// Single-driver replay only applies to cars without a peer-dependent boost.
+pub(super) const STATIC_KART: &str = "cotton5";
+
+fn load_kart(kart: &str) -> Result<PreparedRace, String> {
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").expect("P3563 Data");
     PreparedRace::load(
         data.as_ref(),
         "village_R01",
-        "dragonSaberX",
+        kart,
         "bazzi",
         RaceOptions::new(1),
         Region::Cn,
@@ -41,7 +48,11 @@ pub(super) fn authority(p: &mut PreparedRace, n: u8) -> Result<Authority, String
 #[test]
 #[ignore = "P3563 and isolated ghost directory"]
 fn m3_prediction_delayed_authority_and_cold_recovery() -> Result<(), String> {
-    prediction_recovery(load()?)
+    let mut p = load()?;
+    let shared = authority(&mut p, 2)?;
+    assert!(shared.manifest().requires_baselines());
+    assert!(Prediction::new(&mut p, shared.manifest(), ParticipantId(1)).is_err());
+    prediction_recovery(load_kart(STATIC_KART)?)
 }
 
 pub(crate) fn prediction_recovery(mut p: PreparedRace) -> Result<(), String> {

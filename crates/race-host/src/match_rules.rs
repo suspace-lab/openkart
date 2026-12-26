@@ -8,8 +8,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Revision 2 corrects static collision coverage at negative cells and grid corners.
-pub const PHYSICS_REVISION: u16 = 2;
+/// Revision 3 adds per-vehicle slipstream forces to shared race grids.
+pub const PHYSICS_REVISION: u16 = 3;
 pub const CONTACT_REVISION: u16 = 2;
 /// Every pack uses P3563 contact rolls and ordinary water-fly launch.
 pub const ITEM_REVISION: u16 = 41;
@@ -76,6 +76,9 @@ pub struct MatchRules {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peers: Vec<PeerRules>,
     pub physics: u16,
+    /// The primary vehicle can follow another car. Mixed grids already
+    /// require the full field regardless of which seats can draft.
+    pub kart_draft: bool,
     pub mode: RaceMode,
     pub speed: SpeedGrade,
     pub era: Era,
@@ -129,6 +132,13 @@ impl MatchRules {
         Self {
             peers: vec![],
             physics: PHYSICS_REVISION,
+            kart_draft: race
+                .legacy()
+                .ok()
+                .and_then(|legacy| legacy.preparation.as_ref())
+                .and_then(|cache| cache.driving_parameters())
+                .and_then(|(spec, _)| spec["draftTick"].as_f64())
+                .is_some_and(|ms| ms >= 1.),
             mode: race.mode,
             speed: race.speed,
             era: race.era,
@@ -201,6 +211,7 @@ pub(crate) fn sample(policy: Policy) -> MatchRules {
     MatchRules {
         peers: vec![],
         physics: PHYSICS_REVISION,
+        kart_draft: false,
         mode: RaceMode::TimeAttack,
         speed: SpeedGrade::Standard,
         era: Era::Modern,
