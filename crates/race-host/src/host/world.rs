@@ -1270,6 +1270,8 @@ impl WorldScene {
         }
         self.hud.room = crate::desktop::room::Results {
             native_pages: self.hud.room.native_pages,
+            live_names: self.hud.room.live_names,
+            native_crossing: self.hud.room.native_crossing,
             observed_seat: self.hud.room.observed_seat.map(|_| 0),
             ..Default::default()
         };
@@ -2343,7 +2345,7 @@ impl WorldScene {
             .filter_map(|v| v.pet.take().map(|p| p.presentation))
             .collect::<Vec<_>>();
         hud.room.observed_seat = observer.then_some(0);
-        let podium = if hud.room.native_pages {
+        let podium = if hud.room.native_pages || hud.room.live_names {
             // The race scene handle is specific to that view. The result view
             // uses the same immutable graph and bindings with its own clock.
             track_bindings.truncate(texture_words);
@@ -2694,7 +2696,8 @@ impl WorldScene {
             )?;
             return Ok(frame.hud.finish);
         }
-        let live_names = self.podium.is_some()
+        let live_names = self.hud.room.live_names
+            && self.podium.is_some()
             && self.projection.is_some()
             && self.receipt.is_none()
             && self.hud.room.observed_seat.is_none();

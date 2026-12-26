@@ -91,6 +91,8 @@ pub(crate) struct Results {
     pub age_ms: f64,
     pub pages: ResultPages,
     pub native_pages: bool,
+    pub live_names: bool,
+    pub native_crossing: bool,
     pub podium_positions: [Option<[f64; 2]>; 8],
     pub notice: Option<crate::host::hud::RoomNotice>,
     pub(crate) live_item_leading_team: Option<u8>,
@@ -162,6 +164,16 @@ impl ResultPages {
 }
 
 impl Results {
+    pub(crate) fn bind_presentation(&mut self, pages: bool, names: bool, crossing: bool) {
+        self.native_pages = pages;
+        self.live_names = names;
+        self.native_crossing = crossing;
+    }
+
+    pub(crate) fn crossing_cue(&self) -> Option<bool> {
+        self.first_crossing.filter(|_| self.native_crossing)
+    }
+
     pub const SLIDE_MS: f64 = 250.;
 
     pub(crate) fn observer_view(
