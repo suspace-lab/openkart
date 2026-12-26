@@ -1218,6 +1218,9 @@ fn actor_input_entries(
     out[6] = p.motorcycle as u8 as f64;
     out[7] = p.landing as u8 as f64;
     out[8] = p.collision_strength.unwrap_or(0.);
+    if matches!(owners.entries.get(&id), Some(Owner::Ghost(_))) {
+        out[9] = openkart_replay::ksv::motion_request(status).map_or(0., f64::from);
+    }
     out[10] = p.collision as u8 as f64;
     out[12..28].copy_from_slice(&presentation_matrix(&pose, crate::actor_math::ID));
     if !recorded {
@@ -1293,6 +1296,10 @@ fn presentation_matrix(pose: &ActorPose, affect: crate::actor_math::M) -> [f64; 
 mod presentation_tests {
     use super::*;
     fn fixture() -> (World, u32) {
+        fixture_with_status(8192.)
+    }
+
+    fn fixture_with_status(status: f64) -> (World, u32) {
         let mut world = World::new();
         world.init_resource::<crate::race_lifecycle::Sessions>();
         world.init_resource::<crate::race_modes::ModeOwners>();
@@ -1302,7 +1309,7 @@ mod presentation_tests {
             2,
             &[
                 0., 0., 0., -0., 10000., 0., 0., 0., 4., 1., 10., 20., 50., 10000., 0., 0., 0.,
-                8192.,
+                status,
             ],
             "",
         )
@@ -1310,6 +1317,18 @@ mod presentation_tests {
         command(&mut world, id, 3, &[100., 0., 0.1, 100., 0.], "native").unwrap();
         (world, id)
     }
+
+    #[test]
+    fn ksv_ghost_actor_packet_reads_the_motion_request_nibble() {
+        for (status, request) in [(0x8081, 0.), (0x80d9, 14.), (0x2048, 12.)] {
+            let (mut world, id) = fixture_with_status(f64::from(status));
+            for recorded in [true, false] {
+                let packet = actor_input_mode(&mut world, id, 100, recorded).unwrap();
+                assert_eq!(packet[9], request);
+            }
+        }
+    }
+
     #[test]
     fn typed_presentation_preserves_cached_pose_and_repeated_derive_consume_order() {
         let (mut legacy, id) = fixture();

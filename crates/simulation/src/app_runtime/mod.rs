@@ -1399,12 +1399,7 @@ pub fn runtime_status(state: u32, drifting: bool, accelerating: bool, motion: Op
         18 => 4,
         _ => 0,
     };
-    if let Some(motion) = motion.filter(|v| v.is_finite()) {
-        let motion = motion.trunc();
-        if motion >= 3. {
-            result |= (number_word(motion - 3.) & 15) << 3;
-        }
-    }
+    result |= motion.map_or(0, ksv_motion_bits);
     if drifting {
         result |= 128;
     }
@@ -1415,6 +1410,15 @@ pub fn runtime_status(state: u32, drifting: bool, accelerating: bool, motion: Op
         result |= 32768;
     }
     result & 65535
+}
+
+pub(crate) fn ksv_motion_bits(motion: f64) -> u32 {
+    let motion = motion.trunc();
+    if motion.is_finite() && motion >= 3. {
+        (number_word(motion - 3.) & 15) << 3
+    } else {
+        0
+    }
 }
 
 pub use super::kart::drift_infinite::Charge as DriftInfinite;

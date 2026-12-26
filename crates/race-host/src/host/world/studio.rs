@@ -1,5 +1,6 @@
 //! Pack-backed, race-independent scenes. No race lifecycle or records.
 use super::*;
+use crate::viewer::ReplayEngine;
 use crate::{AssetKind, Catalog, RacePack};
 use std::path::Path;
 
@@ -11,6 +12,7 @@ pub struct Scene {
     rigid: bool,
     rider: Option<([u32; 2], [[f64; 4]; 4])>,
     look: Option<RaceWorldLook>,
+    pub(crate) replay_audio: Vec<ReplayEngine>,
     pub(crate) pitch: f64,
 }
 
@@ -105,6 +107,7 @@ impl Scene {
             TextureSampler::clamp_linear(),
         )?;
         uploader.renderer.map_toon(view, toon).map_err(msg)?;
+        let mut replay_audio = Vec::new();
         let bounds = if top {
             let dirs = track_texture_directories(uploader.client, root, id, false)?;
             let mut missing = BTreeSet::new();
@@ -121,7 +124,7 @@ impl Scene {
                 .map_raw_source(view, &asset, &CLIENT_TO_WORLD_TRACK, &bindings)
                 .map_err(msg)?;
             if let Some(replay) = chase {
-                uploader.replay_drivers(catalog, replay, toon)?;
+                replay_audio = uploader.replay_drivers(catalog, replay, toon)?;
             }
             asset.display_bounds().map_err(msg)?
         } else {
@@ -178,6 +181,7 @@ impl Scene {
             rigid: false,
             rider: None,
             look,
+            replay_audio,
             pitch: 0.29,
         })
     }
@@ -248,6 +252,7 @@ impl Scene {
                 rigid: true,
                 rider,
                 look: chase.then(|| RaceWorldLook::from_scene(&Default::default())),
+                replay_audio: Vec::new(),
                 pitch: 0.29,
             })
         })();
@@ -495,6 +500,7 @@ impl Scene {
                 rigid: false,
                 rider: None,
                 look: None,
+                replay_audio: Vec::new(),
                 pitch: 0.29,
             })
         })();
@@ -511,12 +517,13 @@ impl TextureUploader<'_, '_> {
         catalog: &Catalog,
         replay: &GhostPlayback,
         toon: u32,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<ReplayEngine>, String> {
         let metadata = replay.recorded_metadata();
-        let mut drivers = Vec::new();
+        let mut drivers = Vec::with_capacity(replay.drivers().len());
+        let mut audio = Vec::with_capacity(drivers.capacity());
         for (index, (stamps, player)) in replay.drivers().enumerate() {
             let recorded = metadata.as_ref().filter(|_| index == 0);
-            let driver = self
+            let (driver, engine) = self
                 .replay_driver(catalog, player, recorded, toon, stamps)
                 .map_err(|err| {
                     format!(
@@ -525,10 +532,12 @@ impl TextureUploader<'_, '_> {
                     )
                 })?;
             drivers.push(driver);
+            audio.push(engine);
         }
         self.renderer
             .map_replay_drivers(self.view, &drivers, replay.time_offset_ms())
-            .map_err(msg)
+            .map_err(msg)?;
+        Ok(audio)
     }
 
     fn replay_driver<'a>(
@@ -538,7 +547,7 @@ impl TextureUploader<'_, '_> {
         recorded: Option<&crate::host::ghost::RecordMetadata>,
         toon: u32,
         stamps: &'a [f64],
-    ) -> Result<openkart_race_engine::ReplayDriver<'a>, String> {
+    ) -> Result<(openkart_race_engine::ReplayDriver<'a>, ReplayEngine), String> {
         let equipment = &player["equipment"];
         let item = |field: &str| {
             equipment[field]
@@ -563,6 +572,13 @@ impl TextureUploader<'_, '_> {
         let root = parent(&kp)?;
         let (options, mut presentation, grade) =
             crate::host::bootstrap::ghost_driver(self.client, root, catalog.modern_pack())?;
+        let audio = ReplayEngine::Archive {
+            engine: presentation["engineSound"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            grade,
+        };
         // Only OpenKart's optional first-rider metadata identifies these
         // cosmetics. Never assign a meaning to the opaque KSV equipment slots.
         let gear = recorded.and_then(|m| m.equipment.as_deref());
@@ -626,19 +642,22 @@ impl TextureUploader<'_, '_> {
             &presentation,
         )?;
         let [body, suit, face] = appearance.textures;
-        Ok(openkart_race_engine::ReplayDriver {
-            kart: model,
-            character: ResourceAsset::new("model", &cb).map_err(msg)?,
-            clips: appearance.clips,
-            motions: appearance.motions,
-            textures: [toon, body, suit, face],
-            options: appearance.options,
-            kart_clips: clips,
-            decorations,
-            effects,
-            boosters,
-            surfaces,
-            stamps,
-        })
+        Ok((
+            openkart_race_engine::ReplayDriver {
+                kart: model,
+                character: ResourceAsset::new("model", &cb).map_err(msg)?,
+                clips: appearance.clips,
+                motions: appearance.motions,
+                textures: [toon, body, suit, face],
+                options: appearance.options,
+                kart_clips: clips,
+                decorations,
+                effects,
+                boosters,
+                surfaces,
+                stamps,
+            },
+            audio,
+        ))
     }
 }

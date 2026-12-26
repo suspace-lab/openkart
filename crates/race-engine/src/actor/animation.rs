@@ -579,8 +579,8 @@ impl Transition {
             self.aim_active = active;
         }
     }
-    fn submit_animation_state(&mut self, state: u32) -> Result<(), &'static str> {
-        let mapped = if self.control_kind == 3 {
+    fn map_animation_state(&self, state: u32) -> Option<u32> {
+        Some(if self.control_kind == 3 {
             match state {
                 3 => 25,
                 4 => 26,
@@ -593,11 +593,17 @@ impl Transition {
                 13 => 35,
                 14 => 36,
                 19 => 19,
-                _ => return Err("Alternate character motion mapping"),
+                _ => return None,
             }
         } else {
             state
-        };
+        })
+    }
+
+    fn submit_animation_state(&mut self, state: u32) -> Result<(), &'static str> {
+        let mapped = self
+            .map_animation_state(state)
+            .ok_or("Alternate character motion mapping")?;
         if state == self.controller_state {
             return Ok(());
         }
@@ -664,8 +670,13 @@ impl Transition {
         if let Some(aim) = input.get(12) {
             self.receive_aim(*aim);
         }
-        if input[9] != 0. {
-            self.submit_animation_state(input[9] as u32)?;
+        let request = input[9] as u32;
+        if request != 0
+            && self
+                .map_animation_state(request)
+                .is_some_and(|bound| self.motions.contains_key(&bound))
+        {
+            self.submit_animation_state(request)?;
         }
         let mut state = self.controller_state;
         if self.control_kind == 2 && input[11] > 0. {
@@ -902,6 +913,20 @@ mod tests {
     }
 
     use super::finish_test_fixture::{transition_fixture, NoAward};
+
+    #[test]
+    fn ksv_motion_request_uses_bound_motion_for_each_character_family() {
+        for (family, unbound, bound) in [(0, 6., 12), (1, 15., 34)] {
+            let mut rider = transition_fixture(family);
+            let mut input = [0.; 12];
+            input[9] = unbound;
+            rider.drive_with_award(1000, &input, &mut NoAward).unwrap();
+            assert_eq!(rider.current, if family == 0 { 3 } else { 25 });
+            input[9] = 12.;
+            rider.drive_with_award(1016, &input, &mut NoAward).unwrap();
+            assert_eq!(rider.current, bound);
+        }
+    }
 
     #[test]
     fn projected_mini_boost_matches_resident_motion_and_exhaust_state() {

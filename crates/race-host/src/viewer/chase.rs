@@ -47,6 +47,7 @@ impl ChaseFrame {
         actor[2] = f64::from(sample.status & 128 != 0); // drifting
         actor[3] = sample.animation_state as f64;
         actor[4] = f64::from(sample.status & 32768 != 0);
+        actor[9] = openkart_replay::ksv::motion_request(sample.status).map_or(0., f64::from);
         actor[12..15].copy_from_slice(&right);
         actor[16..19].copy_from_slice(&up);
         actor[20..23].copy_from_slice(&back.map(|x| -x));

@@ -280,7 +280,11 @@ impl<K: crate::app_runtime::Kernel> DriverReadKernel<'_, K> {
         Ok(!(f(f(f(x * x) + f(z * z)) + f(y * y)) > f(1.)))
     }
     pub fn recording_sample(&mut self, time: f64) -> Result<[f64; 9]> {
-        self.kernel
-            .physics(|phase| Ok(phase.recording_sample(time)))
+        let mut sample = self
+            .kernel
+            .physics(|phase| Ok(phase.recording_sample(time)))?;
+        let request = crate::app_runtime::ksv_motion_bits(f64::from(self.driver.finish_motion));
+        sample[8] = f64::from(sample[8] as u32 | request);
+        Ok(sample)
     }
 }

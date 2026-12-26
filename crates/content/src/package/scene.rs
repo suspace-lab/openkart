@@ -171,6 +171,23 @@ impl Collection {
         ))
     }
 
+    /// Load only the authored engine loop for an admitted replay kart.
+    pub fn replay_engine_sound(&self, kart: &str) -> Result<Option<Pcm>> {
+        let k = self
+            .catalog
+            .karts
+            .get(kart)
+            .ok_or_else(|| err("missing_asset", "Missing recorded kart"))?;
+        let dir = format!("{}karts/{}", self.catalog.prefix(kart), k.id);
+        let mut r = Reader {
+            source: &self.source,
+            files: self.descriptors.clone(),
+        };
+        let engine = r.media(&dir, &k.engine_sound, 64 * MIB, |b| media::wav(b, true))?;
+        self.unchanged()?;
+        Ok(engine)
+    }
+
     pub fn presentation(&self, race: &RaceInputs) -> Result<SceneData> {
         check(
             Arc::ptr_eq(&self.generation, &race.generation)

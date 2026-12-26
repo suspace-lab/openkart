@@ -3,6 +3,13 @@ use openkart_archive::checksum;
 use serde::Serialize;
 use serde_json::{json, Value};
 type Result<T> = std::result::Result<T, String>;
+
+/// Bits 3–6 carry the request minus three. Zero also encodes no request.
+pub fn motion_request(status: u32) -> Option<u32> {
+    let code = (status >> 3) & 15;
+    (code != 0).then_some(code + 3)
+}
+
 const V8_SLOTS: [&str; 13] = [
     "character",
     "paint",

@@ -5,6 +5,7 @@ mod panel;
 use crate::{
     assets::Client,
     host::{
+        audio::{AudioBank, AudioEngine},
         ghost::{GhostPlayback, GhostSample, GhostSampler},
         world::studio::{Display, Scene},
     },
@@ -12,7 +13,7 @@ use crate::{
         remote::{Op, Remote},
         Event, Outputs,
     },
-    AssetKind, Catalog, RacePack, Region,
+    AssetKind, AudioFrame, Catalog, RacePack, Region,
 };
 pub(crate) use chase::ChaseFrame;
 use openkart_race_engine::{BevyGpuReplacement, BevyRenderer};
@@ -168,6 +169,26 @@ impl Clock {
             self.paused = self.position >= self.duration;
         }
     }
+
+    fn audio_frame(&self, sample: &GhostSample, dragging: bool) -> AudioFrame {
+        let sampler = &self.samplers[self.rider];
+        let time = sampler.effective_time_ms(self.position);
+        let end = sampler.words[sampler.words.len() - 9] * 100.;
+        // The ready bit does not identify the narrower live state that plays the ready cue.
+        AudioFrame {
+            speed: sample.speed_kmh / 3.6,
+            speed_kmh: sample.speed_kmh,
+            drifting: sample.status & 0x80 != 0,
+            boost_state: sample.animation_state,
+            exceed: sample.status & 0x8000 != 0,
+            focus: self.rider,
+            time_ms: self.position as u32,
+            race_generation: self.revision as u32,
+            phase: 2,
+            paused: self.paused || dragging || time < sampler.words[0] * 100. || time >= end,
+            ..Default::default()
+        }
+    }
 }
 
 pub enum Source {
@@ -184,6 +205,12 @@ enum Assets {
     Animated(Client<'static>, Catalog),
     Rigid(openkart_content::Collection),
 }
+
+pub(crate) enum ReplayEngine {
+    Archive { engine: String, grade: u16 },
+    Content(openkart_content::Pcm),
+}
+
 impl Assets {
     fn open(source: Source, region: Region) -> Result<Self, String> {
         match source {
@@ -230,6 +257,7 @@ impl Assets {
         file: &std::path::Path,
         replay: &GhostPlayback,
         chase: bool,
+        audible: bool,
     ) -> Result<Scene, String> {
         match self {
             Self::Animated(client, catalog) => {
@@ -247,9 +275,17 @@ impl Assets {
             }
             Self::Rigid(c) => {
                 let track = replay.overview_track(c.catalog().tracks.keys())?;
+                let mut audio = None;
                 let driver = if chase {
                     let inputs = crate::content::replay_inputs(c, file, replay)?;
                     let [_, kart, rider] = &inputs.ids;
+                    if audible {
+                        audio = c
+                            .replay_engine_sound(kart)
+                            .ok()
+                            .flatten()
+                            .map(ReplayEngine::Content);
+                    }
                     Some(c.driver_models(kart, rider).map_err(|e| e.to_string())?)
                 } else {
                     None
@@ -257,9 +293,25 @@ impl Assets {
                 let model = c
                     .model(openkart_content::Kind::Track, track)
                     .map_err(|e| e.to_string())?;
-                Scene::rigid(gpu, session, Some(&model), driver.as_ref(), true, chase)
+                let mut scene =
+                    Scene::rigid(gpu, session, Some(&model), driver.as_ref(), true, chase)?;
+                scene.replay_audio.extend(audio);
+                Ok(scene)
             }
         }
+    }
+
+    fn replay_audio(&mut self, source: &ReplayEngine) -> Option<AudioEngine> {
+        let bank = match (self, source) {
+            (Self::Animated(client, _), ReplayEngine::Archive { engine, grade }) => {
+                let bank = AudioBank::replay_vehicle(client, engine, *grade);
+                client.release_archives();
+                bank
+            }
+            (Self::Rigid(_), ReplayEngine::Content(pcm)) => AudioBank::replay_engine_pcm(pcm),
+            _ => return None,
+        };
+        Some(AudioEngine::open_replay(bank))
     }
 }
 
@@ -271,6 +323,7 @@ struct Viewer {
     outputs: Outputs,
     assets: Assets,
     clock: Option<Clock>,
+    audio: Option<(usize, AudioEngine)>,
     panel: Option<Panel>,
     prepared: Option<(f64, GhostSample)>,
     yaw: f64,
@@ -302,8 +355,14 @@ impl Viewer {
             } => {
                 let replay = GhostPlayback::from_file(&file)?;
                 let clock = Clock::new(&replay, at_ms, rate)?;
-                let scene =
-                    assets.replay(&mut gpu, session, &file, &replay, view == ReplayView::Chase)?;
+                let scene = assets.replay(
+                    &mut gpu,
+                    session,
+                    &file,
+                    &replay,
+                    view == ReplayView::Chase,
+                    outputs.hosted.is_none(),
+                )?;
                 let panel = Panel::new(&mut gpu)?;
                 (scene, Some(clock), Some(panel), "replay")
             }
@@ -336,6 +395,7 @@ impl Viewer {
             session,
             scene,
             clock,
+            audio: None,
             panel,
             prepared: None,
             assets,
@@ -362,6 +422,9 @@ impl Viewer {
         if let Some(clock) = &mut self.clock {
             clock.change(op, args)?;
             if self.revision != clock.revision {
+                if let Some((_, audio)) = &mut self.audio {
+                    audio.reset_replay();
+                }
                 self.gpu
                     .map_command(self.scene.view, 0, 0., 0.)
                     .map_err(|e| e.to_string())?;
@@ -378,6 +441,11 @@ impl Viewer {
                 self.last = None;
             } else if self.last.is_some() {
                 self.last = Some(Instant::now());
+            }
+            if clock.paused {
+                if let Some((_, audio)) = &mut self.audio {
+                    audio.set_paused(true);
+                }
             }
         } else {
             match op {
@@ -461,6 +529,9 @@ impl Viewer {
             }
         }
         if self.gpu.gpu_lost() {
+            if let Some((_, audio)) = &mut self.audio {
+                audio.set_paused(true);
+            }
             let size = self.gpu.surface_size();
             if let Some(p) = &mut self.outputs.preview {
                 p.retire_device();
@@ -514,6 +585,31 @@ impl Viewer {
                 self.prepared = Some((self.time, sample));
             }
             let (_, sample) = self.prepared.as_ref().unwrap();
+            if let Some(source) = self
+                .scene
+                .replay_audio
+                .get(c.rider)
+                .filter(|_| window.is_some())
+            {
+                let frame = c.audio_frame(sample, self.drag.is_some());
+                if self
+                    .audio
+                    .as_ref()
+                    .is_some_and(|(rider, _)| *rider != c.rider)
+                {
+                    self.audio = None;
+                }
+                if self.audio.is_none() && !frame.paused {
+                    self.audio = self
+                        .assets
+                        .replay_audio(source)
+                        .map(|audio| (c.rider, audio));
+                    self.last = Some(Instant::now());
+                }
+                if let Some((_, audio)) = &mut self.audio {
+                    audio.update(&frame);
+                }
+            }
             panel.update(&mut self.gpu, c, sample, self.drag)?;
             if self.report.elapsed() >= Duration::from_millis(100) {
                 if let Some(o) = &mut self.outputs.observer {
@@ -744,7 +840,7 @@ pub(crate) mod tests {
         let mut clock = Clock::new(&replay, 400, 1.5)?;
         let mut panel = Panel::new(gpu)?;
         for chase in [true, false] {
-            let scene = assets.replay(gpu, session, file, &replay, chase)?;
+            let scene = assets.replay(gpu, session, file, &replay, chase, false)?;
             let mut previous = None;
             for at in [400., 1600.] {
                 clock.change(Op::Seek, json!({"positionMs":at}))?;
@@ -795,6 +891,7 @@ pub(crate) mod tests {
         assert!(clock.paused);
         let (second, switched) = clock.frame(true).unwrap();
         let switched = switched.unwrap();
+        assert_eq!(clock.audio_frame(&second, false).focus, 1);
         assert_ne!(first.position, second.position);
         assert_ne!(original.camera, switched.camera);
         assert_eq!(original.actors, switched.actors);
@@ -844,6 +941,66 @@ pub(crate) mod tests {
         assert_eq!(&frame.actors[2..5], &[1., 10., 1.]);
         assert_eq!(frame.actors[35], -0.2);
         assert_eq!(&frame.actors[42..45], &[3., 10., sample.speed_kmh]);
+    }
+
+    #[test]
+    fn ksv_chase_actor_packet_reads_the_motion_request_nibble() {
+        let replay =
+            crate::host::ghost::synthetic_ksv("example", 1000, &[(0, 0, 0, 0), (10, 100, 0, 0)])
+                .unwrap();
+        let mut sample = Clock::new(&replay, 500, 1.)
+            .unwrap()
+            .sample_rider(0)
+            .unwrap();
+        let mut frame = ChaseFrame::new(&sample, 3);
+        for status in [0x8081, 0x80d9, 0x2048] {
+            sample.status = status;
+            frame.push(&sample);
+        }
+        assert_eq!(
+            [frame.actors[9], frame.actors[73], frame.actors[137]],
+            [0., 14., 12.]
+        );
+    }
+
+    #[test]
+    fn ksv_listener_audio_uses_only_confirmed_state_and_tracks_playback() {
+        use crate::host::ghost::{encode_ksv_bytes, synthetic_ksv};
+        let neutral = synthetic_ksv("example", 1000, &[(0, 0, 0, 0), (10, 100, 0, 0)]).unwrap();
+        let mut info = neutral.info().clone();
+        info["records"][0]["stamps"][0]["status"] = json!(0xa080);
+        info["records"][0]["stamps"][1]["status"] = json!(0x1049);
+        let bytes = encode_ksv_bytes(&info, neutral.ceiling()).unwrap();
+        let replay = GhostPlayback::from_ksv_bytes(&bytes).unwrap();
+        let mut clock = Clock::new(&replay, 500, 1.).unwrap();
+        let (sample, _) = clock.frame(true).unwrap();
+        assert_eq!(
+            clock.audio_frame(&sample, false),
+            crate::AudioFrame {
+                speed: 10.,
+                speed_kmh: 36.,
+                drifting: true,
+                boost_state: 10,
+                exceed: true,
+                time_ms: 500,
+                phase: 2,
+                ..Default::default()
+            }
+        );
+        assert!(clock.audio_frame(&sample, true).paused);
+        clock.change(Op::Pause, Value::Null).unwrap();
+        assert!(clock.audio_frame(&sample, false).paused);
+        clock.seek(900.).unwrap();
+        let updated = clock.audio_frame(&sample, false);
+        assert_eq!((updated.time_ms, updated.race_generation), (900, 1));
+        clock.change(Op::Resume, Value::Null).unwrap();
+        clock.advance(200.);
+        assert!(clock.audio_frame(&sample, false).paused);
+
+        let (terminal, _) = clock.frame(true).unwrap();
+        let ready = clock.audio_frame(&terminal, false);
+        assert_eq!((ready.boost_state, ready.dual_boost), (3, 0));
+        assert!(!ready.exceed && !ready.drifting);
     }
 
     #[test]

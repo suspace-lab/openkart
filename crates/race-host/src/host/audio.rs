@@ -350,6 +350,26 @@ impl AudioEngine {
         open: impl FnOnce(AudioBank) -> Result<AudioOutput, String>,
     ) -> Self {
         bank.validate_minimum(&config, track_id);
+        Self::from_prepared_bank(bank, config, open)
+    }
+
+    pub(crate) fn open_replay(bank: AudioBank) -> Self {
+        Self::from_prepared_bank(bank, AudioConfig::default(), open_output)
+    }
+
+    pub(crate) fn reset_replay(&mut self) {
+        self.director = AudioDirector::default();
+        if let Some(output) = &mut self.output {
+            output.set_paused(true);
+            output.stop_race_loops();
+        }
+    }
+
+    fn from_prepared_bank(
+        mut bank: AudioBank,
+        config: AudioConfig,
+        open: impl FnOnce(AudioBank) -> Result<AudioOutput, String>,
+    ) -> Self {
         let issues = std::mem::take(&mut bank.issues);
         let missing_optional = std::mem::take(&mut bank.missing_optional);
         let (output, device_error) = if bank.has_audio() {
@@ -889,6 +909,53 @@ impl EncodedBank {
 }
 
 impl AudioBank {
+    pub(crate) fn replay_vehicle(client: &mut Client<'_>, engine: &str, grade: u16) -> Self {
+        let mut bank = Self::default();
+        let entries = match client.entries_with_prefix("sound_/fx/kart") {
+            Ok(entries) => entries,
+            Err(err) => {
+                bank.issues
+                    .push(format!("enumerate replay vehicle audio: {err}"));
+                return bank;
+            }
+        };
+        let common_boost = find_fixed(
+            &entries,
+            &[BOOST_SOUND_PATH, "sound_/fx/kart/engine_common/booster.ogg"],
+        );
+        let paths = [
+            (ClipKind::Motor, find_engine_motor(&entries, engine)),
+            (ClipKind::Drift, find_fixed(&entries, &[DRIFT_SOUND_PATH])),
+        ]
+        .into_iter()
+        .chain(
+            vehicle_audio_paths(&entries, engine, grade, false, common_boost.as_deref())
+                .filter(|(kind, _, _)| !matches!(kind, ClipKind::DualReady | ClipKind::Charger))
+                .map(|(kind, _, path)| (kind, path)),
+        );
+        for (kind, path) in paths {
+            if let Some(clip) = path.and_then(|path| load_clip(client, &path, &mut bank.issues)) {
+                bank.clips.insert(kind, clip);
+            }
+        }
+        bank
+    }
+
+    pub(crate) fn replay_engine_pcm(pcm: &openkart_content::Pcm) -> Self {
+        let mut bank = Self::default();
+        if let (Ok(channels), Ok(rate)) = (u16::from(pcm.channels).try_into(), pcm.rate.try_into())
+        {
+            let samples = pcm
+                .samples
+                .iter()
+                .map(|v| f32::from(*v) / 32768.)
+                .collect::<Vec<_>>();
+            bank.clips
+                .insert(ClipKind::Motor, SamplesBuffer::new(channels, rate, samples));
+        }
+        bank
+    }
+
     fn shuffle_bgm(&mut self) {
         self.select_bgm(|count| rand::rng().random_range(0..count));
     }
@@ -2131,6 +2198,83 @@ mod tests {
     use crate::host::session::FrameObservation;
     use serde_json::json;
 
+    #[test]
+    fn ksv_vehicle_audio_voices_pause_and_clear_on_discontinuity() {
+        let pcm = openkart_content::Pcm {
+            rate: 44_100,
+            channels: 1,
+            samples: vec![8192; 441],
+        };
+        let mut bank = AudioBank::replay_engine_pcm(&pcm);
+        let clip = bank.clip(ClipKind::Motor).unwrap().clone();
+        for kind in [
+            ClipKind::Drift,
+            ClipKind::Boost(3),
+            ClipKind::DualBoost,
+            ClipKind::Exceed,
+        ] {
+            bank.clips.insert(kind, clip.clone());
+        }
+        let (mixer, mut stream) = rodio::mixer::mixer(clip.channels(), clip.sample_rate());
+        let mut audio = AudioEngine::from_prepared_bank(bank, AudioConfig::default(), |bank| {
+            Ok(AudioOutput::new(mixer, None, bank))
+        });
+        let mut frame = AudioFrame {
+            phase: 2,
+            speed: 40.,
+            drifting: true,
+            boost_state: 3,
+            exceed: true,
+            ..Default::default()
+        };
+        audio.update(&frame);
+        frame.boost_state = 10;
+        audio.update(&frame);
+        assert!(stream.by_ref().take(1024).any(|sample| sample != 0.));
+        let output = audio.output.as_ref().unwrap();
+        assert_eq!(output.boost_state, 10);
+        assert!(output.bgm.is_none());
+        for voice in [
+            &output.motor,
+            &output.drift,
+            &output.boost,
+            &output.dual,
+            &output.exceed,
+        ] {
+            assert!(!voice.as_ref().unwrap().is_paused());
+        }
+        frame.paused = true;
+        audio.update(&frame);
+        let output = audio.output.as_ref().unwrap();
+        for voice in [
+            &output.motor,
+            &output.drift,
+            &output.boost,
+            &output.dual,
+            &output.exceed,
+        ] {
+            assert!(voice.as_ref().unwrap().is_paused());
+        }
+        audio.reset_replay();
+        let output = audio.output.as_ref().unwrap();
+        assert!([
+            &output.motor,
+            &output.drift,
+            &output.boost,
+            &output.dual,
+            &output.exceed
+        ]
+        .into_iter()
+        .all(Option::is_none));
+        audio.update(&AudioFrame {
+            phase: 2,
+            race_generation: 1,
+            ..Default::default()
+        });
+        let output = audio.output.as_ref().unwrap();
+        assert!(!output.motor.as_ref().unwrap().is_paused());
+        assert!(output.drift.is_none() && output.dual.is_none() && output.exceed.is_none());
+    }
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
     }

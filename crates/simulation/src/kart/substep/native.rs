@@ -245,12 +245,16 @@ impl PhysicsPhase<'_> {
         let [x, y, z] = self.position();
         let [qw, qx, qy, qz] =
             crate::kart_basis::quaternion(crate::kart_basis::body_basis(&self.kart.values));
-        let status = crate::app_runtime::runtime_status(
-            crate::app_runtime::number_word(self.kart.n(RuntimeField::PhysicsState)),
+        let state = crate::app_runtime::number_word(self.kart.n(RuntimeField::PhysicsState));
+        let mut status = crate::app_runtime::runtime_status(
+            state,
             self.kart.values[kart_word::DRIFTING] != 0.,
             self.flag(Flag::InstantAccelerationActive),
             None,
         );
+        if state != 10 && self.kart.n(RuntimeField::DualBoosterMode) == 1. {
+            status |= 0x1000;
+        }
         [time, x, f(-z), y, qw, qx, qy, qz, status as f64]
     }
     pub fn values(&self) -> &[f64; LEN] {
@@ -565,6 +569,29 @@ pub fn obstacle_bounds(handle: u32) -> Result<(f64, [f64; 3])> {
 mod tests {
     use super::*;
     use crate::app_runtime as core;
+
+    #[test]
+    fn ksv_sample_preserves_dual_boost_readiness_and_use() {
+        let mut step = fresh_step();
+        let mut kart = fresh_kart();
+        let phase = PhysicsPhase {
+            kart: &mut kart,
+            step: &mut step,
+        };
+        phase.kart.values[kart_word::DRIFTING] = 1.;
+        phase.kart.flags[Flag::InstantAccelerationActive as usize] = 1;
+        for (state, dual_mode, status) in [
+            (3., 0., 0x8081),
+            (3., 1., 0x9081),
+            (4., 1., 0x9082),
+            (10., 3., 0xa080),
+        ] {
+            phase.kart.set(RuntimeField::PhysicsState, state);
+            phase.kart.set(RuntimeField::DualBoosterMode, dual_mode);
+            assert_eq!(phase.recording_sample(7100.)[8], f64::from(status));
+        }
+    }
+
     fn exact(a: &[f64], b: &[f64]) {
         assert_eq!(
             a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),

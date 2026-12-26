@@ -18,6 +18,31 @@ fn route_fixture(world: &mut World, encoded: f64) -> Driver {
 fn bindings(surfaces: &[&str]) -> serde_json::Value {
     serde_json::json!({"surfaces":surfaces,"events":[],"movingRoadId":null,"railCaptureDistance":null})
 }
+
+#[test]
+fn ksv_sample_serializes_native_rider_motion_requests() {
+    let mut world = World::new();
+    let mut owner = route_fixture(&mut world, 0.);
+    core::with_kernel(&mut world, |kernel| {
+        let mut driver = owner.with_kernel(kernel);
+        driver.put(RuntimeField::PhysicsState.word(), &[3.])?;
+        for (request, status) in [
+            (0, 0x0001),
+            (12, 0x0049),
+            (13, 0x0051),
+            (14, 0x0059),
+            (0, 0x0001),
+        ] {
+            driver.finish_motion = request;
+            let stamp = driver.recording_sample(7000.)?;
+            assert_eq!(stamp[8], f64::from(status));
+            assert_eq!(driver.finish_motion, request);
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn driving_edges_preserve_grip_drift_direction_and_protected_release_states() {
     let mut world = World::new();
