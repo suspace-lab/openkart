@@ -1,6 +1,7 @@
 //! Remaining existing mode state and pure policy mathematics. No host objects.
 use crate::{RuntimeError, RuntimeErrorExt};
 use openkart_rules::wire::{boolean_or_false, number_or_zero, text_or_empty};
+use openkart_simulation::app_runtime::number_word as tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 fn err(s: &str) -> RuntimeError {
@@ -8,9 +9,6 @@ fn err(s: &str) -> RuntimeError {
 }
 fn f(x: f64) -> f64 {
     x as f32 as f64
-}
-fn tick(v: f64) -> u32 {
-    openkart_simulation::app_runtime::number_word(v)
 }
 #[derive(Clone, Copy, Serialize, Deserialize, Debug)]
 pub(crate) struct V {

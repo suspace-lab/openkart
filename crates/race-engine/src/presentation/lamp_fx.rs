@@ -3,7 +3,7 @@
 //! these same reducers directly with their owned matrices before rendering.
 use crate::process_fx::WeatherDraw;
 use crate::{RuntimeError, RuntimeErrorExt};
-use openkart_simulation::app_runtime as core;
+use openkart_simulation::app_runtime::number_word as word;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 type V = [f64; 3];
@@ -12,9 +12,6 @@ fn error(s: impl ToString) -> RuntimeError {
 }
 fn f(v: f64) -> f64 {
     v as f32 as f64
-}
-fn word(v: f64) -> u32 {
-    core::number_word(v)
 }
 fn n(v: &Value, key: &str) -> f64 {
     v[key].as_f64().unwrap_or(0.)

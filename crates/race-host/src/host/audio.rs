@@ -7,7 +7,7 @@
 //! `rodio` over the platform default device and degrades to an inert engine
 //! when running headless or without an available output device.
 
-use crate::assets::{parse_pack_document, Client};
+use crate::assets::{parse_pack_document, table_attr as node_attr, Client};
 use crate::options::AudioConfig;
 use openkart_race_hud::finish::{FinishOutcome, ResultMusic, ResultMusicBank};
 use rand::Rng;
@@ -1641,14 +1641,6 @@ fn road_spacing_interval_ms(clip: &SamplesBuffer, speed: f64) -> f64 {
             .unwrap_or(0.0)
     };
     interval_seconds * 1_000.0
-}
-
-fn node_attr<'a>(node: &'a Value, key: &str) -> Option<&'a str> {
-    node["attributes"]
-        .as_array()?
-        .iter()
-        .find(|attribute| attribute["name"].as_str() == Some(key))
-        .and_then(|attribute| attribute["value"].as_str())
 }
 
 fn canonical_path(path: &str) -> String {

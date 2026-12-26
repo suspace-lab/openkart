@@ -16,6 +16,7 @@ use openkart_rules::{
     magnet::MagnetCommand,
     warp::WarpCommand,
 };
+use openkart_simulation::app_runtime::number_word as tick;
 use openkart_simulation::{app_runtime as core, race_driver::Driver};
 use serde_json::{json, Value};
 mod flag_restart;
@@ -23,9 +24,6 @@ pub(crate) mod mutation;
 pub(crate) mod pairs;
 type Result<T> = std::result::Result<T, &'static str>;
 use openkart_rules::wire::{boolean_or_false, number_or_zero, text_or_empty};
-fn tick(v: f64) -> u32 {
-    core::number_word(v)
-}
 // These call sites formerly passed runtime clock words through JSON, which
 // projected nonfinite values to null. The rule wire read null as zero.
 fn legacy_mode_time(time: f64) -> f64 {

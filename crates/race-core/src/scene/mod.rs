@@ -1480,7 +1480,7 @@ pub fn variant(graph: &std::sync::Arc<AssetGraph>, options: &Value) -> R<AssetGr
                         }
                     } else {
                         let n = graph.object(ids[at]).ok_or("Raw variant missing node")?;
-                        for c in arr(field_value(graph, n, "children")?)? {
+                        for c in arr(self::field(graph, n, "children")?)? {
                             let id = variant_child_identity(graph, c)?
                                 .ok_or("Raw variant child identity")?;
                             ids.push(id);
@@ -1612,10 +1612,6 @@ pub fn variant(graph: &std::sync::Arc<AssetGraph>, options: &Value) -> R<AssetGr
 // Sparse subtree publication is a candidate, gain NOT_MEASURED; require initial
 // hidden render, explicit update/scale/reset, parent motion and independent
 // graphics/client/bounds/clock and actual image A/B before coalescing phases.
-// Alias avoids the options loop's authored field label shadowing the resolver.
-fn field_value<'a>(graph: &'a AssetGraph, value: &'a Value, key: &str) -> R<&'a Value> {
-    field(graph, value, key)
-}
 
 #[cfg(test)]
 mod cold_scene_exclusion_tests {

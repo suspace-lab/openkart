@@ -172,7 +172,9 @@ mod tests {
         let leaving = plan(12, 4000.);
         assert_eq!(leaving[0].offset, [-25., 20.]);
         assert_eq!(leaving, plan(12, 4000.));
-        assert!(plan(12, 4500.).iter().all(|row| !row.visible));
+        let hidden = plan(12, 4500.);
+        assert_eq!(hidden.len(), 10);
+        assert!(hidden.iter().all(|row| !row.visible));
         assert_eq!(plan(12, 500.), start);
     }
 
