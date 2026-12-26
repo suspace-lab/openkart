@@ -16,6 +16,24 @@ impl Side {
     }
 }
 
+/// Both starting banks must be equally populated, with at least two
+/// drivers on each side. Team membership comes from the frozen roster.
+pub fn valid_teams(ids: impl IntoIterator<Item = u8>) -> bool {
+    let mut counts = [0; 2];
+    for id in ids {
+        let index = match id {
+            1 => 0,
+            2 => 1,
+            _ => return false,
+        };
+        counts[index] += 1;
+        if counts[index] > 4 {
+            return false;
+        }
+    }
+    counts[0] >= 2 && counts[0] == counts[1]
+}
+
 pub const TARGET_DELAY_MS: f64 = 5_000.;
 pub const TEAM_WARNING_MS: f64 = 3_000.;
 
@@ -61,6 +79,22 @@ pub fn first_ranked_winner(first: Option<(u8, Option<u32>)>) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_balanced_red_and_blue_fields_can_start() {
+        for pairs in 2..=4 {
+            assert!(valid_teams([2, 1].into_iter().cycle().take(pairs * 2)));
+        }
+        for ids in [
+            &[1, 2][..],
+            &[1, 1, 1, 2],
+            &[1, 1, 2, 3],
+            &[1, 1, 2, 2, 1],
+            &[1, 2, 1, 2, 1, 2, 1, 2, 1, 2],
+        ] {
+            assert!(!valid_teams(ids.iter().copied()));
+        }
+    }
 
     #[test]
     fn clocks_and_start_banks_follow_the_documented_boundaries() {
