@@ -137,6 +137,12 @@ pub(super) fn race_loadout(
     if profile.kart.is_some() && profile.equipment.kart_item_id.is_none() {
         base.kart_item_id = None;
     }
+    if args.no_inherited_performance {
+        base = machine::reset_build(base)?;
+        if args.kart.is_some() {
+            base.kart_item_id = None;
+        }
+    }
     Ok(base
         .overlay(per_race)
         .overlay(args.appearance.selection(None)))
@@ -147,6 +153,33 @@ mod tests {
     use super::*;
     use crate::config::ConfigFile;
     use std::path::Path;
+
+    #[test]
+    fn temporary_reset_preserves_cosmetics_and_explicit_parts() -> Result<(), String> {
+        let config = ResolvedConfig::from_file(Path::new(""), None)?;
+        let mut profile = Profile::default();
+        profile.equipment.factory_abilities = Some(vec![123]);
+        profile.equipment.kart_item_id = Some(7);
+        profile.equipment.plate_id = Some(EquipmentItem::Id(12));
+        let args = RunArgs {
+            kart: Some("other".into()),
+            no_inherited_performance: true,
+            ..Default::default()
+        };
+        let clean = race_loadout(&config, &args, "other", &profile, Default::default())?;
+        assert_eq!(clean.plate_id, profile.equipment.plate_id);
+        assert!(clean.kart_item_id.is_none() && clean.factory_abilities.is_none());
+        let gear = RaceEquipmentSelection {
+            kart_item_id: Some(17),
+            factory_abilities: Some(vec![456]),
+            ..Default::default()
+        };
+        let custom = race_loadout(&config, &args, "other", &profile, gear)?;
+        assert_eq!(custom.kart_item_id, Some(17));
+        assert_eq!(custom.factory_abilities, Some(vec![456]));
+        assert_eq!(profile.equipment.factory_abilities, Some(vec![123]));
+        Ok(())
+    }
 
     #[test]
     fn kart_row_precedence_and_profile_model_masking() -> Result<(), String> {

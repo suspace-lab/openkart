@@ -17,7 +17,7 @@ api catalog 要求明确地区 cn、kr、tw、en 或 zz。--kind 只接受 track
 - `openkart api catalog list --client DATA --region cn --kind karts --search 棉花糖`
 - 指定了角色再查 `openkart api catalog list --client DATA --region cn --kind characters --search QUERY`。
 
-看返回的 items。唯一明确匹配就用 id，保留完整前缀。多个合理候选就列出 name 和 id 让玩家选，
+total 是符合查询条件的总数，items 只含当前页。只问数量就读 total。唯一明确匹配就用 id，保留完整前缀。多个合理候选就列出 name 和 id 让玩家选，
 不要默选第一项。若 candidateReason 为 editionSuffixRemoved 且 match 为 null，
 这是去掉“限定版”后的建议，需要确认。没有结果时缩短关键词再查，仍无结果就说明缺哪项。
 周年车可试“车名20周年”，胎印可试“名称轮胎印”。翻页把 nextOffset 传给 --offset，
@@ -28,4 +28,4 @@ api catalog 要求明确地区 cn、kr、tw、en 或 zz。--kind 只接受 track
 - 查角色用 `openkart list characters --client DATA --region auto --json`。Data 装备按标签查，例如 `openkart list equipment --client DATA --region auto --category plate --json`。
 - 查看资源数量、速度和支持的操控时代用 `openkart api catalog pack --client DATA --region cn`。
 - 批量取目录用 `openkart api catalog export --client DATA --region cn --kind tracks --kind karts`。每类只传一次，可加 --kind characters。装备另需 --category。
-  保持条件不变，把 nextCursor 传给 --cursor，直到没有下一批。输出是 JSON 目录，不含资源文件。只在玩家要求时另存，先确认目标。
+  每组 total 是跨批总数。保持条件不变，把 nextCursor 传给 --cursor，直到为 null。按 kind 累计 items 数量与该组 total 核对，勿把各批的 total 相加。输出是 JSON 目录，不含资源文件。只在玩家要求时另存，先确认目标。

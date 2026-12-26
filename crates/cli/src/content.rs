@@ -68,7 +68,7 @@ pub(super) fn load(
     if args.parts.is_some() || args.level.is_some() {
         return Err(missing("Missing kart tuning catalog for parts or level"));
     }
-    if args.p872_stock.is_some() || profile.stock_exceed {
+    if args.p872_stock.is_some() || (profile.stock_exceed && !args.no_inherited_performance) {
         return Err(missing("Missing stock parameter table for override"));
     }
     #[cfg(feature = "capture-fixtures")]

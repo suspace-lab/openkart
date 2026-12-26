@@ -227,10 +227,11 @@ Read the [stream and error rules](#offline-machine-protocol) below.
   `match` rank. Keep the entire ID, including any qualifiers. Karts include
   `kartItemIds` for model disambiguation. Equipment includes `category`.
   Search sorts by match quality, with stable ID ordering within ties.
-  Start at offset zero. Pass `nextOffset` as `--offset` until null.
+  `total` counts all matches before pagination. Start at offset zero. Pass `nextOffset` as `--offset` until null.
   The default page size is 20 and maximum is 100.
 - `export` requires at least one explicit `--kind`. Repeat for distinct kinds.
-  `openkart.catalog-export/1` contains ordered `groups` of `kind` and `items`.
+  `openkart.catalog-export/1` contains ordered `groups` of `kind`, `items` and `total`.
+  Each group repeats its full matching count in every batch. Compare the cumulative item count per kind to that total when the cursor is null.
   The total default and maximum are 4,096 items or 8 MiB of encoded JSON
   including the newline, whichever comes first. A single oversized item
   fails with `item_too_large`. Pass non-null `nextCursor` as `--cursor` with
@@ -480,6 +481,7 @@ A JSON driver profile holds the loadout. YAML owns the default track and video s
 | `sources.config` | `loaded`, `absent` or `skipped` with `--one-shot` |
 | `sources.profile` | Explicit file (`cli`), YAML reference (`yaml`), share token (`share`) or `none`. The resolved driver still appears in `race.profile`. |
 | Other `sources` keys | Winning input layer. An explicit value stays `cli` even when equal to YAML. Kart and character selectors precede equipment row resolution. See `race.profile` for the final loadout. |
+| `selectedParts` | Each slot chosen with `--parts` has an `itemId`, `tier` and `rarity`. Without this flag the field is null. Numeric values in `race.profile.equipment.xunParts` are item IDs. |
 | `scope.localDrivers`, `scope.distinctLoadouts` | Both local drivers use the same kart, character and equipment. |
 | `scope.share` | Portability of the race selection and fields carried by a token. It omits the second seat, controls and display settings. |
 | `scope.recording` | Number of riders requested for export. Only the primary driver can be recorded. Check settlement and the file after racing. |
@@ -513,6 +515,25 @@ See [legacy stock input](../gameplay/p872-stock.md) for vehicle overrides.
 
 See [defaults by speed](../gameplay/driving-eras.md#defaults-by-speed) and
 [record and share compatibility](../gameplay/driving-eras.md#records-and-sharing).
+
+To change karts without carrying over saved upgrades, add `--no-inherited-performance`.
+The CLI applies the garage performance reset in memory before explicit race equipment.
+Selecting a model with `--kart` also drops the inherited kart row. Driver, pets and
+cosmetics remain subject to pack compatibility. Check `scope.ignoreInheritedPerformance`
+and the final `race.profile`. A validated `race.profile` can serve as the input
+to `api profile create` when creating a new driver file.
+
+### Story queries and launch
+
+Use `openkart run --client DATA --story list` to list chapters. Pass a returned
+`querySelector` to `--story` to inspect a chapter or one step without launching.
+The forms are `list:CHAPTER` and `list:CHAPTER:STEP`. A step with status `defined`
+lists the difficulty IDs from its mission definition. This does not verify track assets.
+Steps marked `requires_multiplayer` have no standalone race. Check `missing_level`
+and `definition_error` before choosing a mission.
+
+Passing a level's `launchSelector` starts a race. The syntax is `CHAPTER:STEP:LEVEL`.
+Omitting the level selects ID 0. For a lookup keep the `list:` prefix.
 
 ### Local and direct multiplayer
 

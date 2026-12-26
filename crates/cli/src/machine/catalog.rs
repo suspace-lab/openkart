@@ -58,7 +58,7 @@ pub enum CatalogApi {
     /// Inspect locale, capabilities and counts in a single snapshot.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
     Pack(Pack),
-    /// Read a ranked page of up to 100 items.
+    /// Read a ranked page of up to 100 items. total counts all matches before pagination.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
     List {
         #[command(flatten)]
@@ -75,7 +75,7 @@ pub enum CatalogApi {
         #[arg(long, default_value_t = 0)]
         offset: usize,
     },
-    /// Read one JSON batch in requested kind order (8 MiB maximum).
+    /// Read one JSON batch in requested kind order (8 MiB maximum). Each group reports its total across all batches.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
     Export {
         #[command(flatten)]
@@ -391,6 +391,7 @@ impl Snapshot {
         let items = self.rows.group(kind, filter)?;
         let end = offset.saturating_add(limit);
         out["kind"] = json!(kind);
+        out["total"] = json!(items.len());
         out["nextOffset"] = json!((end < items.len()).then_some(end));
         out["items"] = Value::Array(
             items
@@ -443,7 +444,11 @@ impl Snapshot {
             return Err(stale());
         }
         let mut batch = out;
-        batch["groups"] = kinds.iter().map(|k| json!({"kind":k,"items":[]})).collect();
+        batch["groups"] = kinds
+            .iter()
+            .zip(&groups)
+            .map(|(k, rows)| json!({"kind":k,"items":[],"total":rows.len()}))
+            .collect();
         batch["nextCursor"] = Value::Null;
         // Count the actual compact JSON envelope, commas, escaped item bytes,
         // cursor string replacing null and the stdout newline. No partial writes.
@@ -499,7 +504,7 @@ fn validate(kinds: &[Kind], filter: &Filter) -> Result<()> {
             .any(|(i, k)| kinds[..i].contains(k))
     {
         return Err(Failure::usage(
-            "Specify distinct kinds and one category only with equipment",
+            "Use distinct --kind values. Equipment requires one exact --category tag (see openkart schema --command api.catalog.list). Omit --category otherwise",
         ));
     }
     Ok(())
@@ -742,6 +747,7 @@ mod tests {
         loop {
             let page = snap.list(Kind::Tracks, &plain(), offset, 20).unwrap();
             assert_eq!(page["catalogRevision"], info["catalogRevision"]);
+            assert_eq!(page["total"], 43);
             ids.extend(
                 page["items"]
                     .as_array()
@@ -779,6 +785,8 @@ mod tests {
         let cursor = batch["nextCursor"].as_str();
         assert!(cursor.is_some());
         let tail = snap.export(&kinds, &plain(), MAX_ITEMS, cursor).unwrap();
+        assert_eq!(batch["groups"][1]["total"], 1);
+        assert_eq!(tail["groups"][0]["total"], MAX_ITEMS + 1);
         assert_eq!(tail["groups"][0]["items"][0]["id"], fake(MAX_ITEMS).id);
         assert_eq!(tail["groups"][1]["items"][0]["id"], fake(MAX_ITEMS + 1).id);
         assert!(tail["nextCursor"].is_null());

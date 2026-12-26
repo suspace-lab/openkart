@@ -71,7 +71,7 @@ pub enum Command {
     },
     /// Run a race from the local pack
     Run {
-        /// Validate without launching, advancing ticks or writing records. Inspect sources for inheritance and scope for sharing, recording and live record access.
+        /// Emit JSON without launching, advancing ticks or writing records. Inspect sources for inheritance, selectedParts for item IDs and tiers, and scope for live effects.
         #[arg(long, conflicts_with_all = ["story", "connect", "plan", "screenshot"])]
         dry_run: bool,
         #[command(flatten)]
@@ -219,8 +219,8 @@ pub struct RunArgs {
     /// Add a second driver on the numeric keypad (8/5/4/6, 7 drift, 9 boost, 0 reset). Both use the same kart, character and equipment. No independent second loadout.
     #[arg(long,conflicts_with_all=["story","headless","plan","share"])]
     pub local_player: bool,
-    /// Local story chapter list, chapter steps or a specific mission.
-    #[arg(long,value_name="play|audit|list|CHAPTER|CHAPTER:STEP[:LEVEL]", conflicts_with_all=["plan","share","track","laps","mode","ghost","record"])]
+    /// Read only with list, list:CHAPTER or list:CHAPTER:STEP. CHAPTER:STEP[:LEVEL] launches a mission. Use the returned selectors.
+    #[arg(long,value_name="list[:CHAPTER[:STEP]]|play|audit|CHAPTER|CHAPTER:STEP[:LEVEL]", conflicts_with_all=["plan","share","track","laps","mode","ghost","record"])]
     pub story: Option<String>,
     /// Drive a local story test with steering inputs. Never writes competitive records.
     #[arg(long,requires_all=["story","headless"])]
@@ -234,7 +234,7 @@ pub struct RunArgs {
     /// Use --plan FILE (or - for piped JSON, 1 MiB) with --client or --content. No config, ghosts or PBs.
     #[arg(long)]
     pub plan: Option<PathBuf>,
-    /// Use this player profile instead of the configured profile
+    /// Use this player profile instead of the configured profile. Swapping karts retains upgrades unless --no-inherited-performance is set
     #[arg(long, conflicts_with_all=["share","no_profile"])]
     pub profile: Option<PathBuf>,
     /// Ignore the configured profile
@@ -243,6 +243,9 @@ pub struct RunArgs {
     /// Ignore YAML loadout.default and loadout.byKart
     #[arg(long)]
     pub no_loadout_defaults: bool,
+    /// Ignore inherited kart upgrades for this race. Keep the driver, pets and cosmetics. Explicit race equipment still applies.
+    #[arg(long, conflicts_with_all=["connect","plan","share","story"])]
+    pub no_inherited_performance: bool,
     /// Replay a single race selection, without controls, display settings or a second driver. Use --one-shot with the same --client or --content to skip local settings and records.
     #[arg(long, value_name = "TOKEN")]
     pub share: Option<String>,
@@ -1069,6 +1072,22 @@ fn launch_race(
             .client
             .as_deref()
             .ok_or("Missing mission catalog and scenario actors")?;
+        if let Some(query) = id.strip_prefix("list:") {
+            let (chapter, step) = query
+                .split_once(':')
+                .map_or((query, None), |(c, s)| (c, Some(s)));
+            let mut menu = openkart_runtime::story::list(data, request.region, Some(chapter))?;
+            if let Some(step) = step {
+                menu.retain(|r| r["id"] == step);
+                if menu.is_empty() {
+                    return Err(format!(
+                        "unknown story step; use --story list:{chapter} to list IDs"
+                    ));
+                }
+            }
+            write_summary(std::io::stdout().lock(), &menu)?;
+            return Ok(None);
+        }
         if id == "audit" {
             let audit = openkart_runtime::story::audit(data, request.region)?;
             write_summary(std::io::stdout().lock(), &audit)?;
@@ -1166,7 +1185,7 @@ fn launch_race(
                 openkart_runtime::Records::Disabled,
                 &mut |_| {},
             ) {
-                Ok((race, _)) => {
+                Ok((race, _, _)) => {
                     let (pack, result) = race.probe_story(args.ticks.unwrap_or(DEFAULT_TICKS));
                     active = Some((pack, catalog));
                     result
@@ -1186,7 +1205,7 @@ fn launch_race(
         let mut progress = |_: &str| {};
         let sources = matches!(preflight, Some(Preflight::Run))
             .then(|| preflight::sources(&args, yaml.as_ref(), profile.as_ref(), explicit));
-        let (mut race, share) = load_race(
+        let (mut race, share, selected_parts) = load_race(
             prepared,
             &request,
             &resolved,
@@ -1213,6 +1232,7 @@ fn launch_race(
                 "race": share,
                 "dryRun": true,
                 "sources": sources,
+                "selectedParts": selected_parts,
                 "scope": preflight::scope(&args,&share,&request.ghost,&launch_records),
                 "records": "off",
                 "officialPb": reason.is_none(),
@@ -1260,7 +1280,7 @@ fn launch_race(
         let screenshot = args.screenshot.clone();
         // Resolve the actual drivers and grid before a window or GPU error can
         // mask a selection failure. Mount this same race, including its pack.
-        let (mut race, share) = load_race(
+        let (mut race, share, _) = load_race(
             prepared,
             &request,
             &resolved,
@@ -1364,7 +1384,7 @@ fn load_race(
     mode: RaceMode,
     records: openkart_runtime::Records,
     progress: &mut dyn FnMut(&str),
-) -> Result<(Race, Share), String> {
+) -> Result<(Race, Share, Option<serde_json::Value>), String> {
     let mut per_race = selection::per_race(args)?;
     let prepared = match prepared {
         params::Prepared::Data(pack) => pack,
@@ -1379,6 +1399,7 @@ fn load_race(
                 mode,
                 records,
             )
+            .map(|(race, share)| (race, share, None))
             .map_err(|e| e.to_string());
         }
     };
@@ -1458,6 +1479,7 @@ fn load_race(
     {
         equipment.kart_item_id = None;
     }
+    let mut selected_parts = None;
     if args.parts.is_some() || args.level.is_some() || args.flying_pet.is_some() {
         let row = match equipment.kart_item_id {
             Some(row) => row,
@@ -1466,7 +1488,7 @@ fn load_race(
         equipment.kart_item_id = Some(row);
         if args.parts.is_some() || args.level.is_some() {
             let info = pack.tuning(&kart, row)?;
-            machine::race_tuning(args, &info, &mut equipment)?;
+            selected_parts = machine::race_tuning(args, &info, &mut equipment)?;
         }
     }
     if strict && equipment.uses_explicit_build() && equipment.kart_item_id.is_none() {
@@ -1548,7 +1570,7 @@ fn load_race(
         era,
         mode: mode.as_str().into(),
     };
-    Ok((race, share))
+    Ok((race, share, selected_parts))
 }
 
 fn select_required(

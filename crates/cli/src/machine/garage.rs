@@ -281,7 +281,7 @@ pub(crate) fn race_tuning(
     args: &crate::RunArgs,
     t: &Tuning,
     equipment: &mut crate::RaceEquipmentSelection,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<Option<Value>, String> {
     let intent = Intent {
         parts: args
             .parts
@@ -314,7 +314,20 @@ pub(crate) fn race_tuning(
     let (_, after) = patch.finish(&base).map_err(|e| e.message)?;
     compile::validate(&after, t).map_err(|e| e.message)?;
     *equipment = std::mem::take(equipment).overlay(after.equipment);
-    Ok(())
+    // Expose the validated item rows separately from the portable selectors.
+    Ok(intent.parts.map(|parts| {
+        let mut details = json!({});
+        for (slot, id) in parts {
+            if let Some(part) = t
+                .parts
+                .get(slot.as_str())
+                .and_then(|s| s.options.iter().find(|p| p.id == id))
+            {
+                details[slot] = json!({"itemId":part.id, "tier":part.tier, "rarity":part.rarity});
+            }
+        }
+        details
+    }))
 }
 
 impl EditArgs {
@@ -787,7 +800,8 @@ mod tests {
             ..Default::default()
         };
         let mut eq = crate::RaceEquipmentSelection::default();
-        race_tuning(&args, &info, &mut eq).unwrap();
+        let details = race_tuning(&args, &info, &mut eq).unwrap().unwrap();
+        assert_eq!(details["engine"], json!({"itemId":77,"tier":1,"rarity":2}));
         assert_eq!(json!(eq)["xunParts"]["engine"], 77);
         assert_eq!(
             json!(eq)["xunProgression"],

@@ -5,9 +5,14 @@
 
 `openkart run --dry-run --one-shot --client DATA --region auto --track 森林 --kart 棉花糖 --parts top --level max --speed standard --mode infinite-boost`
 
-CLI 自动匹配唯一车辆行号，按包内数据计算配件和等级。核对 race.profile.equipment。
+CLI 自动匹配唯一车辆行号，按包内数据计算配件和等级。预检自动输出 JSON，省略 --json。核对 race.profile.equipment。xunParts 中的数字是配件 ID。用了 --parts 时从 selectedParts 读各槽的 itemId、tier（等级）和 rarity（稀有度）。
 多个行号时让玩家选，再加 --kart-item-id。配件并列时让玩家指定 SLOT=ID。别猜行号或稀有度。
 “跑森林”要求开局，预检通过后只删除 --dry-run。只改装就停。
+
+### 保存新车或临时换车
+
+- 新建档案时先用 --parts top 和 --level max 预检指定车和角色。取成功结果中的 race.profile 整个对象作为 [新建档案](profile.md) 的 DOCUMENT。无需手填等级、技能、研究或配件 ID。仅预览创建不会生成文件。
+- 临时换车会继承原档改装。玩家要求不带旧车性能时用 `openkart run --dry-run --one-shot --client DATA --profile FILE --kart KART --no-inherited-performance`。角色、宠物和外观保留，本局明确指定的装备仍生效。核对 scope.ignoreInheritedPerformance 和 race.profile。不要修改原档。
 
 ### 需要查看装备或兼容性详情时
 
@@ -33,4 +38,4 @@ CLI 自动匹配唯一车辆行号，按包内数据计算配件和等级。核�
 等级预算表取值，保留已有技能和研究，新车从空白开始。其他世代使用各自的装备字段。
 飞宠可能被隐藏，静态截图无法证明动态效果。
 
-要保存改装时查 `openkart schema --command api.tune.compile` 生成档案补丁，再按 [存档](profile.md) 预览和提交。
+修改已有档案时查 `openkart schema --command api.tune.compile`。输入必须包含 schema、profile、kartId、kartItemId 和 changes。生成档案补丁后按 [存档](profile.md) 预览和提交。

@@ -315,11 +315,13 @@ fn pack_command(path: &str, result: &mut Value) {
             "eraBySpeed":{"type":"object","additionalProperties":{"enum":openkart_runtime::Era::ALL}},
             "eras":{"type":"array","items":{"type":"string","enum":openkart_runtime::Era::ALL}},
             "modes":array,"counts":{"type":"object","required":["tracks","karts","characters","equipment"]}}),
-        "list" => json!({"kind":text,"items":items,"nextOffset":{"type":["integer","null"]}}),
+        "list" => {
+            json!({"kind":text,"total":{"type":"integer","minimum":0},"items":items,"nextOffset":{"type":["integer","null"]}})
+        }
         "export" => {
             result["maxBytes"] = json!(super::catalog::MAX_BYTES);
-            json!({"groups":{"type":"array","items":{"type":"object","required":["kind","items"],
-                "properties":{"kind":text,"items":items}}},"nextCursor":{"type":["string","null"]}})
+            json!({"groups":{"type":"array","items":{"type":"object","required":["kind","items","total"],
+                "properties":{"kind":text,"total":{"type":"integer","minimum":0},"items":items}}},"nextCursor":{"type":["string","null"]}})
         }
         "tuning" => {
             json!({"kartId":text,"kartItemId":integer(u16::MAX.into()),"effectiveKartItemId":integer(u16::MAX.into()),

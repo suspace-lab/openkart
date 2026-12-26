@@ -25,7 +25,7 @@ JSON 车手档案不存赛道和分辨率。独立设置用单独的 YAML 文件
 1. 用绝对路径读取 `openkart api profile read --profile FILE` 或
    `openkart api config read --config FILE`，记下 revision。按
    `openkart schema --command api.profile.patch` 或 `openkart schema --command api.config.patch`
-   准备补丁。车库选择可按 `openkart schema --command api.tune.compile` 生成补丁。
+   准备补丁。新建改装车档案可直接使用[预检返回的 race.profile](tuning.md)。已有档案的车库选择可按 `openkart schema --command api.tune.compile` 生成补丁。
    两类补丁不可混用。set 和 unset 都写明。示例仅展示字段结构，值按玩家要求替换。
    - YAML 配置：`{"schema":"openkart.config-patch/1","set":{"video.width":1280},"unset":[]}`。
    - 玩家档案：`{"schema":"openkart.profile-patch/1","set":{"kart":"KART"},"unset":[]}`。
