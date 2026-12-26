@@ -410,6 +410,17 @@ impl Scene {
         catalog: &Catalog,
         display: Display,
     ) -> Result<Self, String> {
+        Self::garage_with_rider_paint(gpu, session, client, catalog, display, None)
+    }
+
+    pub(crate) fn garage_with_rider_paint(
+        gpu: &mut BevyRenderer,
+        session: u32,
+        client: &mut Client<'_>,
+        catalog: &Catalog,
+        display: Display,
+        rider_paint: Option<ActorPaint>,
+    ) -> Result<Self, String> {
         use crate::{host::cosmetics, EquipmentItem, RaceEquipmentSelection};
         let Display {
             kart,
@@ -471,7 +482,9 @@ impl Scene {
                 parent(&kp)?,
                 parent(&cp)?,
                 paint.or_else(|| catalog.actor_paint(AssetKind::Kart, &kart)),
-                paint.or_else(|| catalog.actor_paint(AssetKind::Character, &character)),
+                rider_paint
+                    .or(paint)
+                    .or_else(|| catalog.actor_paint(AssetKind::Character, &character)),
                 cosmetics.plate_path.as_deref(),
                 cosmetics.decal_path.as_deref(),
                 costume.as_ref(),

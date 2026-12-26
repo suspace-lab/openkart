@@ -58,7 +58,7 @@ fn garage_pack() -> Result<(), String> {
     let equipment: crate::RaceEquipmentSelection = std::env::var("OPENKART_GARAGE_EQUIPMENT")
         .map(|s| serde_json::from_str(&s).unwrap())
         .unwrap_or_default();
-    menu.set_preview(rider.into(), equipment.clone());
+    menu.set_preview(rider.into(), equipment.clone(), None);
     let (kart, track) = menu.selection();
     let size = [1120, 720];
     let mut gpu =
@@ -128,5 +128,61 @@ fn garage_pack() -> Result<(), String> {
     }
     eprintln!("worst={worst:?} ticks={}", app.ticks);
     assert!(app.ticks > 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a local Data pack and graphics adapter"]
+fn independent_rider_color_invalidates_preview() -> Result<(), String> {
+    let dir = PathBuf::from(std::env::var_os("OPENKART_GARAGE_DATA").unwrap());
+    let (mut pack, catalog) = RacePack::discover(&dir, crate::Region::Auto, &mut |_| {})?;
+    let mut menu = Menu::new(&mut pack, &catalog, None, Some("village_I01"))?;
+    let equipment = crate::RaceEquipmentSelection {
+        color_id: Some(crate::EquipmentItem::Id(1)),
+        ..Default::default()
+    };
+    let shared = catalog.palette_color(1).ok_or("missing shared paint")?;
+    let rider_id = 2;
+    let rider = catalog
+        .palette_color(rider_id)
+        .ok_or("missing rider paint")?;
+    assert_ne!(rider, shared);
+    let (kart, track) = menu.selection();
+    let mut race = Race::load_from_pack(
+        pack.with_records(crate::Records::Disabled),
+        track,
+        kart,
+        "bazzi",
+        crate::RaceOptions::new(1),
+        Some(equipment.clone()),
+        None,
+        &mut |_| {},
+    )?;
+    race.set_rider_paint(rider)?;
+    race.set_rider_color_id(rider_id)?;
+    let visuals = race.legacy()?.visuals.as_ref().ok_or("missing visuals")?;
+    assert_eq!(visuals.kart_paint, Some(shared));
+    assert_eq!(visuals.character_paint, Some(rider));
+
+    let mut gpu =
+        pollster::block_on(BevyRenderer::offscreen([640, 480], true)).map_err(|e| e.to_string())?;
+    let mut preview = preview::Preview::default();
+    menu.set_preview("bazzi".into(), equipment.clone(), None);
+    preview.update(&mut gpu, &menu)?;
+    let before = preview.image.as_ref().unwrap().2.clone();
+    menu.set_preview("bazzi".into(), equipment.clone(), Some(rider_id));
+    preview.update(&mut gpu, &menu)?;
+    assert!(
+        before != preview.image.as_ref().unwrap().2,
+        "rider-only edit left preview unchanged"
+    );
+    assert_eq!(
+        catalog.palette_color(u32::from(preview.rendered[0].unwrap())),
+        visuals.kart_paint
+    );
+    assert_eq!(preview.rider_paint, visuals.character_paint);
+    menu.set_preview("bazzi".into(), equipment, None);
+    preview.update(&mut gpu, &menu)?;
+    assert!(before == preview.image.as_ref().unwrap().2);
     Ok(())
 }

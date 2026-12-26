@@ -8,17 +8,28 @@ use crate::{
 };
 
 impl Menu {
-    pub fn set_preview(&mut self, rider: String, equipment: RaceEquipmentSelection) {
-        self.pages[0].stage.rider = Some((rider, equipment));
+    pub fn set_preview(
+        &mut self,
+        rider: String,
+        equipment: RaceEquipmentSelection,
+        rider_color: Option<u32>,
+    ) {
+        self.pages[0].stage.rider = Some(stage::Rider {
+            id: rider,
+            equipment,
+            color: rider_color,
+        });
     }
 }
 
 #[derive(Default)]
 pub(super) struct Preview {
     assets: Option<(Client<'static>, Catalog)>,
-    last: Option<(String, String, RaceEquipmentSelection, [u32; 2])>,
+    last: Option<(String, stage::Rider, [u32; 2])>,
     #[cfg(test)]
     pub rendered: Parts,
+    #[cfg(test)]
+    pub rider_paint: Option<crate::ActorPaint>,
     pub image: Option<stage::Sprite>,
 }
 
@@ -32,50 +43,56 @@ impl Preview {
             self.assets = Some((pack.take_client()?, catalog));
         }
         let (client, catalog) = self.assets.as_mut().unwrap();
-        let (rider, equipment) = match &stage.rider {
-            Some(pair) => pair.clone(),
-            None => (
-                catalog
+        let rider = match &stage.rider {
+            Some(rider) => rider.clone(),
+            None => stage::Rider {
+                id: catalog
                     .entries(AssetKind::Character)
                     .first()
                     .ok_or("No riders")?
                     .id
                     .clone(),
-                Default::default(),
-            ),
+                equipment: Default::default(),
+                color: None,
+            },
         };
-        let key = (
-            kart.to_owned(),
-            rider.clone(),
-            equipment.clone(),
-            gpu.surface_size(),
-        );
+        let key = (kart.to_owned(), rider.clone(), gpu.surface_size());
         if self.last.as_ref() == Some(&key) {
             return Ok(());
         }
-        self.last = Some(key);
+        self.last = None;
         self.image = None;
-        let parts = parts(client, kart, &rider, &equipment);
+        let rider_paint = rider
+            .color
+            .map(|id| {
+                catalog
+                    .palette_color(id)
+                    .ok_or_else(|| format!("rider color {id} is unavailable in this client pack"))
+            })
+            .transpose()?;
+        let parts = parts(client, kart, &rider.id, &rider.equipment);
         let session = gpu.simulation_begin().map_err(|e| e.to_string())?;
         // Render once per selection. No view or simulation survives the handoff to racing.
         let result = with_fallback(parts, |[color, uniform_id, plate_id, decal_id]| {
             #[cfg(test)]
             {
+                self.rider_paint = rider_paint;
                 self.rendered = [color, uniform_id, plate_id, decal_id];
             }
-            Scene::garage(
+            Scene::garage_with_rider_paint(
                 gpu,
                 session,
                 client,
                 catalog,
                 Display {
                     kart: kart.into(),
-                    character: rider.clone(),
+                    character: rider.id.clone(),
                     color: color.map(u32::from),
                     uniform_id,
                     plate_id,
                     decal_id,
                 },
+                rider_paint,
             )
         })
         .and_then(|scene| {
@@ -91,6 +108,7 @@ impl Preview {
         client.release_archives();
         gpu.simulation_end(session).map_err(|e| e.to_string())?;
         let ([w, h], pixels) = result?;
+        self.last = Some(key);
         self.image = Some(stage::Sprite(w, h, pixels));
         Ok(())
     }

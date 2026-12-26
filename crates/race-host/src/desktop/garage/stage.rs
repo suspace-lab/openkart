@@ -8,11 +8,18 @@ use serde_json::{json, Value};
 mod skin;
 pub(super) use skin::Sprite;
 
+#[derive(Clone, PartialEq)]
+pub(super) struct Rider {
+    pub id: String,
+    pub equipment: crate::RaceEquipmentSelection,
+    pub color: Option<u32>,
+}
+
 pub(super) struct Stage {
     pub preview: Option<[f64; 4]>,
     pub arrows: [[Option<Sprite>; 4]; 2],
     pub source: (std::path::PathBuf, crate::Region),
-    pub rider: Option<(String, crate::RaceEquipmentSelection)>,
+    pub rider: Option<Rider>,
     pub size: [f64; 2],
     pub anchor: [f64; 4],
     pub dialect: &'static str,

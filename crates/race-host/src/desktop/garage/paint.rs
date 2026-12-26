@@ -201,9 +201,9 @@ impl Paint {
                     muted,
                 )?;
             }
-            if let Some((name, _)) = &menu.pages[0].stage.rider {
+            if let Some(rider) = &menu.pages[0].stage.rider {
                 label(
-                    name,
+                    &rider.id,
                     px + pw / 2.,
                     py + ph * 0.9,
                     h * 0.028,
