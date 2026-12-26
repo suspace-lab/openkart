@@ -2,6 +2,7 @@
 //! display-name resolution, and native/headless race execution.
 pub mod config;
 mod content;
+mod garage;
 mod machine;
 pub use machine::run_cli;
 mod params;
@@ -64,6 +65,8 @@ pub enum Command {
         #[command(subcommand)]
         command: skills::Action,
     },
+    /// Choose a kart and track, race locally and return to the garage.
+    Garage(garage::Options),
     /// Watch a local KSV without entering a race.
     Replay {
         #[command(subcommand)]
@@ -646,6 +649,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
     } = cli;
     match command {
         Some(Command::Machine(command)) => return machine::execute(command),
+        Some(Command::Garage(options)) => garage::run(options),
         Some(Command::Skills { command, .. }) => skills::execute(command),
         Some(Command::Replay {
             command:

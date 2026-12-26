@@ -23,6 +23,8 @@ mod assets;
 pub mod controls;
 #[cfg(feature = "desktop")]
 mod desktop;
+#[cfg(feature = "desktop")]
+pub use desktop::garage;
 mod discovery;
 pub mod host;
 mod item_digest;

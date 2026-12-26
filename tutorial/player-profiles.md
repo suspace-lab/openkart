@@ -2,6 +2,24 @@
 
 **English** | [简体中文](player-profiles.zh-CN.md)
 
+## Race from the native garage
+
+```sh
+openkart garage --client DATA --profile player.json
+```
+
+Use the local Data directory containing `aaa.pk`. Arrows browse, Page Up and
+Page Down skip ten entries, Enter confirms and Esc goes back. Confirm the
+kart, then the track. Once the race loads, the garage creates or updates the
+specified profile. It keeps your rider and tuning. A new player starts with
+the first rider in the catalog. Use `--character DRIVER` to change it.
+
+Finish or leave the time attack to return to the garage. Reopen the same
+profile to resume the selection. Only the garage uses `lastTrack`. This
+command uses built-in settings and leaves global config, ghosts and personal
+records alone. The local catalog lists assets, without account ownership,
+purchases or rewards.
+
 ## Create a driver and try one race
 
 A profile stores a kart, driver, appearance and tuning. Start with a

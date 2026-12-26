@@ -19,6 +19,9 @@ pub struct Profile {
     pub nickname: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kart: Option<String>,
+    /// Local garage cursor. Ordinary runs and shares use their own track selector.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_track: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub character: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -172,6 +175,7 @@ impl Share {
         // A share transfers vehicle selections, not the local driver's name.
         let mut portable = self.clone();
         portable.profile.nickname = None;
+        portable.profile.last_track = None;
         let encoded = URL_SAFE_NO_PAD.encode(
             serde_json::to_vec(&serde_json::json!({"schema":"openkart.share/1","race":portable}))
                 .map_err(|e| e.to_string())?,

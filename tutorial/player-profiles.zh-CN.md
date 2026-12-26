@@ -2,6 +2,20 @@
 
 [English](player-profiles.md) | **简体中文**
 
+## 从原生车库开赛
+
+```sh
+openkart garage --client DATA --profile player.json
+```
+
+把 DATA 换成包含 `aaa.pk` 的本地资源目录。用方向键浏览，Page Up 和 Page Down
+一次跳十项，回车确认，Esc 返回。先选车，再选赛道。比赛加载成功后，车库会创建或更新
+指定档案，保留已有角色和改装。新档默认使用目录中的首个角色，也可用 `--character DRIVER` 指定。
+
+完成或退出计时赛后返回车库。重启时指定同一档案，即可恢复上次选择。只有车库会读取
+`lastTrack`。此入口使用内置设置，不读写全局配置、幽灵和个人纪录。目录仅列出本地资源，
+不判断账号所有权，也不处理购买或奖励。
+
 ## 新建档案，先试一局
 
 档案保存车、角色、外观和改装。先[设置资源目录](getting-started.zh-CN.md#3-发现本地资源包)。

@@ -234,6 +234,48 @@ pub(crate) fn persist(
     Ok(())
 }
 
+// Keep the exact revision that supplied the on-screen choices until race admission.
+pub(crate) struct GarageProfile {
+    path: PathBuf,
+    before: Option<Vec<u8>>,
+    pub player: crate::Profile,
+}
+
+impl GarageProfile {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
+        let path = std::path::absolute(path).map_err(io_error(PROFILE))?;
+        let before = check(&path, PROFILE, true)?
+            .map(|_| bounded(open(&path, PROFILE)?.as_file(), PROFILE))
+            .transpose()?;
+        let player = before
+            .as_deref()
+            .map(|bytes| documents::profile(bytes, PROFILE))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Self {
+            path,
+            before,
+            player,
+        })
+    }
+
+    pub(crate) fn commit(&mut self, player: crate::Profile) -> Result<()> {
+        let after = player.bytes();
+        documents::profile(&after, PROFILE)?;
+        FileChange {
+            path: &self.path,
+            field: PROFILE,
+            before: self.before.clone(),
+            after: after.clone(),
+            changes: vec![],
+        }
+        .finish(false)?;
+        self.before = Some(after);
+        self.player = player;
+        Ok(())
+    }
+}
+
 struct FileChange<'a> {
     path: &'a Path,
     field: &'static str,

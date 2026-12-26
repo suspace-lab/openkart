@@ -84,7 +84,7 @@ pub(crate) fn line(font: &FontVec, text: &str, px: f32) -> ([u32; 2], Vec<u8>) {
     ([width, height], rgba)
 }
 
-fn fitted_title(
+pub(super) fn fitted_title(
     font: &FontVec,
     text: &str,
     preferred_px: f32,
@@ -122,13 +122,89 @@ pub(super) fn draw(
         return Ok(false);
     };
     let font = system_font()?;
+    paint(
+        renderer,
+        [width, height],
+        backdrop,
+        |renderer, images, white, quad| {
+            let [w, h] = [width, height].map(f64::from);
+            for rectangle in card.rectangles {
+                quad(white, rectangle.rect, rectangle.color);
+            }
+            let loading_title = matches!(
+                plan.notice,
+                Some(
+                    RaceDisplayNotice::Loading
+                        | RaceDisplayNotice::RetryResources
+                        | RaceDisplayNotice::ResourceError
+                        | RaceDisplayNotice::GraphicsError
+                )
+            );
+            let title = if loading_title {
+                status.unwrap_or(card.title.text)
+            } else {
+                card.title.text
+            };
+            let scale = (w / 800.).min(h / 450.);
+            let title_max_width = (card.rectangles[0].rect[2] - 48. * scale).max(1.) as u32;
+            let (title_size, title_pixels) =
+                fitted_title(&font, title, card.title.font_px, title_max_width);
+            let title_image = renderer.port_image(
+                title_size[0],
+                title_size[1],
+                &SAMPLER,
+                &title_pixels,
+                false,
+            )?;
+            images.push(title_image);
+            let [title_w, title_h] = [f64::from(title_size[0]), f64::from(title_size[1])];
+            quad(
+                title_image,
+                [
+                    card.title.center[0] - title_w / 2.,
+                    card.title.center[1] - title_h / 2.,
+                    title_w,
+                    title_h,
+                ],
+                card.title.color,
+            );
+            if let Some(text) = card.hint {
+                let ([iw, ih], pixels) = line(&font, text.text, text.font_px);
+                let image = renderer.port_image(iw, ih, &SAMPLER, &pixels, false)?;
+                images.push(image);
+                let [iw, ih] = [f64::from(iw), f64::from(ih)];
+                quad(
+                    image,
+                    [text.center[0] - iw / 2., text.center[1] - ih / 2., iw, ih],
+                    text.color,
+                );
+            }
+
+            Ok(())
+        },
+    )
+}
+
+pub(super) const SAMPLER: [u32; 4] = [1001, 1001, 1006, 1006];
+
+/// Submit a transient native UI frame and release all uploads, including on failure.
+pub(super) fn paint(
+    renderer: &mut BevyRenderer,
+    [width, height]: [u32; 2],
+    backdrop: Option<u32>,
+    draw: impl FnOnce(
+        &mut BevyRenderer,
+        &mut Vec<u32>,
+        u32,
+        &mut dyn FnMut(u32, [f64; 4], [f64; 4]),
+    ) -> Result<(), RuntimeError>,
+) -> Result<bool, RuntimeError> {
     renderer.resize(width, height)?;
-    let sampler = [1001, 1001, 1006, 1006];
     let mut images = Vec::new();
     let target = if let Some(backdrop) = backdrop {
         backdrop
     } else {
-        let target = renderer.port_image(width, height, &sampler, &[], true)?;
+        let target = renderer.port_image(width, height, &SAMPLER, &[], true)?;
         images.push(target);
         target
     };
@@ -159,55 +235,9 @@ pub(super) fn draw(
             bytes.extend(encoded);
         };
 
-        let white = renderer.port_image(1, 1, &sampler, &[255; 4], false)?;
+        let white = renderer.port_image(1, 1, &SAMPLER, &[255; 4], false)?;
         images.push(white);
-        for rectangle in card.rectangles {
-            quad(white, rectangle.rect, rectangle.color);
-        }
-        let loading_title = matches!(
-            plan.notice,
-            Some(
-                RaceDisplayNotice::Loading
-                    | RaceDisplayNotice::RetryResources
-                    | RaceDisplayNotice::ResourceError
-                    | RaceDisplayNotice::GraphicsError
-            )
-        );
-        let title = if loading_title {
-            status.unwrap_or(card.title.text)
-        } else {
-            card.title.text
-        };
-        let scale = (w / 800.).min(h / 450.);
-        let title_max_width = (card.rectangles[0].rect[2] - 48. * scale).max(1.) as u32;
-        let (title_size, title_pixels) =
-            fitted_title(&font, title, card.title.font_px, title_max_width);
-        let title_image =
-            renderer.port_image(title_size[0], title_size[1], &sampler, &title_pixels, false)?;
-        images.push(title_image);
-        let [title_w, title_h] = [f64::from(title_size[0]), f64::from(title_size[1])];
-        quad(
-            title_image,
-            [
-                card.title.center[0] - title_w / 2.,
-                card.title.center[1] - title_h / 2.,
-                title_w,
-                title_h,
-            ],
-            card.title.color,
-        );
-        if let Some(text) = card.hint {
-            let ([iw, ih], pixels) = line(&font, text.text, text.font_px);
-            let image = renderer.port_image(iw, ih, &sampler, &pixels, false)?;
-            images.push(image);
-            let [iw, ih] = [f64::from(iw), f64::from(ih)];
-            quad(
-                image,
-                [text.center[0] - iw / 2., text.center[1] - ih / 2., iw, ih],
-                text.color,
-            );
-        }
-
+        draw(renderer, &mut images, white, &mut quad)?;
         renderer.port_frame(
             0.,
             &commands,
