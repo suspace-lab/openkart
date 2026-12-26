@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 class CleanlinessTest(unittest.TestCase):
-    def scan(self, files, expected_status):
+    def scan(self, files, expected_status, expected_error=""):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "crates").mkdir()
@@ -23,7 +23,19 @@ class CleanlinessTest(unittest.TestCase):
                 capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, expected_status, result.stderr + result.stdout)
+            self.assertEqual(result.stderr.strip(), expected_error)
             return result.stdout
+
+    def test_rejects_empty_workspace(self):
+        output = self.scan({}, 1, "error: no files were scanned")
+        self.assertIn("files scanned: 0\n", output)
+
+    def test_rejects_workspace_containing_only_skipped_files(self):
+        output = self.scan({
+            "target/generated.rs": "// generated",
+            "notes.txt": "an unsupported suffix",
+        }, 1, "error: no files were scanned")
+        self.assertIn("files scanned: 0\n", output)
 
     def test_rejects_source_and_capture_traces(self):
         output = self.scan({

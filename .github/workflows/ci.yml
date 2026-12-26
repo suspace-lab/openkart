@@ -10,8 +10,26 @@ permissions:
   contents: read
 
 jobs:
+  preflight:
+    name: Source cleanliness preflight
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps: &cleanliness_steps
+      - uses: actions/checkout@v4
+
+      - name: Check Python examples and RL bindings
+        run: python3 -m py_compile examples/*.py crates/rl-ffi/python/*.py crates/direct/tests/*.py tools/check-docs.py
+
+      - name: Test cleanliness rules
+        run: python3 tools/test_audit_cleanliness.py
+
+      - name: Run neutrality and cleanliness audit
+        run: python3 tools/audit-cleanliness.py --strict
+
   test:
     name: Test (${{ matrix.os }})
+    needs: preflight
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.preflight.result == 'success') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -106,15 +124,6 @@ jobs:
 
   cleanliness:
     name: Source cleanliness gate
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Check Python examples and RL bindings
-        run: python3 -m py_compile examples/*.py crates/rl-ffi/python/*.py crates/direct/tests/*.py tools/check-docs.py
-
-      - name: Test cleanliness rules
-        run: python3 tools/test_audit_cleanliness.py
-
-      - name: Run neutrality and cleanliness audit
-        run: python3 tools/audit-cleanliness.py --strict
+    steps: *cleanliness_steps

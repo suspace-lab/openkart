@@ -390,6 +390,7 @@ pub fn room_nickname(slot: usize, input: &str) -> Result<String, String> {
     }
 }
 
+#[cfg(test)]
 #[test]
 fn nicknames_are_single_line_and_fit_recordings() {
     assert_eq!(rider_nickname("  ").unwrap(), "openkart");

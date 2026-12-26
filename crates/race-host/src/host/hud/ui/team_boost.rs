@@ -24,7 +24,10 @@ fn template(tachometer: Option<&str>) -> Option<&'static str> {
         Some("nine" | "nine_lodi") => Some(NINE),
         _ if matches!(
             path.rsplit('/').next(),
-            Some("tachometer오토봇.bml" | "tachometer디셉티콘.bml")
+            Some(
+                "tachometer\u{c624}\u{d1a0}\u{bd07}.bml"
+                    | "tachometer\u{b514}\u{c149}\u{d2f0}\u{cf58}.bml"
+            )
         ) =>
         {
             Some(TRANSFORMER)

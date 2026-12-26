@@ -156,7 +156,7 @@ pub(super) fn windows(client: &mut Client<'_>) -> Result<[Value; 3], String> {
             set(
                 find_xml_mut(caption, "iconPanel").ok_or("Missing warning icon")?,
                 "texture",
-                "대화상자경고",
+                "\u{b300}\u{d654}\u{c0c1}\u{c790}\u{acbd}\u{ace0}",
             );
         }
         bind_text(

@@ -9,11 +9,12 @@ Findings cover:
     surface tokens in the road/collision modules are allowlisted).
 
 Use --details for file and line locations. --strict exits non-zero when any
-finding remains.
+finding remains or no files were scanned.
 """
 import argparse
 import os
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -307,7 +308,9 @@ def findings(relative, source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--details", action="store_true")
-    parser.add_argument("--strict", action="store_true", help="exit 1 when findings remain")
+    parser.add_argument(
+        "--strict", action="store_true", help="exit 1 when findings remain or no files were scanned"
+    )
     args = parser.parse_args()
 
     counts = Counter()
@@ -315,6 +318,7 @@ def main():
         if (crate / "Cargo.toml").is_file():
             counts[crate.name] = 0
     counts["workspace"] = 0
+    scanned_files = 0
 
     for directory, dirs, files in os.walk(ROOT):
         dirs[:] = sorted(directory_name for directory_name in dirs if directory_name not in SKIP_DIRS)
@@ -327,6 +331,7 @@ def main():
                 source = path.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
                 continue
+            scanned_files += 1
             bucket = (
                 relative.parts[1]
                 if len(relative.parts) > 2 and relative.parts[0] == "crates"
@@ -338,8 +343,12 @@ def main():
                     print(f"{relative.as_posix()}:{line_number(source, offset)}: {label}: {text}")
     for bucket, count in sorted(counts.items()):
         print(f"{bucket}: {count}")
+    print(f"files scanned: {scanned_files}")
     total = sum(counts.values())
     print(f"total: {total}")
+    if args.strict and scanned_files == 0:
+        print("error: no files were scanned", file=sys.stderr)
+        return 1
     return int(args.strict and total > 0)
 
 

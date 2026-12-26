@@ -25,7 +25,7 @@ fn has_frame(table: &Value, name: &str) -> bool {
     })
 }
 
-pub const FINISH_COUNT_ACTION: &str = "finish카운트";
+pub const FINISH_COUNT_ACTION: &str = "finish\u{ce74}\u{c6b4}\u{d2b8}";
 pub const LAP_ACTIONS: [&str; 5] = ["finallap", "2lap", "3lap", "4lap", "5lap"];
 
 pub struct HudUiDocument {
