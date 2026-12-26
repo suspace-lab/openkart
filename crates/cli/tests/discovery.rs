@@ -161,3 +161,55 @@ fn temporary_kart_swap_keeps_the_saved_build_and_distinguishes_item_ids_from_tie
     assert!(swapped["selectedParts"].is_null());
     assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn mixed_config_and_cli_selectors_match_explicit_ids() {
+    let pack = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("race.yaml"),
+        "region: cn\ndefaults:\n  track: village_I01\n  kart: dragonSaberX\n  character: bazzi\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_openkart"))
+            .current_dir(dir.path())
+            .env("CI", "1")
+            .args(["--config", "race.yaml", "--client"])
+            .arg(&pack)
+            .args(["--headless", "--records", "off", "--ticks", "1"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let explicit = run(&[
+        "--track",
+        "abyss_I01",
+        "--kart",
+        "dragonSaberX",
+        "--character",
+        "bazzi",
+    ]);
+    assert!(explicit.status.success(), "{explicit:?}");
+    for args in [
+        &["--track", "abyss_I01"][..],
+        &["--track", "abyss_I01", "--character", "bazzi"],
+    ] {
+        let mixed = run(args);
+        assert!(mixed.status.success(), "{mixed:?}");
+        assert_eq!(mixed.stdout, explicit.stdout);
+    }
+    // The explicit row overrides the configured kart and needs the full catalog.
+    let swapped = run(&["--track", "abyss_I01", "--kart-item-id", "1602"]);
+    assert!(swapped.status.success(), "{swapped:?}");
+    let summary: serde_json::Value = serde_json::from_slice(&swapped.stdout).unwrap();
+    assert_eq!(summary["kart"], "GstormXUN");
+    let fuzzy = run(&["--kart", "dragonSab"]);
+    assert!(!fuzzy.status.success());
+    let error = String::from_utf8_lossy(&fuzzy.stderr);
+    assert!(
+        error.contains("dragonSaberX") && error.contains("dragonSaberV1"),
+        "{error}"
+    );
+}

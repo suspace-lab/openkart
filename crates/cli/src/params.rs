@@ -34,21 +34,40 @@ fn parameter_session(
     start(config, root, region, interactive)
 }
 
+// Only use inherited IDs when no later source can replace the selection.
+// The pack still checks all three literals and falls back to full discovery.
+pub(super) fn config_selectors<'a>(
+    request: &'a RunRequest,
+    args: &RunArgs,
+    resolved: &super::ResolvedConfig,
+    profile: Option<&super::Profile>,
+) -> Option<[&'a str; 3]> {
+    if args.story.is_some()
+        || args.race_equipment.is_some()
+        || profile.is_some()
+        || resolved.loadout.is_some()
+    {
+        return None;
+    }
+    Some([
+        request.track.as_deref()?,
+        request.kart.as_deref()?,
+        request.character.as_deref()?,
+    ])
+}
+
 pub(super) fn prepare(
-    config: &Path,
+    resolved: &super::ResolvedConfig,
     client: &Path,
     request: &mut RunRequest,
     args: &mut RunArgs,
-    default_row: Option<u16>,
+    profile: Option<&super::Profile>,
 ) -> Result<Prepared, String> {
     let mut prepared = if let Some(root) = &args.content {
         Prepared::Collection(openkart_content::Collection::open(root).map_err(|e| e.to_string())?)
     } else {
-        if args.track.is_none()
-            && args.kart.is_none()
-            && args.character.is_none()
-            && !args.appearance.needs_search()
-        {
+        let search = args.appearance.needs_search();
+        if args.track.is_none() && args.kart.is_none() && args.character.is_none() && !search {
             return Ok(Prepared::Data(None));
         }
         let selectors = match (
@@ -56,16 +75,16 @@ pub(super) fn prepare(
             args.kart.as_deref(),
             args.character.as_deref(),
         ) {
-            (Some(track), Some(kart), Some(character)) if !args.appearance.needs_search() => {
-                Some([track, kart, character])
-            }
-            _ => None,
+            _ if search => None,
+            (Some(track), Some(kart), Some(character)) => Some([track, kart, character]),
+            _ if args.kart_item_id.is_some() => None,
+            _ => config_selectors(request, args, resolved, profile),
         };
         let pair = RacePack::discover_for_race(client, request.region, selectors, &mut |_| {})
             .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?;
         Prepared::Data(Some(pair))
     };
-    let mut session = parameter_session(config, client, request.region, args);
+    let mut session = parameter_session(&resolved.config_path, client, request.region, args);
     session.isolated = args.one_shot;
     for (kind, flag, raw, target) in [
         (AssetKind::Track, "track", &args.track, &mut request.track),
@@ -140,7 +159,7 @@ pub(super) fn prepare(
         {
             let row = args
                 .kart_item_id
-                .or(default_row)
+                .or_else(|| super::default_kart_row(resolved, profile))
                 .filter(|_| args.kart.is_none());
             let kart = request
                 .kart
