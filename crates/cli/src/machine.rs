@@ -23,6 +23,22 @@ use std::{
     process::ExitCode,
 };
 
+// Run-only resets use the exact same field set as a saved garage reset.
+pub(super) fn reset_build(
+    equipment: crate::RaceEquipmentSelection,
+) -> Result<crate::RaceEquipmentSelection, String> {
+    let mut patch = compile::Patch::default();
+    let base = crate::Profile {
+        equipment,
+        ..Default::default()
+    };
+    patch
+        .reset()
+        .and_then(|_| patch.finish(&base))
+        .map(|(_, p)| p.equipment)
+        .map_err(|e| e.message)
+}
+
 #[derive(Debug, Args)]
 pub struct Transport {
     // Hide the player global. Only config leaves redeclare a required path.
@@ -344,12 +360,20 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         );
     };
     let Some(entry) = commands.iter().find(|e| e["path"] == path) else {
-        return Err(Failure::new(
-            3,
-            "not_found",
-            "Unknown command path",
-            Some("--command"),
-        ));
+        let children = commands
+            .iter()
+            .filter_map(|entry| entry["path"].as_str())
+            .filter(|name| {
+                name.strip_prefix(path)
+                    .is_some_and(|rest| rest.starts_with('.'))
+            })
+            .collect::<Vec<_>>();
+        let hint = if children.is_empty() {
+            "Unknown command path. Run openkart schema for valid paths".to_string()
+        } else {
+            format!("Choose a leaf command: {}", children.join(", "))
+        };
+        return Err(Failure::new(3, "not_found", hint, Some("--command")));
     };
     let machine = entry["protocol"] == "openkart.cli/1";
     let mut leaf = &root;
@@ -534,9 +558,13 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
     }
     if path == "run" {
         result["dryRun"] = json!({"flag":"--dry-run", "records":"off", "writes":[],
-            "desktopVerified":false, "advancesTicks":false,
+            "desktopVerified":false, "advancesTicks":false, "stdout":"json",
+            "selectedParts":"itemId, tier and rarity by slot for --parts, otherwise null",
             "sources":"config status and winning input selectors before equipment resolution",
             "scope":"local drivers, sharing, KSV rider count and launch record access"});
+        result["story"] = json!({"readOnly":["list","list:CHAPTER","list:CHAPTER:STEP"],
+            "queryField":"querySelector","launchField":"levels[].launchSelector",
+            "launch":"CHAPTER:STEP[:LEVEL]","defaultLevel":"0"});
         result["localPlayer"] = json!({"requiresMode":crate::preflight::LOCAL_MODE.as_str(),
             "drivers":crate::preflight::LOCAL_DRIVERS,"distinctLoadouts":crate::preflight::LOADOUTS,
             "shareable":false,"recordedRiders":crate::preflight::KSV_RIDERS});
@@ -885,6 +913,10 @@ mod race_discovery {
             schema(Some("share.decode")).unwrap()["stdout"]["format"],
             "json"
         );
+        assert!(schema(Some("profile"))
+            .unwrap_err()
+            .message
+            .contains("profile.edit"));
         assert!(schema(Some("check")).is_err());
         assert_eq!(
             run["strictPlan"]["onlyFlags"],

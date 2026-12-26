@@ -117,6 +117,7 @@ pub(super) fn scope(args: &RunArgs, share: &Share, ghost: &GhostMode, live: &Rec
     json!({
         "localDrivers": if args.local_player {LOCAL_DRIVERS} else {1},
         "distinctLoadouts":LOADOUTS,
+        "ignoreInheritedPerformance":args.no_inherited_performance,
         "share": {
             "selectionPortable":share.token().is_ok(),
             "includesAllDrivers":!args.local_player,

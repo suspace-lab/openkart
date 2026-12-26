@@ -19,21 +19,15 @@ pub fn audit(data: &Path, region: Region) -> Result<Value, String> {
             step_count += 1;
             let id = required(step, "id")?;
             let t = required(step, "type")?;
-            let source = match t {
-                "31" => "knockout",
-                "32" => "checkPoint",
-                "34" | "35" => "aiKart",
-                _ => "drive",
-            };
-            let stage = token(required(step, "readyStage")?)?;
-            let path = format!("{base}/{ch}/{stage}/{source}.bml");
             let mut summary =
                 json!({"mission":format!("{ch}:{id}"),"type":t,"title":attr(step,"title")});
-            if matches!(t, "1" | "3" | "15") {
+            let Some(source) = definition_kind(step) else {
                 summary["status"] = "requires_multiplayer".into();
                 all.push(summary);
                 continue;
-            }
+            };
+            let stage = token(required(step, "readyStage")?)?;
+            let path = format!("{base}/{ch}/{stage}/{source}.bml");
             let doc = match document(c, &path) {
                 Ok(d) => d,
                 Err(e) => {

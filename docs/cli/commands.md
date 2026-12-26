@@ -230,7 +230,7 @@ Inspect locale, capabilities and counts in a single snapshot
 
 ## `openkart api catalog list`
 
-Read a ranked page of up to 100 items
+Read a ranked page of up to 100 items. total counts all matches before pagination
 
 **Usage:** `openkart api catalog list [OPTIONS] --region <REGION> --kind <KIND>`
 
@@ -260,7 +260,7 @@ Read a ranked page of up to 100 items
 
 ## `openkart api catalog export`
 
-Read one JSON batch in requested kind order (8 MiB maximum)
+Read one JSON batch in requested kind order (8 MiB maximum). Each group reports its total across all batches
 
 **Usage:** `openkart api catalog export [OPTIONS] --region <REGION> --kind <KIND>`
 
@@ -522,21 +522,22 @@ Run a race from the local pack
 
 ### Options
 
-* `--dry-run` — Validate without launching, advancing ticks or writing records. Inspect sources for inheritance and scope for sharing, recording and live record access
+* `--dry-run` — Emit JSON without launching, advancing ticks or writing records. Inspect sources for inheritance, selectedParts for item IDs and tiers, and scope for live effects
 * `--content <DIR>` — Static content v1 directory (loose or packed). Use run --dry-run to validate
 * `--connect <HOST:PORT>` — Join a direct room in the native window. The invitation fixes the starting slot
 * `--invite <FILE>` — Writable driver or spectator invitation. Keep this file private
 * `--pin <HEX>` — Server certificate fingerprint verified out of band
 * `--rules <FILE>` — Use the same rules file as the room
 * `--local-player` — Add a second driver on the numeric keypad (8/5/4/6, 7 drift, 9 boost, 0 reset). Both use the same kart, character and equipment. No independent second loadout
-* `--story <play|audit|list|CHAPTER|CHAPTER:STEP[:LEVEL]>` — Local story chapter list, chapter steps or a specific mission
+* `--story <list[:CHAPTER[:STEP]]|play|audit|CHAPTER|CHAPTER:STEP[:LEVEL]>` — Read only with list, list:CHAPTER or list:CHAPTER:STEP. CHAPTER:STEP[:LEVEL] launches a mission. Use the returned selectors
 * `--story-drive` — Drive a local story test with steering inputs. Never writes competitive records
 * `--story-idle` — Observe a natural story result with no input
 * `--one-shot` — Use built-in settings and explicit race options. Requires --client or --content. Skip YAML, default profile, remembered choices, ghosts and PBs. Only use explicitly requested --profile or --record files
 * `--plan <PLAN>` — Use --plan FILE (or - for piped JSON, 1 MiB) with --client or --content. No config, ghosts or PBs
-* `--profile <PROFILE>` — Use this player profile instead of the configured profile
+* `--profile <PROFILE>` — Use this player profile instead of the configured profile. Swapping karts retains upgrades unless --no-inherited-performance is set
 * `--no-profile` — Ignore the configured profile
 * `--no-loadout-defaults` — Ignore YAML loadout.default and loadout.byKart
+* `--no-inherited-performance` — Ignore inherited kart upgrades for this race. Keep the driver, pets and cosmetics. Explicit race equipment still applies
 * `--share <TOKEN>` — Replay a single race selection, without controls, display settings or a second driver. Use --one-shot with the same --client or --content to skip local settings and records
 * `--client <PATH>` — Local Data directory containing aaa.pk and its archives
 * `--region <REGION>` — Pack resource locale (auto, cn, kr, tw, en, zz)
@@ -597,16 +598,17 @@ Run a race from the local pack
 | --- | --- |
 | `--dry-run` | `--connect`, `--plan`, `--screenshot`, `--story` |
 | `--content` | `--client` |
-| `--connect` | `--color`, `--decal`, `--dry-run`, `--era`, `--exhaust`, `--flying-pet`, `--ghost`, `--headless`, `--kart-item-id`, `--laps`, `--legacy-stock`, `--level`, `--local-player`, `--mode`, `--one-shot`, `--parts`, `--plan`, `--plate`, `--profile`, `--race-equipment`, `--record`, `--records`, `--records-dir`, `--region`, `--rider-color`, `--screenshot`, `--share`, `--skid-mark`, `--speed`, `--story`, `--tail-light`, `--wrap` |
+| `--connect` | `--color`, `--decal`, `--dry-run`, `--era`, `--exhaust`, `--flying-pet`, `--ghost`, `--headless`, `--kart-item-id`, `--laps`, `--legacy-stock`, `--level`, `--local-player`, `--mode`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--plan`, `--plate`, `--profile`, `--race-equipment`, `--record`, `--records`, `--records-dir`, `--region`, `--rider-color`, `--screenshot`, `--share`, `--skid-mark`, `--speed`, `--story`, `--tail-light`, `--wrap` |
 | `--local-player` | `--connect`, `--headless`, `--plan`, `--share`, `--story` |
-| `--story` | `--connect`, `--dry-run`, `--flying-pet`, `--ghost`, `--kart-item-id`, `--laps`, `--level`, `--local-player`, `--mode`, `--one-shot`, `--parts`, `--plan`, `--record`, `--share`, `--track` |
+| `--story` | `--connect`, `--dry-run`, `--flying-pet`, `--ghost`, `--kart-item-id`, `--laps`, `--level`, `--local-player`, `--mode`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--plan`, `--record`, `--share`, `--track` |
 | `--story-drive` | `--story-idle` |
 | `--story-idle` | `--story-drive` |
 | `--one-shot` | `--config`, `--connect`, `--plan`, `--records-dir`, `--screenshot`, `--story` |
-| `--plan` | `--connect`, `--dry-run`, `--flying-pet`, `--kart-item-id`, `--level`, `--local-player`, `--one-shot`, `--parts`, `--record`, `--story` |
+| `--plan` | `--connect`, `--dry-run`, `--flying-pet`, `--kart-item-id`, `--level`, `--local-player`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--record`, `--story` |
 | `--profile` | `--connect`, `--no-profile`, `--share` |
 | `--no-profile` | `--profile`, `--share` |
-| `--share` | `--connect`, `--flying-pet`, `--kart-item-id`, `--level`, `--local-player`, `--no-profile`, `--parts`, `--profile`, `--story` |
+| `--no-inherited-performance` | `--connect`, `--plan`, `--share`, `--story` |
+| `--share` | `--connect`, `--flying-pet`, `--kart-item-id`, `--level`, `--local-player`, `--no-inherited-performance`, `--no-profile`, `--parts`, `--profile`, `--story` |
 | `--client` | `--content` |
 | `--region` | `--connect` |
 | `--track` | `--story` |
@@ -648,13 +650,14 @@ Preflight and print one plain-text token on stdout. Pass it directly to share de
 ### Options
 
 * `--content <DIR>` — Static content v1 directory (loose or packed). Use run --dry-run to validate
-* `--story <play|audit|list|CHAPTER|CHAPTER:STEP[:LEVEL]>` — Local story chapter list, chapter steps or a specific mission
+* `--story <list[:CHAPTER[:STEP]]|play|audit|CHAPTER|CHAPTER:STEP[:LEVEL]>` — Read only with list, list:CHAPTER or list:CHAPTER:STEP. CHAPTER:STEP[:LEVEL] launches a mission. Use the returned selectors
 * `--story-drive` — Drive a local story test with steering inputs. Never writes competitive records
 * `--story-idle` — Observe a natural story result with no input
 * `--one-shot` — Use built-in settings and explicit race options. Requires --client or --content. Skip YAML, default profile, remembered choices, ghosts and PBs. Only use explicitly requested --profile or --record files
-* `--profile <PROFILE>` — Use this player profile instead of the configured profile
+* `--profile <PROFILE>` — Use this player profile instead of the configured profile. Swapping karts retains upgrades unless --no-inherited-performance is set
 * `--no-profile` — Ignore the configured profile
 * `--no-loadout-defaults` — Ignore YAML loadout.default and loadout.byKart
+* `--no-inherited-performance` — Ignore inherited kart upgrades for this race. Keep the driver, pets and cosmetics. Explicit race equipment still applies
 * `--share <TOKEN>` — Replay a single race selection, without controls, display settings or a second driver. Use --one-shot with the same --client or --content to skip local settings and records
 * `--client <PATH>` — Local Data directory containing aaa.pk and its archives
 * `--region <REGION>` — Pack resource locale (auto, cn, kr, tw, en, zz)
@@ -756,13 +759,14 @@ Run a race with events, GPU preview or explicit desktop control
 * `--input-v1 <ENDPOINT>` — Separate desktop input endpoint. Requires control and events
 * `--content <DIR>` — Static content v1 directory (loose or packed). Use run --dry-run to validate
 * `--local-player` — Add a second driver on the numeric keypad (8/5/4/6, 7 drift, 9 boost, 0 reset). Both use the same kart, character and equipment. No independent second loadout
-* `--story <play|audit|list|CHAPTER|CHAPTER:STEP[:LEVEL]>` — Local story chapter list, chapter steps or a specific mission
+* `--story <list[:CHAPTER[:STEP]]|play|audit|CHAPTER|CHAPTER:STEP[:LEVEL]>` — Read only with list, list:CHAPTER or list:CHAPTER:STEP. CHAPTER:STEP[:LEVEL] launches a mission. Use the returned selectors
 * `--story-drive` — Drive a local story test with steering inputs. Never writes competitive records
 * `--story-idle` — Observe a natural story result with no input
 * `--one-shot` — Use built-in settings and explicit race options. Requires --client or --content. Skip YAML, default profile, remembered choices, ghosts and PBs. Only use explicitly requested --profile or --record files
-* `--profile <PROFILE>` — Use this player profile instead of the configured profile
+* `--profile <PROFILE>` — Use this player profile instead of the configured profile. Swapping karts retains upgrades unless --no-inherited-performance is set
 * `--no-profile` — Ignore the configured profile
 * `--no-loadout-defaults` — Ignore YAML loadout.default and loadout.byKart
+* `--no-inherited-performance` — Ignore inherited kart upgrades for this race. Keep the driver, pets and cosmetics. Explicit race equipment still applies
 * `--share <TOKEN>` — Replay a single race selection, without controls, display settings or a second driver. Use --one-shot with the same --client or --content to skip local settings and records
 * `--client <PATH>` — Local Data directory containing aaa.pk and its archives
 * `--region <REGION>` — Pack resource locale (auto, cn, kr, tw, en, zz)

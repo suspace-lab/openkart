@@ -1,6 +1,6 @@
 ## 普通比赛只组装一次参数
 
-按设置来源选一条命令，只追加本轮要改变的值。挑战幽灵见 [录像](replay.md)，故事和直连见下方其他入口。
+run --dry-run 自动输出 JSON，无需也不接受 --json。按设置来源选一条命令，只追加本轮要改变的值。挑战幽灵见 [录像](replay.md)，故事和直连见下方其他入口。
 
 | 设置来源 | 预检入口 |
 | --- | --- |
@@ -52,8 +52,10 @@ CLI 会检查第二位车手的加入条件。只说“双人”时，先确认�
 故事、直连、截图、严格计划都不接受 run --dry-run。分别按下面的故事流程、
 [联机](multiplayer.md) 或 [高级操作](advanced.md) 执行。
 
-列章节用 `openkart run --client DATA --story list`。玩家能操作终端时可用
-`openkart run --client DATA --story play` 进入交互选关。非交互环境先列出章节让玩家选。
+**只查剧情时始终用 list 开头的选择器。** 先用 `openkart run --client DATA --story list` 列章节。把返回的 querySelector 原样交给 --story，依次查任务和难度。清单顺序和章节编号可能不同，按请求核对标题和 ID。可直接用 `openkart run --client DATA --story list:CHAPTER:STEP` 查指定任务。
+
+- status 为 defined 时，levels 列出实际难度编号及 launchSelector。这里只核对任务定义。requires_multiplayer 依赖多人历史，不能单独驾驶。
+- **执行 launchSelector 会开局**。只问用法就返回命令，不执行。明确要开局才传入选定的 CHAPTER:STEP:LEVEL。交互选关用 `openkart run --client DATA --story play`。
 
 ### 分享比赛
 

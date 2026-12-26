@@ -80,6 +80,34 @@ pub(crate) fn root(client: &Client<'_>) -> String {
     format!("zeta_/{}/scenario", client.region().to_ascii_lowercase())
 }
 
+// A step's menu metadata can omit difficulties. Resolve the same definition
+// as the race loader, without initializing a race or loading track assets.
+fn definition_kind(step: &Value) -> Option<&'static str> {
+    match attr(step, "type") {
+        Some("1" | "3" | "15") => None,
+        Some("31") => Some("knockout"),
+        Some("32") => Some("checkPoint"),
+        Some("34" | "35") => Some("aiKart"),
+        _ => Some("drive"),
+    }
+}
+
+fn mission_mode(doc: &Value) -> Result<&Value, String> {
+    doc["children"]
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["name"] != "BaseParam"))
+        .ok_or_else(|| "missing story mode".into())
+}
+
+fn menu_levels(doc: &Value, chapter: &str, step: &str) -> Result<Vec<Value>, String> {
+    rows(mission_mode(doc)?, "LevelContent")
+        .map(|row| {
+            let level = token(required(row, "level")?)?;
+            Ok(json!({"level":level,"launchSelector":format!("{chapter}:{step}:{level}")}))
+        })
+        .collect()
+}
+
 pub fn list(dir: &Path, region: Region, chapter: Option<&str>) -> Result<Vec<Value>, String> {
     let mut c = Client::open_with_region(dir, region)?;
     let base = root(&c);
@@ -94,14 +122,37 @@ pub fn list(dir: &Path, region: Region, chapter: Option<&str>) -> Result<Vec<Val
     let doc = document(&mut c, &path)?;
     rows(&doc, kind)
         .map(|r| {
-            Ok(json!({
-                "id": required(r, key)?,
-                "title": attr(r, "title"),
-                "goal": attr(r, "howToClear"),
-                "type": attr(r, "type"),
-                "synopsis":attr(r,"synopsis"),
-                "levels":rows(r,"Level").map(|l|json!({"level":attr(l,"difficult")})).collect::<Vec<_>>()
-            }))
+            let id = token(required(r, key)?)?;
+            let mut row = json!({
+                "id": id, "title": attr(r,"title"), "goal": attr(r,"howToClear"),
+                "type":attr(r,"type"), "synopsis":attr(r,"synopsis"), "levels":[]
+            });
+            let Some(ch) = chapter else {
+                row["querySelector"] = format!("list:{id}").into();
+                return Ok(row);
+            };
+            row["querySelector"] = format!("list:{ch}:{id}").into();
+            let Some(source) = definition_kind(r) else {
+                row["status"] = "requires_multiplayer".into();
+                return Ok(row);
+            };
+            let levels = (|| {
+                let stage = token(required(r, "readyStage")?)?;
+                let definition = document(&mut c, &format!("{base}/{ch}/{stage}/{source}.bml"))?;
+                menu_levels(&definition, ch, id)
+            })();
+            match levels {
+                Ok(levels) if levels.is_empty() => row["status"] = "missing_level".into(),
+                Ok(levels) => {
+                    row["status"] = "defined".into();
+                    row["levels"] = levels.into();
+                }
+                Err(message) => {
+                    row["status"] = "definition_error".into();
+                    row["error"] = message.into();
+                }
+            }
+            Ok(row)
         })
         .collect()
 }
@@ -565,27 +616,13 @@ impl RacePack {
         let node = rows(&steps, "Step")
             .find(|r| attr(r, "id") == Some(step))
             .ok_or("story step missing")?;
-        if matches!(attr(node, "type"), Some("1" | "3" | "15")) {
-            return Err(format!(
-                "{chapter}:{step} requires multiplayer history and has no standalone race"
-            ));
-        }
+        let path = definition_kind(node).ok_or_else(|| {
+            format!("{chapter}:{step} requires multiplayer history and has no standalone race")
+        })?;
         let stage = token(required(node, "readyStage")?)?;
         let folder = format!("{base}/{stage}");
-        let path = if attr(node, "type") == Some("31") {
-            "knockout"
-        } else if attr(node, "type") == Some("32") {
-            "checkPoint"
-        } else if matches!(attr(node, "type"), Some("34" | "35")) {
-            "aiKart"
-        } else {
-            "drive"
-        };
         let drive = document(c, &format!("{folder}/{path}.bml"))?;
-        let mode = drive["children"]
-            .as_array()
-            .and_then(|a| a.iter().find(|x| x["name"] != "BaseParam"))
-            .ok_or("missing story mode")?;
+        let mode = mission_mode(&drive)?;
         let kind = mode["name"].as_str().ok_or("invalid mission type")?;
         let row = rows(mode, "LevelContent")
             .find(|r| attr(r, "level") == Some(level))
@@ -893,6 +930,28 @@ mod tests {
             assert_eq!(story_start_offset(kind, Some("-3000")).unwrap(), -3000);
             assert_eq!(story_start_offset(kind, Some("2000")).unwrap(), 2000);
             assert!(story_start_offset(kind, Some("invalid")).is_err());
+        }
+    }
+
+    #[test]
+    fn story_menu_reads_actual_level_ids_without_renumbering() {
+        let doc = json!({"children":[{"name":"BaseParam"},{"name":"Drive","children":[
+            {"name":"LevelContent","attributes":[{"name":"level","value":"2"}]},
+            {"name":"LevelContent","attributes":[{"name":"level","value":"5"}]}
+        ]}]});
+        let levels = menu_levels(&doc, "chapter_a", "7").unwrap();
+        assert_eq!(levels[0]["launchSelector"], "chapter_a:7:2");
+        assert_eq!(levels[1]["level"], "5");
+        for (kind, expected) in [
+            ("1", None),
+            ("15", None),
+            ("31", Some("knockout")),
+            ("35", Some("aiKart")),
+        ] {
+            assert_eq!(
+                definition_kind(&json!({"attributes":[{"name":"type","value":kind}]})),
+                expected
+            );
         }
     }
 

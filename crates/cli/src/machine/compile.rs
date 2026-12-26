@@ -10,6 +10,14 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Failure>;
+fn invalid_part(slot: &str) -> Failure {
+    let mut error = invalid();
+    // Only report known field names. Never echo arbitrary document contents.
+    if matches!(slot, "engine" | "handle" | "wheel" | "booster") {
+        error.message = format!("Unavailable or locked {slot} part. Check api catalog tuning --section parts for this kart and row");
+    }
+    error
+}
 pub(super) fn invalid() -> Failure {
     Failure::new(
         4,
@@ -197,9 +205,9 @@ pub(super) fn validate(p: &Profile, t: &Tuning) -> Result<()> {
                 .parts
                 .get(key.as_str())
                 .filter(|s| !s.locked)
-                .ok_or_else(invalid)?;
+                .ok_or_else(|| invalid_part(key))?;
             if !slot.options.iter().any(|part| value == part.id) {
-                return Err(invalid());
+                return Err(invalid_part(key));
             }
         }
     }
@@ -290,7 +298,10 @@ struct Request {
 
 pub(super) fn execute(source: catalog::Pack, input: &Path) -> Result<Value> {
     let bytes = files::input(input, "--input", None)?;
-    let req: Request = documents::strict_json(&bytes, "--input")?;
+    let req: Request = documents::strict_json(&bytes, "--input").map_err(|mut error| {
+        error.message = "Expected openkart.tune-compile/1 JSON with schema, profile, kartId, kartItemId and changes. See openkart schema --command api.tune.compile".into();
+        error
+    })?;
     let bad = || documents::invalid("--input");
     if req.schema != "openkart.tune-compile/1"
         || req
@@ -416,6 +427,10 @@ mod tests {
         ] {
             assert!(run(&t, changes).is_err());
         }
+        assert!(run(&t, json!({"parts":{"wheel":7}}))
+            .unwrap_err()
+            .message
+            .contains("wheel"));
         t.parts.get_mut("wheel").unwrap().locked = false;
         let doc=run(&t,json!({"level":2,"skills":[{"id":5,"points":2}],"tunes":[{"id":2,"tier":2}],"parts":{"wheel":7}})).unwrap();
         assert_eq!(doc["set"]["equipment.xunParts"]["wheel"], 7);

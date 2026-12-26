@@ -53,3 +53,111 @@ fn list_search_and_nonliteral_race_selectors_keep_the_full_catalog() {
         "{error}"
     );
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn story_queries_never_start_a_race() {
+    let pack = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let query = |selector: &str| {
+        Command::new(env!("CARGO_BIN_EXE_openkart"))
+            .current_dir(dir.path())
+            .args([
+                "run",
+                "--config",
+                "empty.yaml",
+                "--region",
+                "cn",
+                "--story",
+                selector,
+                "--client",
+            ])
+            .arg(&pack)
+            .output()
+            .unwrap()
+    };
+    let rows = |selector: &str| -> Vec<serde_json::Value> {
+        let output = query(selector);
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let chapters = rows("list");
+    let tomb = chapters.iter().find(|r| r["id"] == "chapter_tomb").unwrap();
+    let steps = rows(tomb["querySelector"].as_str().unwrap());
+    let second = steps.iter().find(|r| r["id"] == "2").unwrap();
+    let single = rows(second["querySelector"].as_str().unwrap());
+    assert_eq!(single, vec![second.clone()]);
+    assert_eq!(second["status"], "defined");
+    assert_eq!(second["levels"][0]["launchSelector"], "chapter_tomb:2:0");
+    let bad = query("list:chapter_tomb:unknown");
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("unknown story step"));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn temporary_kart_swap_keeps_the_saved_build_and_distinguishes_item_ids_from_tiers() {
+    let pack = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let preview = |args: &[&str]| -> serde_json::Value {
+        let output = Command::new(env!("CARGO_BIN_EXE_openkart"))
+            .current_dir(dir.path())
+            .args([
+                "run",
+                "--dry-run",
+                "--one-shot",
+                "--region",
+                "cn",
+                "--client",
+            ])
+            .arg(&pack)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let original = preview(&[
+        "--kart",
+        "GstormXUN",
+        "--kart-item-id",
+        "1602",
+        "--character",
+        "dao",
+        "--level",
+        "max",
+        "--parts",
+        "top",
+    ]);
+    let profile = &original["race"]["profile"];
+    for slot in ["engine", "handle", "wheel", "booster"] {
+        assert_eq!(
+            original["selectedParts"][slot]["itemId"],
+            profile["equipment"]["xunParts"][slot]
+        );
+        assert_eq!(original["selectedParts"][slot]["itemId"], 30);
+        assert_eq!(original["selectedParts"][slot]["tier"], 10);
+    }
+    let path = dir.path().join("test driver.json");
+    let bytes = serde_json::to_vec(profile).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let swapped = preview(&[
+        "--profile",
+        "test driver.json",
+        "--kart",
+        "cotton1",
+        "--no-inherited-performance",
+    ]);
+    assert_eq!(swapped["race"]["profile"]["kart"], "cotton1");
+    assert_eq!(swapped["race"]["profile"]["character"], "dao");
+    assert_eq!(
+        swapped["race"]["profile"]["equipment"],
+        serde_json::json!({})
+    );
+    assert!(swapped["selectedParts"].is_null());
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
