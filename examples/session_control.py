@@ -36,25 +36,25 @@ def demo(binary, args, preview=None):
     control, control_child = socket.socketpair()
     driving, driving_child = socket.socketpair()
     with tempfile.TemporaryDirectory() as root, selectors.DefaultSelector() as poll:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("OPENKART_")}
-        env.update(OPENKART_GHOST_DIR=os.path.join(root, "records"),
-                   OPENKART_CONFIG=os.path.join(root, "config.yaml"))
-        descriptors = (write_fd, control_child.fileno(), *inherited)
-        if not viewer:
-            descriptors += (driving_child.fileno(),)
-            args = ["--input-v1", str(driving_child.fileno()), "--events-extra", "edges",
-                    "--records", "off", *args]
-        try:
-            process = subprocess.Popen([
-                binary, "session", "--events-v1", str(write_fd),
-                "--control-v1", str(control_child.fileno()),
-                "--events-scope", "lifecycle", *args,
-            ], pass_fds=descriptors, stdin=subprocess.DEVNULL, env=env)
-        finally:
-            os.close(write_fd)
-            control_child.close()
-            driving_child.close()
         with os.fdopen(read_fd, "rb", buffering=0) as events, driving, control:
+            env = {k: v for k, v in os.environ.items() if not k.startswith("OPENKART_")}
+            env.update(OPENKART_GHOST_DIR=os.path.join(root, "records"),
+                       OPENKART_CONFIG=os.path.join(root, "config.yaml"))
+            descriptors = (write_fd, control_child.fileno(), *inherited)
+            if not viewer:
+                descriptors += (driving_child.fileno(),)
+                args = ["--input-v1", str(driving_child.fileno()), "--events-extra", "edges",
+                        "--records", "off", *args]
+            try:
+                process = subprocess.Popen([
+                    binary, "session", "--events-v1", str(write_fd),
+                    "--control-v1", str(control_child.fileno()),
+                    "--events-scope", "lifecycle", *args,
+                ], pass_fds=descriptors, stdin=subprocess.DEVNULL, env=env)
+            finally:
+                os.close(write_fd)
+                control_child.close()
+                driving_child.close()
             streams = [(events, "session"), (control, "control")]
             if not viewer:
                 streams.append((driving, "input"))

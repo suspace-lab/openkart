@@ -12,6 +12,11 @@ from tempfile import TemporaryDirectory
 
 from impaired import Link
 
+if not __debug__:
+    raise SystemExit(
+        "Direct verification requires Python assertions. Disable -O and PYTHONOPTIMIZE."
+    )
+
 os.environ.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples"))
 import direct_desktop as app

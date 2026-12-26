@@ -170,4 +170,8 @@ async def matrix():
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit(
+            "Direct verification requires Python assertions. Disable -O and PYTHONOPTIMIZE."
+        )
     asyncio.run(matrix())

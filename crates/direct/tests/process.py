@@ -10,6 +10,11 @@ import tempfile
 import time
 from pathlib import Path
 
+if not __debug__:
+    raise SystemExit(
+        "Direct verification requires Python assertions. Disable -O and PYTHONOPTIMIZE."
+    )
+
 n = int(sys.argv[1])
 root = Path(tempfile.mkdtemp(prefix=f"direct-{n}-"))
 print(root, flush=True)
@@ -112,6 +117,9 @@ try:
             # Same track, kart and seed. A rider disagreement still prevents admission.
             rules.write_text(json.dumps(dict(config, rider={"kart": "dragonSaberX"})))
             assert client(1, "rider").wait(15) != 0
+            rider_log = (root / "rider").read_text()
+            expected = 'Error: "Room rejected: Incompatible rules.items.digest"'
+            assert expected in rider_log.splitlines(), rider_log
             rules.write_text(json.dumps(config))
     clients = {i: client(i) for i in range(1, n + 1)}
     wait_line("server", "start")

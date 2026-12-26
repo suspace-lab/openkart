@@ -207,21 +207,25 @@ def main(args):
     messages = queue.Queue(maxsize=256)
 
     def reader():
-        for line in child.stdout:
-            name, _, value = line.partition("=")
-            if name in (
-                "course",
-                "view",
-                "pose",
-                "event",
-                "gate",
-                "result",
-                "correction",
-                "key",
-                "accepted",
-            ):
-                messages.put((name, None if name == "gate" else json.loads(value)))
-        messages.put(("exit", child.wait()))
+        try:
+            for line in child.stdout:
+                name, _, value = line.partition("=")
+                if name in (
+                    "course",
+                    "view",
+                    "pose",
+                    "event",
+                    "gate",
+                    "result",
+                    "correction",
+                    "key",
+                    "accepted",
+                ):
+                    messages.put((name, None if name == "gate" else json.loads(value)))
+        except (OSError, ValueError) as error:
+            messages.put(("error", error))
+        finally:
+            messages.put(("exit", child.wait()))
 
     threading.Thread(target=reader, daemon=True).start()
     clock = pg.time.Clock()
@@ -248,6 +252,8 @@ def main(args):
                     print(mask, file=child.stdin, flush=True)
             while not messages.empty():
                 name, value = messages.get()
+                if name == "error":
+                    raise SystemExit(f"Client output error ({value})")
                 if name == "exit":
                     if value or not view.result:
                         raise SystemExit(f"Client exited ({value}) before settlement")

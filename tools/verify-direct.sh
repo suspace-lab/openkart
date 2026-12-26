@@ -2,6 +2,9 @@
 # Isolated Linux acceptance job. Supply a locally licensed pack on the runner.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ $# == 0 ]]; then
+    python3 -c 'if not __debug__: raise SystemExit("Direct verification requires Python assertions. Disable -O and PYTHONOPTIMIZE.")'
+fi
 : "${OPENKART_TEST_P3563_DATA:?Set OPENKART_TEST_P3563_DATA to the Data directory}"
 test -r "$OPENKART_TEST_P3563_DATA/aaa.pk"
 export OPENKART_GHOST_DIR
@@ -54,6 +57,7 @@ elif [[ $# != 0 ]]; then
     exit 2
 fi
 
+python3 -B crates/direct/tests/test_examples.py
 cargo build --locked --release -p openkart-direct --bins
 cargo test --locked --release -p openkart-rl --test pack -- --ignored --test-threads=1
 cargo test --locked --release -p openkart-direct -p openkart-race-host --lib --no-run
