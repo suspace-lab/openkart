@@ -21,7 +21,8 @@ pub(super) fn flying_hit(row: &openkart_rules::race_items::Visible, focus: usize
     use openkart_rules::race_items::Item::*;
     row.target == focus
         && match row.item {
-            WaterBomb | PrisonBomb => row.phase == "hit",
+            WaterBomb | PrisonBomb | WaterMine => row.phase == "hit",
+            item if item.placed_mine() => row.phase == "hit",
             item if item.lockdown() || matches!(item, Rocket | GuideRocket | RandomRocket) => {
                 matches!(row.phase.as_str(), "hit" | "small")
             }
@@ -406,6 +407,24 @@ fn flying_hit_only_switches_the_affected_rider() {
         "at":100,"until":1600,"from":[0,0,0]
     }))
     .unwrap();
+    for item in [
+        Mine,
+        DuckMine,
+        EggMine,
+        GoldEggMine,
+        SpringMine,
+        CogWheelMine,
+        WaterMine,
+    ] {
+        row.item = item;
+        for phase in [
+            "use", "set", "explode", "eat", "eatBonus", "guard", "special", "escape", "hit",
+        ] {
+            row.phase = phase.into();
+            assert_eq!(flying_hit(&row, 0), phase == "hit", "{item:?} {phase}");
+            assert!(!flying_hit(&row, 1));
+        }
+    }
     for (item, phase, want) in [
         (Rocket, "use", false),
         (Rocket, "hit", true),

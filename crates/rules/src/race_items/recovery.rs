@@ -16,6 +16,8 @@ enum RecoveryProfile {
     RecoveryV3More,
 }
 
+const MORE_HITS: [u32; 6] = [13, 27, 34, 118, 119, 121];
+
 impl RecoveryProfile {
     /// Decode semantic, parameter-mapping, and era-compatible recovery profile labels.
     fn from_label(value: &str) -> Option<Self> {
@@ -57,7 +59,7 @@ impl RecoveryProfile {
         [7, 17, 32, 33, 45].contains(&item)
             || (later_recovery && item == 29)
             || (self == Self::RecoveryV2Extended && item == 27)
-            || (self == Self::RecoveryV3More && [13, 27, 34].contains(&item))
+            || (self == Self::RecoveryV3More && MORE_HITS.contains(&item))
     }
 
     fn extended(self) -> bool {
@@ -91,7 +93,7 @@ pub fn hit_recovery_profile(
 }
 
 /// A shared hit command can reach vehicles of different driving generations.
-/// Only the special bombs have a separate late-generation gate. Their recovery
+/// Special bombs and fly variants have generation-specific gates. Their recovery
 /// may be implicit (no independent duration row).
 pub fn landing_boost(item: u32, authored_ms: Option<u32>) -> Option<(u32, RecoveryGrades)> {
     use RecoveryProfile::*;
@@ -102,7 +104,7 @@ pub fn landing_boost(item: u32, authored_ms: Option<u32>) -> Option<(u32, Recove
             .map(|i| i as u8)
     };
     let late = threshold(&[RecoveryV3, RecoveryV3Extended, RecoveryV3More])?;
-    if matches!(item, 13 | 27 | 34) {
+    if MORE_HITS.contains(&item) {
         Some((
             authored_ms.unwrap_or(0),
             RecoveryGrades {
@@ -227,4 +229,24 @@ fn mapped_vehicle_grades_select_the_driver_recovery_profile() {
             );
         }
     }
+}
+
+#[test]
+fn fly_variants_require_the_late_more_grade_on_the_actual_hit() {
+    use super::Item::*;
+    let grades = RecoveryGrades {
+        early: None,
+        mid: None,
+        late: Some(2),
+    };
+    for (item, id, life) in [
+        (SnowWaterFly, 118, 0),
+        (InfectedWaterFly, 119, 2000),
+        (WaterbombFly, 121, 0),
+    ] {
+        assert_eq!(item.hit_id(), id);
+        assert_eq!(landing_boost(id, Some(life)), Some((life, grades)));
+        assert_eq!(landing_boost(id, None), Some((0, grades)));
+    }
+    assert_eq!(landing_boost(120, Some(2000)), None);
 }

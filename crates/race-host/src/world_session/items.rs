@@ -99,7 +99,10 @@ pub(super) fn advance(
             balloon: field.balloons[i],
         })
         .collect::<Vec<_>>();
-    let actions = state.tick_on_course(&field.bank, &cars, now, step, offset, sample)?;
+    let actions =
+        state.tick_on_course_with_ids(&field.bank, &cars, now, step, offset, sample, &|i| {
+            roster.entries()[i].vehicle.0
+        })?;
     Ok(actions
         .into_iter()
         .filter_map(|action| {

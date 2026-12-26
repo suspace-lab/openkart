@@ -284,7 +284,7 @@ fn shield_blocks(until: u64, now: u64) -> bool {
 pub fn should_warn(cast: &Cast, now: u32) -> bool {
     // The standard fly and rocket clips are about one second long. Compare
     // an interval so a skipped display frame cannot lose or duplicate the cue.
-    // Lightning has a separately timed Warning state after Use.
+    // Lightning has a separately timed Warning state parallel to Use.
     cast.item != Item::Thunderbolt
         && !cast.warned
         && !cast.hit
@@ -424,7 +424,7 @@ impl Item {
     fn skips_defense_rolls(self) -> bool {
         matches!(self, Self::BigBanana | Self::Oil)
     }
-    fn placed_mine(self) -> bool {
+    pub fn placed_mine(self) -> bool {
         matches!(
             self,
             Self::Mine
@@ -781,7 +781,7 @@ fn target(item: Item, i: usize, field: &[Racer], state: &mut ItemState) -> Optio
         || item.timer()
         || item.allies()
         || item.curse()
-        || item == Item::TigerGhost
+        || matches!(item, Item::TigerGhost | Item::Thunderbolt)
     {
         return Some(i);
     }
@@ -807,7 +807,7 @@ fn target(item: Item, i: usize, field: &[Racer], state: &mut ItemState) -> Optio
         }
         return Some(options[roll(&mut state.rng, options.len() as u32) as usize].0);
     }
-    if item.fly() || item == Item::Thunderbolt {
+    if item.fly() {
         return others
             .filter(|(_, p)| p.distance > car.distance)
             .min_by(|(_, a), (_, b)| a.distance.total_cmp(&b.distance).then(a.slot.cmp(&b.slot)))
@@ -997,7 +997,16 @@ impl ItemState {
         offset: usize,
         sample: impl FnMut(usize, f64) -> Result<Point, &'static str>,
     ) -> Result<Vec<Action>, &'static str> {
-        self.tick_items(bank, field, now, step, offset, &mut Routes(sample), 0)
+        self.tick_items(
+            bank,
+            field,
+            now,
+            step,
+            offset,
+            &mut Routes(sample),
+            0,
+            &|_| 0,
+        )
     }
 
     pub fn tick_on_course(
@@ -1009,11 +1018,36 @@ impl ItemState {
         offset: usize,
         course: &mut dyn ItemCourse,
     ) -> Result<Vec<Action>, &'static str> {
+        self.tick_on_course_with_ids(bank, field, now, step, offset, course, &|_| 0)
+    }
+
+    /// Rooms supply stable vehicle IDs for exact ties. Callers without IDs
+    /// retain strict distance comparisons against the caster.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick_on_course_with_ids(
+        &mut self,
+        bank: &ItemRules,
+        field: &[Racer],
+        now: u32,
+        step: u64,
+        offset: usize,
+        course: &mut dyn ItemCourse,
+        vehicle_id: &dyn Fn(usize) -> u64,
+    ) -> Result<Vec<Action>, &'static str> {
         let pickup_usable_at = match bank.mode {
             ItemMode::Ordinary => item_usable_at(now),
             ItemMode::CrossoverIndi | ItemMode::DeathMatchTeam => 0,
         };
-        self.tick_items(bank, field, now, step, offset, course, pickup_usable_at)
+        self.tick_items(
+            bank,
+            field,
+            now,
+            step,
+            offset,
+            course,
+            pickup_usable_at,
+            vehicle_id,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1026,6 +1060,7 @@ impl ItemState {
         offset: usize,
         course: &mut dyn ItemCourse,
         pickup_usable_at: u32,
+        vehicle_id: &dyn Fn(usize) -> u64,
     ) -> Result<Vec<Action>, &'static str> {
         if step < self.step {
             return Err("Item clock moved backwards");
@@ -1285,12 +1320,22 @@ impl ItemState {
                     .filter(|(_, p)| p.active && !car.opponent(p))
                     .map(|(k, _)| k)
                     .collect(),
-                Item::Thunderbolt => field
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| car.opponent(p) && p.distance > car.distance)
-                    .map(|(k, _)| k)
-                    .collect(),
+                Item::Thunderbolt => {
+                    // Rank includes invisible racers. A team Angel can suppress
+                    // the recipient effect later, without changing this list.
+                    let rank = |a: usize, b: usize| {
+                        field[a]
+                            .distance
+                            .partial_cmp(&field[b].distance)
+                            .map(|order| order.then_with(|| vehicle_id(a).cmp(&vehicle_id(b))))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    };
+                    let mut ahead: Vec<_> = (0..field.len())
+                        .filter(|&k| car.opponent(&field[k]) && rank(k, i).is_gt())
+                        .collect();
+                    ahead.sort_by(|&a, &b| rank(b, a));
+                    ahead
+                }
                 _ => vec![j; sites.as_ref().map_or(1 + usize::from(double), Vec::len)],
             };
             for (shot, k) in targets.into_iter().enumerate() {
@@ -1373,8 +1418,8 @@ impl ItemState {
                     siren_guarded: 0,
                     impact_anchor: None,
                 };
-                if item.persistent() {
-                    // The caster's Use runs alongside each recipient's protection.
+                if item.persistent() || item == Item::Thunderbolt {
+                    // The caster's Use runs alongside each recipient's effect.
                     // Keep a single launch even when an ally precedes the caster.
                     cast.launched = true;
                     cast.impact = start;
@@ -1546,7 +1591,17 @@ impl ItemState {
             if item == Item::SirenShield {
                 self.phase(c, "siren", d.life("siren"));
             } else if item == Item::Thunderbolt {
-                self.phase(c, "warn", d.life("warn"));
+                // All uses for this step have now registered their protection.
+                if field[i].team.is_some()
+                    && self
+                        .shields
+                        .iter()
+                        .any(|s| s.owner == j && s.item == Item::Angel)
+                {
+                    c.end = now;
+                    return;
+                }
+                self.phase_at(c, "warn", c.start, d.life("warn"));
             } else if item == Item::Snowman {
                 // Shrink is a direct effect. Keep target eligibility, but do
                 // not consume protection or roll defenses on this contact.
@@ -1605,7 +1660,7 @@ impl ItemState {
             self.advance_talisman(c, d, actions);
         }
         if c.phase == "warn" && now >= c.end {
-            self.phase(c, "pre", d.life("pre"));
+            self.phase_at(c, "pre", c.end, d.life("pre"));
         }
         if c.phase == "pre" && now >= c.end {
             self.resolve_hit(bank, field, c, actions, "hit");
