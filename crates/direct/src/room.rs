@@ -554,7 +554,7 @@ impl<'a> GridReader<'a> {
     ) -> Result<PreparedRace, String> {
         let (kart, character) = rider.selectors(source);
         match self {
-            Self::Single(data, options) => PreparedRace::load_with_equipment(
+            Self::Single(data, options) => PreparedRace::load_room_driver(
                 data,
                 track,
                 kart,
@@ -653,7 +653,14 @@ fn configure_grid(
         a.enable_car_contact()?;
     }
     if let Some(items) = &rules.items {
-        a.enable_items(items.seed, items.boxes.clone())?;
+        a.enable_items(items.seed, items.boxes.clone())
+            .map_err(|err| {
+                format!(
+                    "{} preflight for {}: {err}",
+                    rules.mode().as_str(),
+                    a.manifest().track
+                )
+            })?;
     }
     Ok(a)
 }
@@ -1922,6 +1929,236 @@ fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P2626_DATA"]
+    fn p2626_non_room_loaders_reject_grid_options_with_records_disabled() -> Outcome<()> {
+        use openkart_race_host::{Race, RacePack, Records};
+
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P2626_DATA").unwrap());
+        let [track, kart, character] = ["village_R01", "kart/cotton_9th", "dao"];
+        let options = RaceOptions {
+            mode: RaceMode::SpeedSolo,
+            ..RaceOptions::new(LAPS)
+        };
+        let error = PreparedRace::load(&data, track, kart, character, options.clone(), REGION)
+            .err()
+            .expect("training must reject P2626 room modes");
+        assert!(error.contains("ordinary time attack only"), "{error}");
+
+        let (pack, _) = RacePack::discover_for_race(
+            &data,
+            REGION,
+            Some([track, kart, character]),
+            &mut |_| {},
+        )?;
+        let error = Race::load_from_pack(
+            pack.with_records(Records::Disabled),
+            track,
+            kart,
+            character,
+            options,
+            None,
+            None,
+            &mut |_| {},
+        )
+        .err()
+        .expect("standalone loading must reject P2626 room modes");
+        assert!(error.contains("ordinary time attack only"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P2626_DATA"]
+    fn p2626_room_prepares_each_stock_kart_in_all_four_modes() -> Outcome<()> {
+        use openkart_race_host::{match_rules::RuleSource, Race, RacePack, SpeedGrade};
+
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P2626_DATA").unwrap());
+        for (kart, id, grade, speed_start_force, boost_times) in [
+            ("kart/cotton_9th", 849, 6, 3636.321_f32, (2900., 4300.)),
+            ("kart_/baramX", 1202, 7, 3738.788_f32, (2970., 4350.)),
+        ] {
+            let rider = Rider {
+                kart: Some(kart.into()),
+                character: Some("dao".into()),
+                ..Default::default()
+            };
+            for (items, team) in [(false, false), (true, false), (false, true), (true, true)] {
+                let track = if items { "village_I01" } else { "village_R01" };
+                let mode = RaceMode::grid(items, team);
+                // Exercise the shared driver loader and the ordered per-seat reader.
+                let rules = Rules {
+                    rider: (!team).then(|| rider.clone()),
+                    riders: team.then(|| vec![rider.clone(); 2]),
+                    teams: team.then(|| vec![1, 2]),
+                    items: items.then(|| ItemRules {
+                        seed: 1,
+                        boxes: vec![],
+                    }),
+                    ..Default::default()
+                };
+                let (_, room) = prepare(&rules, Source::legacy(&data), track, 2, RaceId(42))
+                    .map_err(|err| format!("{kart} in {}: {err}", mode.as_str()))?;
+                let manifest = &room.manifest().rules;
+                assert_eq!(manifest.mode, mode);
+                assert_eq!(manifest.speed, SpeedGrade::Standard);
+                assert_eq!(manifest.teams.is_some(), team);
+                assert_eq!(manifest.items.is_some(), items);
+                assert_eq!(manifest.peers.len(), usize::from(team));
+                assert_eq!(room.team_nitro_pools().is_some(), team && !items);
+                for source in std::iter::once(&manifest.source)
+                    .chain(manifest.peers.iter().map(|peer| &peer.source))
+                {
+                    assert!(
+                        matches!(source, RuleSource::Legacy { kart_id: Some(actual), .. } if *actual == id)
+                    );
+                }
+
+                // The focused driver loads through the same disabled-records entry as run.
+                let (mut pack, _) = RacePack::discover_for_race(
+                    &data,
+                    REGION,
+                    Some([track, kart, "dao"]),
+                    &mut |_| {},
+                )?;
+                let model = kart.split_once('/').unwrap().1;
+                assert_eq!(pack.registered_kart(model)?, Some((id, grade)));
+                let race = Race::load_room_from_pack(
+                    pack,
+                    track,
+                    kart,
+                    "dao",
+                    rules.options(),
+                    None,
+                    &mut |_| {},
+                )?;
+                assert!(race.recording_disabled_reason().is_some());
+                let mut driver = race.into_headless_session()?;
+                let words = driver
+                    .engine
+                    .simulation_read(driver.session, 1, 0, 0, 0, 313)?;
+                let start = if items {
+                    (2300., 1000.)
+                } else {
+                    (f64::from(speed_start_force), 1500.)
+                };
+                assert_eq!((words[267], words[312]), start);
+                assert_eq!((words[309], words[310]), boost_times);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P2626_DATA"]
+    fn p2626_time_attack_keeps_each_karts_stock_speed_parameters() -> Outcome<()> {
+        use openkart_race_host::SpeedGrade;
+
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P2626_DATA").unwrap());
+        for (kart, standard_force, s2_force) in [
+            ("kart/cotton_9th", 3636.321_f32, 3968.4092_f32),
+            ("kart_/baramX", 3738.788_f32, 4078.788_f32),
+        ] {
+            for (speed, forward, start_force) in [
+                (SpeedGrade::Standard, 2300., standard_force),
+                (SpeedGrade::S2, 2500., s2_force),
+            ] {
+                let options = RaceOptions {
+                    speed,
+                    ..RaceOptions::new(LAPS)
+                };
+                let mut driver =
+                    PreparedRace::load(&data, "village_R01", kart, "dao", options, REGION)?
+                        .into_headless_session()?;
+                let words = driver
+                    .engine
+                    .simulation_read(driver.session, 1, 0, 0, 0, 313)?;
+                assert_eq!(
+                    (words[72], words[267], words[312]),
+                    (forward, f64::from(start_force), 1500.)
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P2626_DATA"]
+    fn p2626_room_does_not_use_time_attack_speeds_or_wrong_model_owners() {
+        use openkart_race_host::SpeedGrade;
+
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P2626_DATA").unwrap());
+        for (kart, speed, reason) in [
+            ("kart/cotton_9th", SpeedGrade::S2, "require standard speed"),
+            ("kart/baramX", SpeedGrade::Standard, "missing kart asset"),
+        ] {
+            let options = RaceOptions {
+                speed,
+                mode: RaceMode::SpeedSolo,
+                ..RaceOptions::new(LAPS)
+            };
+            let error = GridPack::new(&data, REGION, "village_R01", options)
+                .driver(kart, "dao", None)
+                .err()
+                .unwrap();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P2626_DATA"]
+    fn p2626_room_rejects_explicit_builds_before_assembly() {
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P2626_DATA").unwrap());
+        for (kart, id) in [("kart/cotton_9th", 849), ("kart_/baramX", 1202)] {
+            for (items, team) in [(false, false), (true, false), (false, true), (true, true)] {
+                let track = if items { "village_I01" } else { "village_R01" };
+                let options = RaceOptions {
+                    mode: RaceMode::grid(items, team),
+                    ..RaceOptions::new(LAPS)
+                };
+                let error = GridPack::new(&data, REGION, track, options)
+                    .driver(
+                        kart,
+                        "dao",
+                        Some(RaceEquipmentSelection {
+                            kart_item_id: Some(id),
+                            factory_abilities: Some(vec![101]),
+                            ..Default::default()
+                        }),
+                    )
+                    .err()
+                    .unwrap();
+                assert!(
+                    error.contains("P2626 rooms require stock vehicles"),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P2626_DATA"]
+    fn p2626_room_preflight_rejects_item_courses_without_boxes() {
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P2626_DATA").unwrap());
+        let rules = Rules {
+            items: Some(ItemRules {
+                seed: 1,
+                boxes: vec![],
+            }),
+            ..Rules::default()
+        }
+        .with_defaults("kart/cotton_9th", "dao");
+        let error = prepare(&rules, Source::legacy(data), "village_R01", 2, RaceId(42))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("item-solo") && error.contains("village_R01"),
+            "{error}"
+        );
+        assert!(error.contains("item boxes"), "{error}");
+    }
+
     #[test]
     fn reload_is_bounded_and_rearms_only_after_input() {
         let mut seat = Reload::default();

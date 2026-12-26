@@ -253,7 +253,7 @@ impl GridPack {
             equipment,
             None,
             &mut |_| {},
-            true,
+            LegacySelection::RoomGrid,
             Some(&mut self.course),
         )?;
         let legacy = race.legacy_mut()?;
@@ -301,6 +301,50 @@ impl PreparedRace {
         region: Region,
         equipment: Option<RaceEquipmentSelection>,
     ) -> Result<Self, String> {
+        Self::load_legacy(
+            directory,
+            track,
+            kart,
+            character,
+            options,
+            region,
+            equipment,
+            LegacySelection::Training,
+        )
+    }
+
+    /// Prepare the room's shared stock or equipment selection for its full grid.
+    pub fn load_room_driver(
+        directory: &Path,
+        track: &str,
+        kart: &str,
+        character: &str,
+        options: RaceOptions,
+        region: Region,
+        equipment: Option<RaceEquipmentSelection>,
+    ) -> Result<Self, String> {
+        Self::load_legacy(
+            directory,
+            track,
+            kart,
+            character,
+            options,
+            region,
+            equipment,
+            LegacySelection::RoomGrid,
+        )
+    }
+
+    fn load_legacy(
+        directory: &Path,
+        track: &str,
+        kart: &str,
+        character: &str,
+        options: RaceOptions,
+        region: Region,
+        equipment: Option<RaceEquipmentSelection>,
+        selection: LegacySelection,
+    ) -> Result<Self, String> {
         if options.ghost != GhostMode::Off {
             return Err("training requires ghost mode off".into());
         }
@@ -319,7 +363,7 @@ impl PreparedRace {
             equipment,
             None,
             &mut |_| {},
-            true,
+            selection,
             None,
         )
         .map(|race| Self(race, Default::default()))
@@ -352,6 +396,14 @@ impl PreparedRace {
 }
 
 mod content;
+
+#[derive(Clone, Copy)]
+enum LegacySelection {
+    Standalone,
+    Training,
+    Room,
+    RoomGrid,
+}
 
 struct LegacyRace {
     pack: RacePack,
@@ -930,7 +982,31 @@ impl Race {
             equipment,
             p872_stock_path,
             progress,
-            false,
+            LegacySelection::Standalone,
+            None,
+        )
+    }
+
+    /// Load the focused driver for a room. Room races always disable personal records.
+    pub fn load_room_from_pack(
+        pack: RacePack,
+        track: &str,
+        kart: &str,
+        character: &str,
+        options: RaceOptions,
+        equipment: Option<RaceEquipmentSelection>,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Self, String> {
+        Self::load_selection(
+            pack.with_records(Records::Disabled),
+            track,
+            kart,
+            character,
+            options,
+            equipment,
+            None,
+            progress,
+            LegacySelection::Room,
             None,
         )
     }
@@ -944,10 +1020,18 @@ impl Race {
         equipment: Option<RaceEquipmentSelection>,
         p872_stock_path: Option<&Path>,
         progress: &mut dyn FnMut(&str),
-        training: bool,
+        purpose: LegacySelection,
         grid_track: Option<&mut Option<VisualAsset>>,
     ) -> Result<Self, String> {
         options.validate_selection(&pack.records)?;
+        let training = matches!(
+            purpose,
+            LegacySelection::Training | LegacySelection::RoomGrid
+        );
+        let room = matches!(purpose, LegacySelection::Room | LegacySelection::RoomGrid);
+        if room && !(options.mode.is_grid_speed() || options.mode.is_item()) {
+            return Err("room drivers require a speed or item grid mode".into());
+        }
         // Reject an invalid challenge before opening the pack. Reuse the same
         // decoded recording for admission once the course identity is known.
         let explicit_playback = options.explicit_playback()?;
@@ -987,14 +1071,27 @@ impl Race {
         if training && grid_track.is_none() && equipment.is_none() {
             client.select_training_kart(kart_id);
         }
-        if kart_id != kart && !client.is_p2626() {
+        let p2626 = client.is_p2626();
+        if kart_id != kart && !p2626 {
             return Err(format!("invalid asset ID: {kart:?}"));
         }
-        if client.is_p2626() && (options.mode != RaceMode::TimeAttack || explicit_build) {
-            return Err("P2626 admits stock vehicles in ordinary time attack only".into());
-        }
-        if client.is_p2626() && !options.speed.p2626_time_attack() {
-            return Err("P2626 time attack speed must be standard, s0, s1, s2 or s3".into());
+        let p2626_room = p2626 && room;
+        if p2626_room {
+            if explicit_build {
+                return Err("P2626 rooms require stock vehicles without explicit builds".into());
+            }
+            if options.speed != SpeedGrade::Standard || options.era != Era::Modern {
+                return Err(
+                    "P2626 rooms require standard speed and its default driving era".into(),
+                );
+            }
+        } else if p2626 {
+            if options.mode != RaceMode::TimeAttack || explicit_build {
+                return Err("P2626 admits stock vehicles in ordinary time attack only".into());
+            }
+            if !options.speed.p2626_time_attack() {
+                return Err("P2626 time attack speed must be standard, s0, s1, s2 or s3".into());
+            }
         }
         if historical.is_some() && options.mode != RaceMode::TimeAttack {
             return Err("legacy S1–S3 stock is only available in time attack".into());
@@ -1024,7 +1121,7 @@ impl Race {
                 selection.clone(),
             )?)
         } else {
-            if let Some(id) = selection.kart_item_id {
+            if let Some(id) = selection.kart_item_id.filter(|_| !p2626_room) {
                 host::race_equipment::validate_kart_id(&mut client, kart_id, id)?;
             }
             None
@@ -1044,7 +1141,21 @@ impl Race {
         }
         // Keep a validated ungraded ID even when cosmetics do not require a
         // garage build. Re-selecting by name could choose a different row.
-        let item_identity = if let Some(row) = &equipment {
+        let item_identity = if p2626_room {
+            let tables = discovery::item_table_roots(&mut client);
+            let (id, model, _) = assets::registered_kart(tables.iter().map(AsRef::as_ref), kart_id)
+                .ok_or_else(|| format!("P2626 room vehicle {kart} has no stock registration"))?;
+            if selection
+                .kart_item_id
+                .is_some_and(|selected| selected != id)
+            {
+                return Err(format!(
+                    "P2626 room vehicle {kart} requires stock item {id}"
+                ));
+            }
+            host::race_equipment::validate_kart_id(&mut client, model, id)?;
+            Some((id, model.to_owned()))
+        } else if let Some(row) = &equipment {
             Some((row.item_id, row.internal_id.clone()))
         } else if let Some(id) = selection.kart_item_id.filter(|_| series.is_some()) {
             Some((id, kart_id.to_owned()))

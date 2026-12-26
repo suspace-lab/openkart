@@ -1535,22 +1535,35 @@ fn load_race(
         .unwrap_or_else(|| catalog.default_laps(&track));
     // Shares preserve auto so changing the shared speed reselects the era.
     let era = args.era.unwrap_or(openkart_runtime::Era::Auto);
-    let mut race = Race::load_from_pack(
-        pack.with_records(records),
-        &track,
-        &kart,
-        &character,
-        RaceOptions {
-            laps,
-            speed,
-            mode,
-            era,
-            ghost: request.ghost.clone(),
-        },
-        Some(equipment),
-        args.p872_stock.as_deref(),
-        progress,
-    )?;
+    let options = RaceOptions {
+        laps,
+        speed,
+        mode,
+        era,
+        ghost: request.ghost.clone(),
+    };
+    let mut race = if args.connect.is_some() {
+        Race::load_room_from_pack(
+            pack,
+            &track,
+            &kart,
+            &character,
+            options,
+            Some(equipment),
+            progress,
+        )?
+    } else {
+        Race::load_from_pack(
+            pack.with_records(records),
+            &track,
+            &kart,
+            &character,
+            options,
+            Some(equipment),
+            args.p872_stock.as_deref(),
+            progress,
+        )?
+    };
     if let Some(m) = mission {
         race.attach_story(m)?;
     }

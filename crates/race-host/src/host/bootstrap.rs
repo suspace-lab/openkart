@@ -1711,6 +1711,17 @@ fn configure_race_kart(
     let param_tree = load_kart_parameter_tree(client, kart_root)?;
     let driving_grade = driving_identity.driving_grade;
     let kart_id = kart_root.rsplit('/').next().unwrap_or(kart_root);
+    let p2626_room = client.is_p2626() && (mode.is_grid_speed() || mode.is_item());
+    if p2626_room
+        && param_tree["body"]["attributes"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    {
+        return Err(format!(
+            "P2626 {} vehicle {kart_id} requires an authored BodyParam",
+            mode.as_str()
+        ));
+    }
     let mut presentation = vehicle::presentation(&param_tree)?;
     {
         let fixed_plate_id = equipment.map_or(meta.fixed_plate_id, |row| row.fixed_plate_id);
@@ -1795,7 +1806,6 @@ fn configure_race_kart(
         }
         _ => (parameters::RaceStockSource::Stock, None),
     };
-    let equipment_mode = mode.equipment_mode();
     let stock_catalog = if matches!(source, parameters::RaceStockSource::P3563XunBody)
         && equipment.is_none()
         && (stock_exceed == Some(5.)
@@ -1847,14 +1857,16 @@ fn configure_race_kart(
             }
         }
     }
-    spec = parameters::prepare_speed_equipment_for_kart(
-        spec,
-        body_attrs,
-        build.as_ref(),
-        source,
-        equipment_mode,
-        stock_kart,
-    )?;
+    if !p2626_room {
+        spec = parameters::prepare_speed_equipment_for_kart(
+            spec,
+            body_attrs,
+            build.as_ref(),
+            source,
+            mode.equipment_mode(),
+            stock_kart,
+        )?;
+    }
     if let Some(wave) = stock_wave.filter(|_| {
         presentation["exceedWaveType"]
             .as_str()
@@ -1884,6 +1896,17 @@ fn configure_race_kart(
     )?;
 
     let driving_parameters = KartRuntimeParameters::from_spec(&spec);
+    if p2626_room
+        && mode.is_grid_speed()
+        && (!matches!(driving_parameters.speed_slot_capacity, 1. | 2. | 3.)
+            || driving_parameters.normal_booster_time <= 0.
+            || (mode == RaceMode::SpeedTeam && driving_parameters.team_booster_time < 0.))
+    {
+        return Err(format!(
+            "P2626 {} vehicle {kart_id} has invalid speed slots or booster duration",
+            mode.as_str()
+        ));
+    }
     let mass = driving_parameters.mass;
     let wheel_position = json_f64(&mapped["wheelPosition"], 0.8);
     let spring = json_f64(
