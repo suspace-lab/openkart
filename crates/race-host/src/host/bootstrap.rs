@@ -1629,6 +1629,7 @@ fn race_kart_identity(
 // or mutable simulation buffers survive a session here.
 #[derive(Default)]
 pub(crate) struct TrainingPreparation {
+    pub(crate) lesson_hints: bool,
     // Solo replay binds the local pack and competition settings.
     pub(crate) input_resources: std::sync::OnceLock<[u8; 32]>,
     // Opt in only for authority admission. Reuse immutable resolved tables
@@ -1648,6 +1649,15 @@ impl TrainingPreparation {
             features: self.features.clone(),
             ..Self::default()
         }
+    }
+
+    pub(crate) fn lesson_surfaces(&self) -> Option<impl Iterator<Item = &str>> {
+        Some(
+            self.summary.get()?["route"]["sections"]
+                .as_array()?
+                .iter()
+                .map(|s| s["surface"].as_str().unwrap_or_default()),
+        )
     }
 
     pub(crate) fn course_lines(&self) -> Option<Vec<Vec<[f64; 3]>>> {
@@ -2310,6 +2320,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let modern_layout = client.modern_layout()?;
     let local = TrainingPreparation::default();
     let cache = preparation.unwrap_or(&local);
+    let lesson_hint =
+        |surface: &str| cache.lesson_hints && crate::lessons::action_name(surface).is_some();
     let summary = prepared(&cache.summary, || {
         track_summary::run(
             track_graph,
@@ -2341,6 +2353,11 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         .and_then(|records| {
             records.iter().find(|record| {
                 record["decision"] == "block"
+                    && !(record["reason"] == "route-event-listener-unclosed"
+                        && record["occurrence"]["detail"]
+                            .as_str()
+                            .and_then(|detail| detail.split_once(':'))
+                            .is_some_and(|(_, surface)| lesson_hint(surface)))
                     && !story_track.is_some_and(|track| crate::story::devil::handles(track, record))
             })
         })
@@ -2577,8 +2594,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         }
         // These three steering events are consumed by the story session above
         // the physics driver. Keep their section tags available to that owner.
-        let surface_id = if story_track
-            .is_some_and(|track| crate::story::errata::owns_devil_event(track, surface_tag))
+        let surface_id = if lesson_hint(surface_tag)
+            || story_track
+                .is_some_and(|track| crate::story::errata::owns_devil_event(track, surface_tag))
         {
             0
         } else {

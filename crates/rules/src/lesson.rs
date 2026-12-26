@@ -60,6 +60,13 @@ pub struct LicenseObjectiveObservation<'a> {
 }
 
 impl LicenseObjective {
+    pub fn item_change() -> Self {
+        Self {
+            criterion: LicenseObjectiveCriterion::ItemChange,
+            finish_early: false,
+        }
+    }
+
     pub fn completed(&self, observation: LicenseObjectiveObservation<'_>) -> bool {
         match self.criterion {
             LicenseObjectiveCriterion::DamageTargets => {

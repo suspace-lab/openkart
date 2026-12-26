@@ -29,6 +29,7 @@ mod item_digest;
 mod item_media;
 mod item_motion;
 mod item_tables;
+pub mod lessons;
 mod loading_text;
 pub mod match_rules;
 pub mod options;

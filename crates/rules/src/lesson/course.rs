@@ -52,7 +52,7 @@ pub fn route_hint<'a>(
     }
 }
 
-#[cfg_attr(test, derive(Default))]
+#[derive(Default)]
 pub struct CourseFrame {
     pub left_course: bool,
     pub has_lesson: bool,
