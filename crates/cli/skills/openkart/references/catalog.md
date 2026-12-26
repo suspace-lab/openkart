@@ -11,7 +11,7 @@
 
 ### 需要行号、分页或匹配详情时
 
-api catalog 要求明确地区 cn、kr、tw、en 或 zz。只查需要的类别。
+api catalog 要求明确地区 cn、kr、tw、en 或 zz。--kind 只接受 tracks、karts、characters、equipment。单资源渲染另查对应命令。
 
 - `openkart api catalog list --client DATA --region cn --kind tracks --search 森林`
 - `openkart api catalog list --client DATA --region cn --kind karts --search 棉花糖`

@@ -622,8 +622,14 @@ pub fn active_config_path(cli_config: Option<&Path>) -> Result<PathBuf, String> 
 }
 
 pub fn load_config_file(path: &Path) -> Result<Option<ConfigFile>, String> {
+    config_text(path)?
+        .map(|text| ConfigFile::parse(&text, path))
+        .transpose()
+}
+
+pub(crate) fn config_text(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(ConfigFile::parse(&text, path)?)),
+        Ok(text) => Ok(Some(text)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(format!("{}: {err}", path.display())),
     }

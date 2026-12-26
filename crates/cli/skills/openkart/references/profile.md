@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | 这局用某个档案 | 不写文件 | [比赛](race.md) 加 --profile，只传需要覆盖的选项 |
 | 保存车、角色、装备 | openkart.profile/1 的 JSON 档案 | api profile patch |
-| 保存画面、按键或默认选项 | YAML 配置 | api config patch |
+| 保存默认赛道、画面、按键或默认选项 | YAML 配置 | api config patch |
 | 默认用另一个档案 | YAML 中的引用 | api config set-profile |
 
 先核对文件实际内容和目标路径。预览不需要写权限。只看差异不能提交。
@@ -13,6 +13,12 @@
 查看已存档案。创建、导出、覆盖或切换前确认目标。`openkart config set` 仅支持
 api.config.patch 列出的键。不要把 client 或 region 塞进设置补丁。
 `openkart config init --client DATA` 只用于新建配置。
+
+### 验证继承
+
+JSON 车手档案不存赛道和分辨率。独立设置用单独的 YAML 文件，文件名可含空格，路径整体加引号。需要车手档案时让 YAML 引用 JSON。默认赛道在 defaults.track，分辨率在 video.width 和 video.height。
+
+例如只临时改为五圈，用 `openkart run --dry-run --config YAML --laps 5`。核对 sources.config 为 loaded、sources.laps 为 cli，已保存的 track、width、height 在 sources 中为 yaml。再对照 race 和 execution.desktop。不要加 --one-shot 或重传要验证的值，否则无法证明继承。
 
 ### 修改已有文件
 

@@ -406,8 +406,8 @@ Existing `openkart.share/1` tokens use named JSON objects for parts, progression
 and individual skills. All share readers reject positional arrays in those
 fields. The `skills` list itself remains an array.
 Revalidate the resulting spec locally. Tokens are readable by anyone and
-omit local bindings, records and scripts. Player commands use `share make`
-and `share decode TOKEN`.
+omit local bindings, records and scripts. `share make` prints a single plain-text token. Pass that line directly to
+`share decode TOKEN` for a JSON race specification or to `run --share TOKEN` for replay.
 
 ## Offline KSV
 
@@ -470,6 +470,22 @@ It cannot verify GPU rendering, keyboard input or output file permissions.
 `records: "off"` describes the preview only. Set `--records off` explicitly
 for live runs that should avoid personal records, or use `--one-shot`.
 Use `share make` separately for a token.
+
+To test saved settings, run `openkart run --dry-run --config "week end.yaml" --laps 5`.
+Omit `--config` to check the active configuration. Keep inherited flags out of the command.
+A JSON driver profile holds the loadout. YAML owns the default track and video settings.
+
+| Preview field | Meaning |
+| --- | --- |
+| `sources.config` | `loaded`, `absent` or `skipped` with `--one-shot` |
+| `sources.profile` | Explicit file (`cli`), YAML reference (`yaml`), share token (`share`) or `none`. The resolved driver still appears in `race.profile`. |
+| Other `sources` keys | Winning input layer. An explicit value stays `cli` even when equal to YAML. Kart and character selectors precede equipment row resolution. See `race.profile` for the final loadout. |
+| `scope.localDrivers`, `scope.distinctLoadouts` | Both local drivers use the same kart, character and equipment. |
+| `scope.share` | Portability of the race selection and fields carried by a token. It omits the second seat, controls and display settings. |
+| `scope.recording` | Number of riders requested for export. Only the primary driver can be recorded. Check settlement and the file after racing. |
+| `scope.launchRecords` | Requested live access (`off`, `readOnly`, `readWrite`). Eligibility still applies. The preview never checks for a saved best ghost. |
+
+See [generated conflicts](commands.md#run-constraints) or `openkart schema --command run` for flag pairs and the resolved mode required for local play.
 
 For regular infinite boost on modern packs, use `--speed standard --mode infinite-boost`.
 This keeps the standard boost duration. Reserve `--speed infinite` for extra-long boosts.

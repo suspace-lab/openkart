@@ -1,8 +1,12 @@
 ## 普通比赛只组装一次参数
 
-先执行完整的 `openkart run --dry-run --one-shot --client DATA --region auto`，
-把下面选好的参数加在同一条命令里。静态包用 --content 替换 --client。
-只传玩家指定的选项。挑战幽灵见 [录像](replay.md)，故事和直连见下方其他入口。
+按设置来源选一条命令，只追加本轮要改变的值。挑战幽灵见 [录像](replay.md)，故事和直连见下方其他入口。
+
+| 设置来源 | 预检入口 |
+| --- | --- |
+| 独立单局 | `openkart run --dry-run --one-shot --client DATA --region auto`。静态包改用 --content CONTENT。优先用玩家给的路径，缺路径才用 `openkart config show` 查 client、content 和 region。仍缺路径就问玩家 |
+| 指定 YAML | `openkart run --dry-run --config YAML`。使用默认配置时省略 --config YAML。核对 sources.config 为 loaded，继承项为 yaml |
+| 指定 JSON 车手 | 在上述任一入口加 --profile FILE。核对 sources.profile 为 cli，最终车手见 race.profile |
 
 ### 选比赛和运行方式
 
@@ -12,7 +16,7 @@
 | 圈数 | --laps | 把玩家说的圈数转成正整数，与模拟步数分开 |
 | 现代包普通无限加速 | --speed standard --mode infinite-boost | --speed infinite 是加长加速 |
 | 计时赛 | --mode time-attack | 换模式时保留玩家仍要求的速度 |
-| 同屏双人 | --local-player --mode time-attack | 需要桌面键盘和第二个发车位，与无限加速、无窗口、故事、直连互斥 |
+| 同屏双人 | --local-player --mode time-attack | 两人共用车、角色和装备。没有独立 2P 参数。检查 schema 的 localPlayer 和 conflictsWith，不能与无限加速或 --share 组合 |
 | 无窗口 | --headless，指定步数时加 --ticks | 无法录 KSV，不能开同屏。未指定时程序默认 300 步 |
 | 临时改装 | [改装](tuning.md) 中的选项 | 静态包不支持改装 |
 | 指定档案 | --profile FILE | 只传要覆盖的字段，核对档案中的车和角色 |
@@ -24,8 +28,10 @@
 | --- | --- | --- |
 | 预检 | dryRun、race.track、race.profile、race.laps、race.speed、race.mode | 本机解析出的赛道、车、角色、装备和规则 |
 | 预检 | execution 的 headless、ticks、localPlayer、recordRequested、desktop | 拟执行方式。desktopVerified 为 false，尚未验证窗口和键盘 |
+| 预检 | sources、scope | 设置来源、同屏人数、可分享内容、录像人数和启动时个人纪录权限 |
 | 无窗口执行后 | ticks、completed_laps、outcome | 倒计时也占步数。tick_limit 表示跑到步数上限，finished 才是完赛 |
 
+sources.profile 为 none 表示没读车手档案，最终选中的车和角色仍看 race.profile。YAML 的 video 设置在 execution.desktop 中核对。
 预检的 records 为 off 只描述本次检查。需要启动时仅删 --dry-run，管道输入也要原样重放。
 桌面进程可能持续运行，不要重复启动。
 
@@ -51,8 +57,10 @@ CLI 会检查第二位车手的加入条件。只说“双人”时，先确认�
 
 ### 分享比赛
 
-- 要分享本局，给 `openkart share make --one-shot --client DATA` 加比赛选择，省略窗口、步数和录制参数。它自行预检并生成分享码，不开局。只向请求的玩家返回分享码。
-- 玩家提供原始码时用 `openkart share decode TOKEN` 离线查看。要开局再用 `openkart run --dry-run --one-shot --client DATA --share TOKEN`，不重复传档案或地区。不要在回复中复述收到的码。
+先看 scope.share。includesAllDrivers 为 false 时无法还原双人局。分享码不含画面或按键，接收端可自行指定 --controls。若玩家要求完整还原，先说明限制并停下。
+
+- 要分享本局，给 `openkart share make --one-shot --client DATA` 加比赛选择，省略窗口、步数和录制参数。它自行预检，不开局。成功时 stdout 是一行纯文本分享码，去掉行尾换行后直接传给 --share 或 share decode。只向请求的玩家返回分享码。
+- 玩家提供原始码时用 `openkart share decode TOKEN` 离线查看 JSON 比赛规格。要开局再用 `openkart run --dry-run --one-shot --client DATA --share TOKEN`，不重复传档案或地区。不要在回复中复述收到的码。
 - 已有完整计划用 `openkart api share encode --input PLAN`。JSON 分享包用 `openkart api share decode --input TOKEN_FILE`，再按 [严格计划](advanced.md) 在本机验证。
 
 ### 画面、按键和操控时代

@@ -415,12 +415,7 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         if let Some(index) = arg.get_index() {
             field["position"] = json!(index);
         }
-        let conflicts = leaf
-            .get_arg_conflicts_with(arg)
-            .into_iter()
-            .filter(|a| !a.is_hide_set() || a.get_id().as_str() == "config_path")
-            .filter_map(|a| a.get_long().map(|long| format!("--{long}")))
-            .collect::<Vec<_>>();
+        let conflicts = crate::preflight::conflicts(leaf, arg);
         if !conflicts.is_empty() {
             field["conflictsWith"] = json!(conflicts);
         }
@@ -532,9 +527,19 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         result["equipment"] = json!({"protocol":"openkart.race-equipment/1","row":"kartItemId",
             "rowInference":"uniqueOnly","inferRowFor":["--parts","--level","--flying-pet"],"parts":"top or SLOT=ID,...","level":"max or number"});
     }
+    if path == "share.make" {
+        result["stdout"] = json!({"format":"text","value":"shareToken","lines":1});
+    } else if path == "share.decode" {
+        result["stdout"] = json!({"format":"json","schema":"openkart.race-spec/1"});
+    }
     if path == "run" {
         result["dryRun"] = json!({"flag":"--dry-run", "records":"off", "writes":[],
-            "desktopVerified":false, "advancesTicks":false});
+            "desktopVerified":false, "advancesTicks":false,
+            "sources":"config status and winning input selectors before equipment resolution",
+            "scope":"local drivers, sharing, KSV rider count and launch record access"});
+        result["localPlayer"] = json!({"requiresMode":crate::preflight::LOCAL_MODE.as_str(),
+            "drivers":crate::preflight::LOCAL_DRIVERS,"distinctLoadouts":crate::preflight::LOADOUTS,
+            "shareable":false,"recordedRiders":crate::preflight::KSV_RIDERS});
         result["strictPlan"] = json!({"protocol":"openkart.cli/1","onlyFlags":["--client","--content","--plan"],
             "required":["--plan"],"exactlyOne":["--client","--content"],"inputSchema":"openkart.race-plan/1",
             "stdin":{"flag":"--plan","value":"-","maxBytes":files::LIMIT,"terminal":false},
@@ -853,6 +858,33 @@ mod race_discovery {
         assert_eq!(run["protocol"], "legacy");
         assert_eq!(run["dryRun"]["advancesTicks"], false);
         assert_eq!(run["dryRun"]["writes"], json!([]));
+        assert_eq!(run["localPlayer"]["requiresMode"], "time-attack");
+        for (a, b) in [
+            ("--share", "--local-player"),
+            ("--local-player", "--share"),
+            ("--one-shot", "--config"),
+            ("--config", "--one-shot"),
+        ] {
+            let flag = run["flags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["name"] == a)
+                .unwrap();
+            assert!(flag["conflictsWith"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == b));
+        }
+        assert_eq!(
+            schema(Some("share.make")).unwrap()["stdout"]["format"],
+            "text"
+        );
+        assert_eq!(
+            schema(Some("share.decode")).unwrap()["stdout"]["format"],
+            "json"
+        );
         assert!(schema(Some("check")).is_err());
         assert_eq!(
             run["strictPlan"]["onlyFlags"],

@@ -522,13 +522,13 @@ Run a race from the local pack
 
 ### Options
 
-* `--dry-run` — Validate this exact race without launching, advancing ticks or writing records
+* `--dry-run` — Validate without launching, advancing ticks or writing records. Inspect sources for inheritance and scope for sharing, recording and live record access
 * `--content <DIR>` — Static content v1 directory (loose or packed). Use run --dry-run to validate
 * `--connect <HOST:PORT>` — Join a direct room in the native window. The invitation fixes the starting slot
 * `--invite <FILE>` — Writable driver or spectator invitation. Keep this file private
 * `--pin <HEX>` — Server certificate fingerprint verified out of band
 * `--rules <FILE>` — Use the same rules file as the room
-* `--local-player` — Add a second local driver on the numeric keypad (8/5/4/6, 7 drift, 9 boost, 0 reset)
+* `--local-player` — Add a second driver on the numeric keypad (8/5/4/6, 7 drift, 9 boost, 0 reset). Both use the same kart, character and equipment. No independent second loadout
 * `--story <play|audit|list|CHAPTER|CHAPTER:STEP[:LEVEL]>` — Local story chapter list, chapter steps or a specific mission
 * `--story-drive` — Drive a local story test with steering inputs. Never writes competitive records
 * `--story-idle` — Observe a natural story result with no input
@@ -537,7 +537,7 @@ Run a race from the local pack
 * `--profile <PROFILE>` — Use this player profile instead of the configured profile
 * `--no-profile` — Ignore the configured profile
 * `--no-loadout-defaults` — Ignore YAML loadout.default and loadout.byKart
-* `--share <TOKEN>` — Replay a race selection. Use --one-shot with the same --client or --content directory to skip local settings and records
+* `--share <TOKEN>` — Replay a single race selection, without controls, display settings or a second driver. Use --one-shot with the same --client or --content to skip local settings and records
 * `--client <PATH>` — Local Data directory containing aaa.pk and its archives
 * `--region <REGION>` — Pack resource locale (auto, cn, kr, tw, en, zz)
 * `--track <TRACK>` — Track asset ID, localized name or keyword
@@ -555,7 +555,7 @@ Run a race from the local pack
 
 * `--mode <MODE>` — Race mode (time-attack, infinite-boost)
 * `--ghost <GHOST>` — Replay off, best or a .ksv path. Use --records off to disable PB access
-* `--record <FILE>` — Save the first completed live race as a new KSV, independently of PB policy
+* `--record <FILE>` — Attempt a new KSV after the first completed live race. Only the primary driver is exported, even with two local drivers. Independent of personal bests
 * `--records <RECORDS>` — Local PB access. Desktop defaults to local, controlled sessions to off. Scripts and captures default to off and allow read-only local access. Preflight never opens PB files
 
   Possible values: `local`, `off`
@@ -589,9 +589,59 @@ Run a race from the local pack
 * `--config <PATH>` — YAML config for player commands and api config
 * `-h`, `--help` — Print help
 
+### Run constraints
+
+`--local-player` requires the resolved mode `time-attack`. The table lists flag conflicts declared in clap. See [runtime rules](reference.md#openkart-run) for conditional checks.
+
+| Option | Cannot combine with |
+| --- | --- |
+| `--dry-run` | `--connect`, `--plan`, `--screenshot`, `--story` |
+| `--content` | `--client` |
+| `--connect` | `--color`, `--decal`, `--dry-run`, `--era`, `--exhaust`, `--flying-pet`, `--ghost`, `--headless`, `--kart-item-id`, `--laps`, `--legacy-stock`, `--level`, `--local-player`, `--mode`, `--one-shot`, `--parts`, `--plan`, `--plate`, `--profile`, `--race-equipment`, `--record`, `--records`, `--records-dir`, `--region`, `--rider-color`, `--screenshot`, `--share`, `--skid-mark`, `--speed`, `--story`, `--tail-light`, `--wrap` |
+| `--local-player` | `--connect`, `--headless`, `--plan`, `--share`, `--story` |
+| `--story` | `--connect`, `--dry-run`, `--flying-pet`, `--ghost`, `--kart-item-id`, `--laps`, `--level`, `--local-player`, `--mode`, `--one-shot`, `--parts`, `--plan`, `--record`, `--share`, `--track` |
+| `--story-drive` | `--story-idle` |
+| `--story-idle` | `--story-drive` |
+| `--one-shot` | `--config`, `--connect`, `--plan`, `--records-dir`, `--screenshot`, `--story` |
+| `--plan` | `--connect`, `--dry-run`, `--flying-pet`, `--kart-item-id`, `--level`, `--local-player`, `--one-shot`, `--parts`, `--record`, `--story` |
+| `--profile` | `--connect`, `--no-profile`, `--share` |
+| `--no-profile` | `--profile`, `--share` |
+| `--share` | `--connect`, `--flying-pet`, `--kart-item-id`, `--level`, `--local-player`, `--no-profile`, `--parts`, `--profile`, `--story` |
+| `--client` | `--content` |
+| `--region` | `--connect` |
+| `--track` | `--story` |
+| `--rider-color` | `--connect` |
+| `--laps` | `--connect`, `--story` |
+| `--speed` | `--connect` |
+| `--era` | `--connect` |
+| `--mode` | `--connect`, `--story` |
+| `--ghost` | `--connect`, `--story` |
+| `--record` | `--connect`, `--headless`, `--plan`, `--screenshot`, `--story` |
+| `--records` | `--connect` |
+| `--records-dir` | `--connect`, `--one-shot` |
+| `--fullscreen` | `--windowed` |
+| `--windowed` | `--fullscreen` |
+| `--vsync` | `--headless` |
+| `--headless` | `--connect`, `--local-player`, `--record`, `--screenshot`, `--vsync` |
+| `--screenshot` | `--connect`, `--dry-run`, `--headless`, `--one-shot`, `--record` |
+| `--legacy-stock` | `--connect` |
+| `--kart-item-id` | `--connect`, `--plan`, `--share`, `--story` |
+| `--parts` | `--connect`, `--plan`, `--share`, `--story` |
+| `--level` | `--connect`, `--plan`, `--share`, `--story` |
+| `--flying-pet` | `--connect`, `--plan`, `--share`, `--story` |
+| `--race-equipment` | `--connect` |
+| `--skid-mark` | `--connect` |
+| `--exhaust` | `--connect` |
+| `--tail-light` | `--connect` |
+| `--wrap` | `--connect` |
+| `--color` | `--connect` |
+| `--plate` | `--connect` |
+| `--decal` | `--connect` |
+| `--config` | `--one-shot` |
+
 ## `openkart share make`
 
-Preflight and print the portable token
+Preflight and print one plain-text token on stdout. Pass it directly to share decode or run --share
 
 **Usage:** `openkart share make [OPTIONS]`
 
@@ -605,7 +655,7 @@ Preflight and print the portable token
 * `--profile <PROFILE>` — Use this player profile instead of the configured profile
 * `--no-profile` — Ignore the configured profile
 * `--no-loadout-defaults` — Ignore YAML loadout.default and loadout.byKart
-* `--share <TOKEN>` — Replay a race selection. Use --one-shot with the same --client or --content directory to skip local settings and records
+* `--share <TOKEN>` — Replay a single race selection, without controls, display settings or a second driver. Use --one-shot with the same --client or --content to skip local settings and records
 * `--client <PATH>` — Local Data directory containing aaa.pk and its archives
 * `--region <REGION>` — Pack resource locale (auto, cn, kr, tw, en, zz)
 * `--track <TRACK>` — Track asset ID, localized name or keyword
@@ -623,7 +673,7 @@ Preflight and print the portable token
 
 * `--mode <MODE>` — Race mode (time-attack, infinite-boost)
 * `--ghost <GHOST>` — Replay off, best or a .ksv path. Use --records off to disable PB access
-* `--record <FILE>` — Save the first completed live race as a new KSV, independently of PB policy
+* `--record <FILE>` — Attempt a new KSV after the first completed live race. Only the primary driver is exported, even with two local drivers. Independent of personal bests
 * `--records <RECORDS>` — Local PB access. Desktop defaults to local, controlled sessions to off. Scripts and captures default to off and allow read-only local access. Preflight never opens PB files
 
   Possible values: `local`, `off`
@@ -652,7 +702,7 @@ Preflight and print the portable token
 
 ## `openkart share decode`
 
-Decode without a pack
+Decode a plain-text token offline and print the race specification as JSON
 
 **Usage:** `openkart share decode [OPTIONS] <TOKEN>`
 
@@ -705,7 +755,7 @@ Run a race with events, GPU preview or explicit desktop control
 * `--control-v1 <ENDPOINT>` — Dedicated inherited duplex endpoint for desktop commands
 * `--input-v1 <ENDPOINT>` — Separate desktop input endpoint. Requires control and events
 * `--content <DIR>` — Static content v1 directory (loose or packed). Use run --dry-run to validate
-* `--local-player` — Add a second local driver on the numeric keypad (8/5/4/6, 7 drift, 9 boost, 0 reset)
+* `--local-player` — Add a second driver on the numeric keypad (8/5/4/6, 7 drift, 9 boost, 0 reset). Both use the same kart, character and equipment. No independent second loadout
 * `--story <play|audit|list|CHAPTER|CHAPTER:STEP[:LEVEL]>` — Local story chapter list, chapter steps or a specific mission
 * `--story-drive` — Drive a local story test with steering inputs. Never writes competitive records
 * `--story-idle` — Observe a natural story result with no input
@@ -713,7 +763,7 @@ Run a race with events, GPU preview or explicit desktop control
 * `--profile <PROFILE>` — Use this player profile instead of the configured profile
 * `--no-profile` — Ignore the configured profile
 * `--no-loadout-defaults` — Ignore YAML loadout.default and loadout.byKart
-* `--share <TOKEN>` — Replay a race selection. Use --one-shot with the same --client or --content directory to skip local settings and records
+* `--share <TOKEN>` — Replay a single race selection, without controls, display settings or a second driver. Use --one-shot with the same --client or --content to skip local settings and records
 * `--client <PATH>` — Local Data directory containing aaa.pk and its archives
 * `--region <REGION>` — Pack resource locale (auto, cn, kr, tw, en, zz)
 * `--track <TRACK>` — Track asset ID, localized name or keyword
@@ -731,7 +781,7 @@ Run a race with events, GPU preview or explicit desktop control
 
 * `--mode <MODE>` — Race mode (time-attack, infinite-boost)
 * `--ghost <GHOST>` — Replay off, best or a .ksv path. Use --records off to disable PB access
-* `--record <FILE>` — Save the first completed live race as a new KSV, independently of PB policy
+* `--record <FILE>` — Attempt a new KSV after the first completed live race. Only the primary driver is exported, even with two local drivers. Independent of personal bests
 * `--records <RECORDS>` — Local PB access. Desktop defaults to local, controlled sessions to off. Scripts and captures default to off and allow read-only local access. Preflight never opens PB files
 
   Possible values: `local`, `off`

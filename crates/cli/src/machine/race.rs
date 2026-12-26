@@ -79,11 +79,11 @@ pub enum ShareApi {
 }
 #[derive(Debug, Subcommand)]
 pub enum PlayerShare {
-    /// Preflight and print the portable token.
+    /// Preflight and print one plain-text token on stdout. Pass it directly to share decode or run --share.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
     #[command(mut_args(RunArgs::share_help))]
     Make(RunArgs),
-    /// Decode without a pack.
+    /// Decode a plain-text token offline and print the race specification as JSON.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
     Decode {
         /// Portable token printed by share make.

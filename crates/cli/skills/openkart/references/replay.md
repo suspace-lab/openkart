@@ -24,10 +24,11 @@
 `openkart run --dry-run --one-shot --client DATA --track TRACK --record FILE`。
 单局只导出指定的录像，跳过默认配置和个人纪录。
 预检不会测试输出目录写权限。确认 execution.recordRequested 为 true 后，只删除 --dry-run 启动。
+同屏时 scope.localDrivers 是参赛人数，scope.recording.riders 是拟导出的车手数。KSV 只录主车手。要求录下双方时说明限制并停下。
 首场完成时才尝试导出。核对结算的 recording 为 saved 和实际文件，未完成不能说已保存。
 
 ### 幽灵挑战
 
 与幽灵竞速需要读取录像，去掉 --one-shot，先核对将继承的配置。指定 KSV 用 --ghost FILE --records off。
 挑战个人最佳用 --ghost best --records local，可能更新个人纪录。玩家禁止写纪录时先说明冲突。
-预检不会读取个人最佳，不保证已有幽灵。只想看录像时用上方的 replay play。
+预检不会读取个人最佳，scope.personalBestChecked 为 false，不能确认已有幽灵。scope.launchRecords 表示启动后的访问权限，readWrite 可能写入。只想看录像时用上方的 replay play。

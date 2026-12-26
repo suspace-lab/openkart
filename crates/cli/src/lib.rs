@@ -5,6 +5,7 @@ mod content;
 mod machine;
 pub use machine::run_cli;
 mod params;
+pub mod preflight;
 mod profile;
 mod profile_use;
 mod room;
@@ -70,7 +71,7 @@ pub enum Command {
     },
     /// Run a race from the local pack
     Run {
-        /// Validate this exact race without launching, advancing ticks or writing records.
+        /// Validate without launching, advancing ticks or writing records. Inspect sources for inheritance and scope for sharing, recording and live record access.
         #[arg(long, conflicts_with_all = ["story", "connect", "plan", "screenshot"])]
         dry_run: bool,
         #[command(flatten)]
@@ -215,7 +216,7 @@ pub struct RunArgs {
     /// Use the same rules file as the room.
     #[arg(long, value_name = "FILE", requires = "connect")]
     pub rules: Option<PathBuf>,
-    /// Add a second local driver on the numeric keypad (8/5/4/6, 7 drift, 9 boost, 0 reset).
+    /// Add a second driver on the numeric keypad (8/5/4/6, 7 drift, 9 boost, 0 reset). Both use the same kart, character and equipment. No independent second loadout.
     #[arg(long,conflicts_with_all=["story","headless","plan","share"])]
     pub local_player: bool,
     /// Local story chapter list, chapter steps or a specific mission.
@@ -242,7 +243,7 @@ pub struct RunArgs {
     /// Ignore YAML loadout.default and loadout.byKart
     #[arg(long)]
     pub no_loadout_defaults: bool,
-    /// Replay a race selection. Use --one-shot with the same --client or --content directory to skip local settings and records.
+    /// Replay a single race selection, without controls, display settings or a second driver. Use --one-shot with the same --client or --content to skip local settings and records.
     #[arg(long, value_name = "TOKEN")]
     pub share: Option<String>,
     /// Local Data directory containing aaa.pk and its archives
@@ -292,7 +293,7 @@ pub struct RunArgs {
     /// Replay off, best or a .ksv path. Use --records off to disable PB access.
     #[arg(long, value_name = "GHOST")]
     pub ghost: Option<String>,
-    /// Save the first completed live race as a new KSV, independently of PB policy.
+    /// Attempt a new KSV after the first completed live race. Only the primary driver is exported, even with two local drivers. Independent of personal bests.
     #[arg(long,value_name="FILE",conflicts_with_all=["headless","screenshot","plan"])]
     pub record: Option<PathBuf>,
     /// Local PB access. Desktop defaults to local, controlled sessions to off. Scripts and captures default to off and allow read-only local access. Preflight never opens PB files.
@@ -892,7 +893,6 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
 
 fn records_policy(
     args: &RunArgs,
-    check: bool,
     ghost: &openkart_runtime::GhostMode,
 ) -> Result<openkart_runtime::Records, String> {
     use openkart_runtime::{GhostMode, Records};
@@ -902,15 +902,13 @@ fn records_policy(
     if !enabled && matches!(ghost, GhostMode::Best) {
         return Err("--ghost best requires --records local".into());
     }
-    Ok(
-        if check || !enabled || matches!(ghost, GhostMode::Path(_)) {
-            Records::Disabled
-        } else if script || args.local_player {
-            Records::ReadOnly(args.records_dir.clone())
-        } else {
-            Records::ReadWrite(args.records_dir.clone())
-        },
-    )
+    Ok(if !enabled || matches!(ghost, GhostMode::Path(_)) {
+        Records::Disabled
+    } else if script || args.local_player {
+        Records::ReadOnly(args.records_dir.clone())
+    } else {
+        Records::ReadWrite(args.records_dir.clone())
+    })
 }
 
 const DEFAULT_TICKS: u32 = 300;
@@ -945,6 +943,8 @@ fn launch_race(
     outputs: openkart_runtime::session::Outputs,
     preflight: Option<Preflight>,
 ) -> Result<Option<session::Receipt>, String> {
+    let explicit = preflight::Explicit::from(&args);
+    let mut yaml = None;
     let mut resolved = if args.one_shot {
         #[cfg(feature = "capture-fixtures")]
         if args.fixture_capture.is_some() {
@@ -959,7 +959,22 @@ fn launch_race(
         args.ghost = Some("off".into());
         ResolvedConfig::from_file(Path::new(""), None)?
     } else {
-        ResolvedConfig::load(&active_config_path(config_flag)?)?
+        let path = active_config_path(config_flag)?;
+        if matches!(preflight, Some(Preflight::Run)) {
+            let text = config::config_text(&path)?;
+            let file = text
+                .as_deref()
+                .map(|s| config::ConfigFile::parse(s, &path))
+                .transpose()?;
+            yaml = text
+                .as_deref()
+                .map(serde_yaml::from_str)
+                .transpose()
+                .map_err(|e| e.to_string())?;
+            ResolvedConfig::from_file(&path, file.as_ref())?
+        } else {
+            ResolvedConfig::load(&path)?
+        }
     };
     if args.client.is_none() && args.content.is_none() {
         args.content = resolved.content.clone();
@@ -1088,15 +1103,24 @@ fn launch_race(
         args.records = Some(RecordMode::Off);
     }
     let mode = ensure_supported_mode(request.mode)?;
-    if args.local_player && mode != RaceMode::TimeAttack {
-        return Err("--local-player requires --mode time-attack".into());
+    if args.local_player && mode != preflight::LOCAL_MODE {
+        return Err(format!(
+            "--local-player requires --mode {} (resolved {}). Both drivers use one loadout.",
+            preflight::LOCAL_MODE.as_str(),
+            mode.as_str()
+        ));
     }
     ensure_supported_ghost(&request.ghost)?;
     if outputs.remote.is_some() {
         args.records.get_or_insert(RecordMode::Off);
     }
     // Validate the requested mode before switching to CPU-only initialization.
-    let records = records_policy(&args, check, &request.ghost)?;
+    let launch_records = records_policy(&args, &request.ghost)?;
+    let records = if check {
+        openkart_runtime::Records::Disabled
+    } else {
+        launch_records.clone()
+    };
     args.headless |= check;
     if let openkart_runtime::GhostMode::Path(path) = &request.ghost {
         openkart_runtime::host::ghost::GhostPlayback::from_file(path)?;
@@ -1160,6 +1184,8 @@ fn launch_race(
     let vsync = args.vsync != Some(Vsync::Off);
     let summary = if args.headless {
         let mut progress = |_: &str| {};
+        let sources = matches!(preflight, Some(Preflight::Run))
+            .then(|| preflight::sources(&args, yaml.as_ref(), profile.as_ref(), explicit));
         let (mut race, share) = load_race(
             prepared,
             &request,
@@ -1186,6 +1212,8 @@ fn launch_race(
             let report = serde_json::json!({
                 "race": share,
                 "dryRun": true,
+                "sources": sources,
+                "scope": preflight::scope(&args,&share,&request.ghost,&launch_records),
                 "records": "off",
                 "officialPb": reason.is_none(),
                 "pbDisabledReason": reason,
@@ -1716,21 +1744,21 @@ mod tests {
         };
         let root = args.records_dir.clone();
         assert_eq!(
-            records_policy(&args, false, &GhostMode::Off).unwrap(),
+            records_policy(&args, &GhostMode::Off).unwrap(),
             Records::ReadWrite(root.clone())
         );
         assert_eq!(
-            records_policy(&args, true, &GhostMode::Best).unwrap(),
-            Records::Disabled
+            records_policy(&args, &GhostMode::Best).unwrap(),
+            Records::ReadWrite(root.clone())
         );
         assert_eq!(
-            records_policy(&args, false, &GhostMode::Path("race.ksv".into())).unwrap(),
+            records_policy(&args, &GhostMode::Path("race.ksv".into())).unwrap(),
             Records::Disabled
         );
         args.local_player = true;
         for ghost in [GhostMode::Off, GhostMode::Best] {
             assert_eq!(
-                records_policy(&args, false, &ghost).unwrap(),
+                records_policy(&args, &ghost).unwrap(),
                 Records::ReadOnly(root.clone())
             );
         }
@@ -1741,15 +1769,14 @@ mod tests {
             for mode in [None, Some(RecordMode::Off)] {
                 args.records = mode;
                 assert_eq!(
-                    records_policy(&args, false, &GhostMode::Off).unwrap(),
+                    records_policy(&args, &GhostMode::Off).unwrap(),
                     Records::Disabled
                 );
-                assert!(records_policy(&args, false, &GhostMode::Best).is_err());
-                assert!(records_policy(&args, true, &GhostMode::Best).is_err());
+                assert!(records_policy(&args, &GhostMode::Best).is_err());
             }
             args.records = Some(RecordMode::Local);
             assert_eq!(
-                records_policy(&args, false, &GhostMode::Best).unwrap(),
+                records_policy(&args, &GhostMode::Best).unwrap(),
                 Records::ReadOnly(root.clone())
             );
         }

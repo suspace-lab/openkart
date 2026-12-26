@@ -20,7 +20,7 @@
 | 比赛截图 | `openkart schema --command api.race.capture` 查参数 | 指定新 PNG 的绝对路径，确认 captured 和文件 |
 | 桌面启动 | `openkart run --client DATA --plan PLAN` | 只在明确要求开局时执行。计划禁用个人纪录和幽灵 |
 
-沿用生成计划时的资源包。stale_plan 表示资源或选择已变化，重新查询并生成计划。
+计划绑定生成时的资源包。换包需重新核对 ID 并生成计划，缺少原 ID 时可能先报 not_found。stale_plan 表示资源或选择已变化，重新查询并生成计划。
 不要把 SPEC、分享码或改装补丁直接当作 PLAN。单资源透明图用 `openkart schema --command api.render.preview`，无需比赛计划。
 
 ### 托管和安装

@@ -6,7 +6,7 @@ description: 用本机 OpenKart CLI 查赛道、选车换角色、改装配件�
 # 操作 OpenKart
 
 玩家只问用法就解释。要操作时用 `openkart --version` 确认程序，全程用同一份。
-按本轮请求选择一页。没有终端时说明未执行，给出下一步命令。
+先读最相关的一页，跨任务时跟随链接。没有终端时说明未执行，给出下一步命令。
 
 | 玩家想做什么 | 读哪一页 | 何时完成 |
 | --- | --- | --- |
@@ -25,15 +25,15 @@ description: 用本机 OpenKart CLI 查赛道、选车换角色、改装配件�
 
 ## 普通比赛
 
-1. 优先用玩家给的路径。缺路径才用 `openkart config show` 查看 `client`、`content` 和 `region`。
-   Data 目录用 --client DATA，Unix 静态包用 --content CONTENT。二选一，仍缺路径就问玩家。地区未知用 auto。
-2. 执行 **run --dry-run --one-shot**，带齐本轮比赛和执行选项。名字或 ID 直接传给 CLI。
-   多个候选让玩家选。要求互斥就说明冲突并停下。
-3. 核对 race 和 execution。仅检查、失败或不符就停。改参数后重新预检。
+1. 从 [比赛](references/race.md) 选择预检入口。继承设置用 --config 或默认配置，独立单局用 --one-shot。两者互斥。
+   独立单局缺路径时用 `openkart config show` 查看 `client`、`content` 和 `region`。
+2. 用 run --dry-run 带齐执行选项。名字或 ID 直接传给 CLI。多项匹配让玩家选。
+   不确定参数就查 `openkart schema --command run` 的 flags、conflictsWith 和 localPlayer。要求冲突就停。
+3. 核对 race 和 execution 的最终值、sources 的来源、scope 的实际范围。仅检查、失败或不符就停。改参数后重新预检。
    “跑某图”和“试跑”都要求启动。预检通过且允许启动时，**原命令只删除 --dry-run**。只能模拟时给拟执行命令，不代驾。
 
 “其他不变”保留比赛选择。换车别沿用旧行号和配件。每轮重新确定启动方式、录制和写入授权。
-单局跳过 YAML、默认档案和个人纪录。OPENKART_GHOST_DIR 只能改目录。
+--one-shot 跳过 YAML、默认档案和个人纪录。OPENKART_GHOST_DIR 只能改目录。
 替换占位符，路径和名字作为独立参数传入，带空格时加引号。不要公开本地路径、邀请或收到的分享码。
 
 ## 找不到程序时

@@ -36,6 +36,17 @@ fn collect(command: &Command, toc: &mut String, body: &mut String) {
             .replace("###### **Arguments:**", "### Arguments"),
     );
     body.push('\n');
+    if name == "openkart run" {
+        use openkart_cli::preflight::{conflicts, LOCAL_MODE};
+        body.push_str(&format!("\n### Run constraints\n\n`--local-player` requires the resolved mode `{}`. The table lists flag conflicts declared in clap. See [runtime rules](reference.md#openkart-run) for conditional checks.\n\n| Option | Cannot combine with |\n| --- | --- |\n",LOCAL_MODE.as_str()));
+        for arg in command.get_arguments().filter(|a| !a.is_hide_set()) {
+            let Some(flag) = arg.get_long() else { continue };
+            let other = conflicts(command, arg);
+            if !other.is_empty() {
+                body.push_str(&format!("| `--{flag}` | `{}` |\n", other.join("`, `")));
+            }
+        }
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
