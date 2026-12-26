@@ -178,6 +178,9 @@ pub struct Report {
     pub checkpoints: u32,
     pub retired: Vec<usize>,
     pub finish_ms: Option<u32>,
+    /// Signed elapsed time from the common start for a successful pursuit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish_since_base_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub items: Option<items::Stats>,
 }
@@ -520,6 +523,7 @@ impl Report {
         self.distance_m = None;
         self.checkpoint_speed = None;
         self.finish_ms = None;
+        self.finish_since_base_ms = None;
         self.retired.clear();
         self.checkpoints = 0;
         self.limit_ms = initial_limit;
@@ -669,9 +673,7 @@ impl RacePack {
                 let mut ghost = GhostPlayback::from_ksv_bytes(&file.bytes)?;
                 let legacy_village =
                     errata::legacy_village(chapter, step, name, &track, ghost.track());
-                if (!legacy_village && ghost.track() != track)
-                    || (kind != "KnockOut" && ghost.best_time_ms() <= 0)
-                {
+                if !legacy_village && ghost.track() != track {
                     return Err(format!(
                         "story recording mismatch: expected {track}, got {} ({} ms)",
                         ghost.track(),
@@ -680,23 +682,16 @@ impl RacePack {
                 }
                 let offset = story_start_offset(kind, get("startOffset"))?;
                 ghost.story_offset(offset);
-                let limit = match kind {
-                    "KnockOut" => None,
-                    "Shadow" => Some(valid_deadline(ghost.best_time_ms())?),
-                    _ => {
-                        use openkart_rules::lifecycle_rules::pursuit::{Mode, Pursuit};
-                        let mode = if kind == "Tracing" {
-                            Mode::Tracing
-                        } else {
-                            Mode::Escape
-                        };
-                        let time = ghost.best_time_ms() as u32;
-                        let rules = Pursuit::new(mode, num("distance")?, offset, time);
-                        let limit = rules.limit_ms().map(valid_deadline).transpose()?;
-                        pursuit = Some(pursuit::StoryPursuit::new(rules, ghost.sampler()?));
-                        limit
+                if matches!(kind, "Shadow" | "Tracing" | "Escape")
+                    && c.resource_version()? == "p872"
+                {
+                    if matches!(kind, "Tracing" | "Escape") {
+                        ghost.retain_first_story_driver();
                     }
-                };
+                    apply_p872_opponent_preset(&mut ghost, get)?;
+                }
+                let (limit, rules) = recording_objective(kind, &ghost, offset, || num("distance"))?;
+                pursuit = rules;
                 opponent = Some(ghost);
                 limit
             }
@@ -816,6 +811,7 @@ impl RacePack {
             checkpoints: 0,
             retired: vec![],
             finish_ms: None,
+            finish_since_base_ms: None,
             limit_ms,
             passed: None,
             reason: None,
@@ -916,6 +912,60 @@ fn valid_deadline(time: i64) -> Result<u32, String> {
         .ok_or_else(|| "invalid opponent deadline".into())
 }
 
+fn apply_p872_opponent_preset<'a>(
+    ghost: &mut GhostPlayback,
+    get: impl Fn(&str) -> Option<&'a str>,
+) -> Result<(), String> {
+    let id = |field| {
+        get(field)
+            .map(str::parse::<u16>)
+            .transpose()
+            .map_err(|_| format!("invalid story opponent {field}"))
+    };
+    let (kart, character, kart_paint, uniform) = (
+        id("kartId")?,
+        id("characterId")?,
+        id("colorId")?,
+        id("uniformId")?,
+    );
+    if [kart, character, kart_paint, uniform]
+        .iter()
+        .any(Option::is_some)
+    {
+        ghost.apply_story_opponent_preset(kart, character, kart_paint, uniform.unwrap_or(0));
+    }
+    Ok(())
+}
+
+fn recording_objective(
+    kind: &str,
+    ghost: &GhostPlayback,
+    offset: i32,
+    distance: impl FnOnce() -> Result<u32, String>,
+) -> Result<(Option<u32>, Option<pursuit::StoryPursuit>), String> {
+    use openkart_rules::lifecycle_rules::pursuit::{Mode, Pursuit};
+
+    if kind == "KnockOut" {
+        return Ok((None, None));
+    }
+    let duration =
+        u32::try_from(ghost.best_time_ms()).map_err(|_| "invalid opponent recording duration")?;
+    if kind == "Shadow" {
+        return Ok(((duration != 0).then_some(duration), None));
+    }
+    let mode = if kind == "Tracing" {
+        Mode::Tracing
+    } else {
+        Mode::Escape
+    };
+    let rules = Pursuit::new(mode, distance()?, offset, duration);
+    let limit = rules.limit_ms().map(valid_deadline).transpose()?;
+    Ok((
+        limit,
+        Some(pursuit::StoryPursuit::new(rules, ghost.sampler()?)),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -977,6 +1027,25 @@ mod tests {
         sampler.sample(1000.).unwrap();
         sampler.reset().unwrap();
         assert_eq!(position, sampler.sample(0.).unwrap().position);
+    }
+
+    #[test]
+    fn story_zero_duration_recordings_enter_without_a_deadline() {
+        let ghost =
+            crate::host::ghost::synthetic_ksv("village_R05", 0, &[(0, 0, 0, 0), (100, 50, 0, 0)])
+                .unwrap();
+        for (kind, offset) in [("Shadow", 0), ("Tracing", 2000), ("Escape", -1350)] {
+            let (limit, pursuit) = recording_objective(kind, &ghost, offset, || Ok(20))
+                .unwrap_or_else(|error| {
+                    panic!("{kind} rejected a zero-duration recording: {error}")
+                });
+            assert_eq!(limit, None, "{kind}");
+            if kind != "Shadow" {
+                let pursuit = pursuit.unwrap();
+                assert_eq!(pursuit.rules.start_offset_ms(), offset);
+                assert_eq!(pursuit.rules.limit_ms(), None);
+            }
+        }
     }
 }
 

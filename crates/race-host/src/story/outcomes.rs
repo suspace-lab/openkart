@@ -666,11 +666,97 @@ fn story_p3563_pursuit_launch_and_delayed_failure() -> Result<(), String> {
             Some(matches!(reason, "overtook" | "escaped"))
         );
         assert_eq!(m.report.finish_ms, Some(s.last.elapsed_ms as u32));
+        let report = serde_json::to_value(&m.report).unwrap();
+        let expected = match reason {
+            "overtook" | "escaped" => json!(
+                s.last.elapsed_ms as i64
+                    + i64::from(m.pursuit.as_ref().unwrap().rules.start_offset_ms())
+            ),
+            _ => Value::Null,
+        };
+        assert_eq!(report["finish_since_base_ms"], expected, "{id} {reason}");
+        s.last.revision.simulation += 1;
+        s.last.elapsed_ms += 5001.;
+        assert!(!m.update(&mut s)?);
+        assert_eq!(
+            serde_json::to_value(&m.report).unwrap(),
+            report,
+            "{id} {reason}"
+        );
         s.try_end()?;
         let crate::RaceSource::Legacy(l) = race.source else {
             unreachable!()
         };
         pack = l.pack;
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the P872 CN client pack"]
+fn story_p872_pursuit_uses_only_record_zero_on_the_grid() -> Result<(), String> {
+    let root = std::env::var("OPENKART_P872_DATA").map_err(|e| e.to_string())?;
+    let (mut pack, _) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    let client = pack.prepared.as_mut().unwrap();
+    let chapter = format!("{}/chapter_pirate", super::root(client));
+    let steps = document(client, &format!("{chapter}/scenarioSteps.bml"))?;
+    let step = rows(&steps, "Step")
+        .find(|row| attr(row, "id") == Some("10"))
+        .unwrap();
+    let folder = format!("{chapter}/{}", required(step, "readyStage")?);
+    let drive = document(client, &format!("{folder}/drive.bml"))?;
+    let level = rows(mission_mode(&drive)?, "LevelContent")
+        .find(|row| attr(row, "level") == Some("0"))
+        .unwrap();
+    let source_ksv = client
+        .find_exact(&format!("{folder}/{}.ksv", required(level, "ksv")?))?
+        .unwrap();
+    let original = GhostPlayback::from_ksv_bytes(&source_ksv.bytes)?;
+    assert_eq!(original.drivers().len(), 3);
+    assert_eq!(original.info()["headerVersion"], 8);
+    let (original_words, original_player) = original.drivers().next().unwrap();
+
+    let mut mission = pack.story_mission("chapter_pirate:10:0")?;
+    let ghost = mission.opponent.take().unwrap();
+    assert_eq!(mission.report.kind, "Escape");
+    assert_eq!(mission.report.opponents, 1);
+    assert_eq!(ghost.drivers().len(), 1);
+    let (words, player) = ghost.drivers().next().unwrap();
+    assert_eq!(words, original_words);
+    assert_eq!(
+        ghost.info()["headerVersion"],
+        original.info()["headerVersion"]
+    );
+    assert_eq!(words, mission.pursuit.unwrap().sampler.words);
+    assert_eq!(player["equipment"]["kart"], 85);
+    assert_eq!(player["equipment"]["kartPaint"], 8);
+    let recorded_slot = &original_player["equipment"]["startSlot"];
+    assert_eq!(&player["equipment"]["startSlot"], recorded_slot);
+    let recorded_slot = recorded_slot.as_u64().unwrap();
+    assert_eq!(ghost.vacant_start_slot(), u8::from(recorded_slot == 0));
+
+    let knockout = pack.story_mission("chapter1:11:0")?;
+    assert_eq!(knockout.report.kind, "KnockOut");
+    assert_eq!(knockout.report.opponents, 2);
+    let knockout_ghost = knockout.opponent.unwrap();
+    assert_eq!(knockout_ghost.drivers().len(), 2);
+    assert_eq!(knockout_ghost.story_opponent_uniform(), None);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the P872 CN client pack"]
+fn story_p872_shadow_uses_the_authored_appearance() -> Result<(), String> {
+    let root = std::env::var("OPENKART_P872_DATA").map_err(|e| e.to_string())?;
+    let (mut pack, _) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    let mission = pack.story_mission("chapter1:3:0")?;
+    assert_eq!(mission.report.kind, "Shadow");
+    let ghost = mission.opponent.unwrap();
+    let (_, player) = ghost.drivers().next().unwrap();
+    for (field, expected) in [("kart", 0), ("character", 3), ("kartPaint", 2)] {
+        assert_eq!(player["equipment"][field], expected, "{field}");
+    }
+    assert_eq!(ghost.story_opponent_uniform(), Some(0));
+    assert!(player["equipment"]["characterColor"].is_null());
     Ok(())
 }

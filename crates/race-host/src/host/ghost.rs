@@ -525,6 +525,7 @@ pub struct GhostPlayback {
     speed: Option<i64>,
     time_offset_ms: f64,
     samples: usize,
+    story_opponent_uniform: Option<u16>,
 }
 
 impl GhostPlayback {
@@ -660,6 +661,7 @@ impl GhostPlayback {
             speed,
             time_offset_ms,
             samples,
+            story_opponent_uniform: None,
         })
     }
 
@@ -783,6 +785,38 @@ impl GhostPlayback {
     pub(crate) fn story_offset(&mut self, ms: i32) {
         // Scenario recordings can include a post-finish sequence. Anchor on GO.
         self.time_offset_ms = self.time_offset_ms.min(7000.) + f64::from(ms);
+    }
+    pub(crate) fn retain_first_story_driver(&mut self) {
+        self.tracks.truncate(1);
+        self.samples = self.tracks[0].len() / 9;
+        for field in ["players", "records"] {
+            self.info[field].as_array_mut().unwrap().truncate(1);
+        }
+    }
+    pub(crate) fn apply_story_opponent_preset(
+        &mut self,
+        kart: Option<u16>,
+        character: Option<u16>,
+        kart_paint: Option<u16>,
+        uniform: u16,
+    ) {
+        // Keep the recorded start slot and motion while applying the level's appearance.
+        let equipment = &mut self.info["players"][0]["equipment"];
+        if let Some(kart) = kart {
+            equipment["kart"] = json!(kart);
+        }
+        if kart.is_some() || kart_paint.is_some() {
+            equipment["kartPaint"] = json!(kart_paint);
+        }
+        if let Some(character) = character {
+            equipment["character"] = json!(character);
+            equipment["characterColor"] = Value::Null;
+        }
+        self.story_opponent_uniform = Some(uniform);
+    }
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn story_opponent_uniform(&self) -> Option<u16> {
+        self.story_opponent_uniform
     }
     pub fn time_offset_ms(&self) -> f64 {
         self.time_offset_ms

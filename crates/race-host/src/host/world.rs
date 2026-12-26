@@ -1881,14 +1881,18 @@ impl WorldScene {
             let mount_driver = |uploader: &mut TextureUploader<'_, '_>,
                                 player: &Value,
                                 recorded: Option<&super::ghost::RecordMetadata>,
+                                story_uniform: Option<u16>,
                                 opaque: bool| {
                 let equipment = &player["equipment"];
+                let recorded = recorded.filter(|_| story_uniform.is_none());
                 let item = |field: &str| {
-                    equipment[field]
-                        .as_i64()
-                        .and_then(|id| i16::try_from(id).ok())
-                        .map(|id| u32::from(id as u16))
-                        .filter(|id| *id != 0)
+                    let id = equipment[field].as_i64()?;
+                    let id = if story_uniform.is_some() && id >= 0 {
+                        u16::try_from(id).ok()?
+                    } else {
+                        i16::try_from(id).ok()? as u16
+                    };
+                    (id != 0 || story_uniform.is_some()).then_some(u32::from(id))
                 };
                 let kart_name = item("kart")
                     .and_then(|id| paints.actor_name(AssetKind::Kart, id))
@@ -1919,6 +1923,31 @@ impl WorldScene {
                     let ghost_character = character_name
                         .map(|name| uploader.client.read_character(name))
                         .transpose()?;
+                    let costume = story_uniform
+                        .filter(|&id| id != 0)
+                        .map(|id| {
+                            let (Some(name), Some((path, _))) =
+                                (character_name, ghost_character.as_ref())
+                            else {
+                                return Err("missing story opponent character for uniform".into());
+                            };
+                            super::cosmetics::resolve_uniform(
+                                uploader.client,
+                                name,
+                                path,
+                                &crate::EquipmentItem::Id(id),
+                            )
+                        })
+                        .transpose()?
+                        .flatten();
+                    let costume_model = costume
+                        .as_ref()
+                        .map(|costume| {
+                            uploader.client.find(&costume.model)?.ok_or_else(|| {
+                                format!("missing story opponent costume {}", costume.model)
+                            })
+                        })
+                        .transpose()?;
                     let ghost_kart_root = ghost_kart
                         .as_ref()
                         .map(|(path, _)| parent(path))
@@ -1934,9 +1963,10 @@ impl WorldScene {
                         .map(|(_, bytes)| ResourceAsset::new("model", bytes))
                         .transpose()
                         .map_err(msg)?;
-                    let ghost_character = ghost_character
-                        .as_ref()
-                        .map(|(_, bytes)| ResourceAsset::new("model", bytes))
+                    let ghost_character = costume_model
+                        .as_deref()
+                        .or_else(|| ghost_character.as_ref().map(|(_, bytes)| bytes.as_slice()))
+                        .map(|bytes| ResourceAsset::new("model", bytes))
                         .transpose()
                         .map_err(msg)?;
                     let driver_options = if ghost_kart.is_some() {
@@ -1956,7 +1986,7 @@ impl WorldScene {
                         character_paint.or(visuals.character_paint),
                         None,
                         None,
-                        None,
+                        costume.as_ref(),
                         driver_options,
                         &Value::Null,
                     )?;
@@ -1992,7 +2022,7 @@ impl WorldScene {
                     // Local split-screen clones the same kart topology. The
                     // placement index belongs to the new actor's skeleton.
                     None => (
-                        mount_driver(&mut uploader, &Value::Null, None, true).0?,
+                        mount_driver(&mut uploader, &Value::Null, None, None, true).0?,
                         driving_root,
                     ),
                 };
@@ -2006,7 +2036,7 @@ impl WorldScene {
             }
             if let Some(items) = story.filter(|m| !m.actors.is_empty()) {
                 for (i, player) in items.actors.iter().enumerate() {
-                    let (actor, color) = mount_driver(&mut uploader, player, None, true);
+                    let (actor, color) = mount_driver(&mut uploader, player, None, None, true);
                     actor_colors.push(color);
                     let actor = actor?;
                     bindings.extend([actor, 0x80000000 | (i as u32 + 1), 0]);
@@ -2021,7 +2051,9 @@ impl WorldScene {
                 let metadata = playback.recorded_metadata();
                 for (index, (words, player)) in playback.drivers().enumerate() {
                     let recorded = metadata.as_ref().filter(|_| index == 0);
-                    let (appearance, tint) = mount_driver(&mut uploader, player, recorded, false);
+                    let story_uniform = playback.story_opponent_uniform().filter(|_| index == 0);
+                    let (appearance, tint) =
+                        mount_driver(&mut uploader, player, recorded, story_uniform, false);
                     let ghost_actor = match appearance {
                         Ok(actor) => actor,
                         Err(error) => {

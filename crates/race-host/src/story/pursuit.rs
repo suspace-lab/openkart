@@ -89,7 +89,9 @@ impl StoryPursuit {
             Reason::LostContact => "lostContact",
             Reason::Caught => "caught",
         };
-        report.record(verdict.reason.passed(), reason, verdict.local_ms);
+        let passed = verdict.reason.passed();
+        report.record(passed, reason, verdict.local_ms);
+        report.finish_since_base_ms = passed.then_some(verdict.since_base_ms);
         Ok(!obs.finished)
     }
 }
