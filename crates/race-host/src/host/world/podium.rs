@@ -3,6 +3,7 @@
 use super::*;
 use crate::desktop::room::Results;
 use openkart_resources::affine_math::{affine, mul, wide, M};
+use openkart_simulation::driving_camera::DrivingLens;
 
 pub(super) struct Rider {
     pub linked: Option<LinkedCharacterActorAssets>,
@@ -48,11 +49,10 @@ fn camera(grid: M, ms: f64, aspect: f64) -> [f64; 53] {
     let mut eye =
         std::array::from_fn(|i| grid[4 * i + 3] + (5. + distance(ms)) * back[i] + 1.7 * up[i]);
     eye[1] += 1.;
-    let hfov = if aspect > 4. / 3. {
-        74.26216
-    } else {
-        91.308533 - 22.6
-    };
+    // The result camera offsets the normal horizontal lens after aspect
+    // conversion. Changing UI resolution never changes the stand or the eye.
+    let base = DrivingLens::Adaptive.targets(aspect, false)[0];
+    let hfov = f64::from(base as f32 - 17.046_377_f32);
     BevyRenderer::result_camera(eye, back, up, hfov, aspect)
 }
 
@@ -327,6 +327,23 @@ mod tests {
         assert!(b[0] > a[0] && a[0] > 0.5);
         assert!(b[1] < a[1] && a[1] < 0.5);
         assert!(project_label(&last, [0., 0., 30.]).is_none());
+    }
+
+    #[test]
+    fn result_camera_converts_aspect_before_applying_the_podium_offset() {
+        let grid = [1., 0., 0., 0., 0., 0., 1., 0., 0., -1., 0., 0.];
+        for (aspect, degrees) in [
+            (1600. / 900., 74.26216),
+            (1920. / 1080., 74.26216),
+            (1400. / 1050., 57.95362),
+            (16. / 10., 68.2309),
+        ] {
+            let matrix = camera(grid, 2000., aspect);
+            let horizontal = 2. * (1. / matrix[0]).atan().to_degrees();
+            assert!((horizontal - degrees).abs() < 0.0001, "{horizontal}");
+            assert!((matrix[5] / matrix[0] - aspect).abs() < 1e-9);
+            assert_eq!(&matrix[50..52], &[1.5, 500.]);
+        }
     }
 
     #[test]

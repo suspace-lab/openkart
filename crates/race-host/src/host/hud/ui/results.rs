@@ -16,6 +16,27 @@ const FOUR_TEAMS: [&str; 4] = ["red", "yellow", "green", "blue"];
 const PERSONAL_RANK_TINT: &str = "255 152 241 25";
 const MAX_SCORE_STEP_MS: u32 = 50;
 
+/// The two final pages share a fullscreen desktop with the podium labels.
+/// Pick the pack's resolution before fitting the entire canvas to the window.
+/// During the race and the race-over action the driving HUD still owns the fit.
+pub(super) fn display_layout(
+    metrics: ViewportMetrics,
+    driving_size: [f64; 2],
+    room: &Results,
+) -> DisplayLayout {
+    let [w, h] = metrics.physical;
+    let size = if room.page().is_none() {
+        driving_size
+    } else if u64::from(w) * 3 <= u64::from(h) * 4 {
+        [1400., 1050.]
+    } else if w >= 1920 && h >= 1080 {
+        [1920., 1080.]
+    } else {
+        [1600., 900.]
+    };
+    DisplayLayout::from_metrics(metrics.physical, metrics.scale_factor, size, true)
+}
+
 fn four_teams(room: &Results) -> bool {
     room.scores.len() == 4
         && (1..=4).all(|team| room.scores.iter().any(|score| score.team_id == team))
@@ -1161,6 +1182,55 @@ fn tp_board_catches_up_after_a_late_first_draw_and_long_frames() {
 }
 
 #[test]
+fn result_pages_switch_canvas_only_after_race_over_and_refit_on_resize() {
+    let mut room = Results {
+        native_pages: true,
+        rows: vec![crate::desktop::room::Row {
+            slot: 0,
+            name: "A".into(),
+            rank: Some(1),
+            finish: Some(1000.),
+            team: None,
+        }],
+        ..Default::default()
+    };
+    let fit = |size, room: &Results| {
+        display_layout(
+            ViewportMetrics::from_physical(size, 2.),
+            [1024., 768.],
+            room,
+        )
+    };
+    let live = fit([1600, 900], &room);
+    assert_eq!(live.ratio, 900. / 768.);
+    assert!(!room.advance(Results::RACE_OVER_MS - 1.));
+    assert_eq!(fit([1600, 900], &room), live);
+    assert!(!room.advance(1.));
+    assert_eq!(room.page(), Some((false, 1.)));
+    for (size, canvas, ratio) in [
+        ([1600, 900], [1600., 900.], 1.),
+        ([1920, 1080], [1920., 1080.], 1.),
+        ([1400, 1050], [1400., 1050.], 1.),
+        ([960, 540], [1600., 900.], 0.6),
+        ([2560, 1440], [1920., 1080.], 4. / 3.),
+        ([2560, 1080], [2560., 1080.], 1.),
+    ] {
+        let layout = fit(size, &room);
+        assert_eq!([layout.canvas_width, layout.canvas_height], canvas);
+        assert_eq!(layout.ratio, ratio);
+        assert_eq!([layout.origin_x, layout.origin_y], [0., 0.]);
+    }
+    for dt in [251., 1., 7001., 1., 251.] {
+        assert!(!room.advance(dt));
+    }
+    assert_eq!(room.page(), Some((true, 1.)));
+    let page_two = fit([1600, 900], &room);
+    assert_eq!(page_two.ratio, 1.);
+    assert_eq!(fit([1280, 800], &room).origin_y, 50.);
+    assert_eq!(fit([1600, 900], &Results::default()), live);
+}
+
+#[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn room_receipt_binds_original_results_in_all_four_modes() -> Result<(), String> {
     use crate::desktop::room::Row;
@@ -1234,6 +1304,37 @@ fn room_receipt_binds_original_results_in_all_four_modes() -> Result<(), String>
         assert!(!room.advance(Results::RACE_OVER_MS));
         let roll = b.patch(&room, &mut attrs, &mut offsets);
         assert_eq!(offsets[&b.list.id], -702.);
+        // Ask NativeUI for the pack's own left/center and right/center
+        // anchors. The slide width is not the painted row width.
+        use openkart_native_ui::tree;
+        let mut world = bevy_ecs::world::World::new();
+        let handle =
+            tree::create(&mut world, &doc.source.to_string()).map_err(|e| e.to_string())?;
+        let tree = tree::get(&world, handle).map_err(|e| e.to_string())?;
+        let second = b.teams.as_ref().map_or(b.personal, |t| t.two.list);
+        for [w, h] in [[1600, 900], [1920, 1080], [1400, 1050]] {
+            let layout = display_layout(
+                ViewportMetrics::from_physical([w, h], 1.),
+                doc.logical_size,
+                &room,
+            );
+            let canvas = tree::Rect {
+                x: 0.,
+                y: 0.,
+                w: layout.canvas_width,
+                h: layout.canvas_height,
+            };
+            let bounds = |id| tree.intrinsic(id, canvas, 0).unwrap().array();
+            let top = ((f64::from(h) - 535.) * 0.5).floor();
+            assert_eq!(bounds(b.list.id), [0., top, 702., 535.]);
+            assert_eq!(bounds(second.id), [0., top, 900., 535.]);
+            if let Some([boards, _]) = &b.scores {
+                assert_eq!(
+                    bounds(boards.column.id),
+                    [f64::from(w) - 674., 0., 674., f64::from(h)]
+                );
+            }
+        }
         if let Some([boards, _]) = &b.scores {
             assert_eq!(offsets[&boards.column.id], 674.);
             assert_eq!(boards.config.glyph_count, 11);

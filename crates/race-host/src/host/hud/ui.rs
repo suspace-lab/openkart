@@ -1206,12 +1206,7 @@ impl UiHud {
             self.hud.reset();
             self.rank_layout = openkart_race_hud::rank::BoardLayout::live();
         }
-        self.layout = DisplayLayout::from_metrics(
-            metrics.physical,
-            metrics.scale_factor,
-            self.logical_size,
-            true,
-        );
+        self.layout = results::display_layout(metrics, self.logical_size, room);
         let progress = participant_progress.standings(ProgressRow::primary(obs, presentation));
         let time = presentation.timing.time_ms;
         let board = self
