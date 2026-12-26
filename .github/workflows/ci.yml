@@ -27,18 +27,20 @@ jobs:
         run: python3 tools/audit-cleanliness.py --strict
 
   test:
-    name: Test (${{ matrix.os }})
+    name: Test (${{ matrix.os }}, ${{ matrix.lane }})
     needs: preflight
     if: ${{ !cancelled() && (github.event_name == 'push' || needs.preflight.result == 'success') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        lane: [workspace, standalone]
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
 
       - name: Check installer release discovery against local responses
+        if: matrix.lane == 'standalone'
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/test_installers.py
 
       - name: Install Rust toolchain
@@ -46,6 +48,11 @@ jobs:
 
       - name: Cache Cargo build artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          # rust-cache also keys on the compiler and Cargo manifests/locks.
+          shared-key: ci-${{ matrix.os }}-${{ matrix.lane }}
+          # A dispatch on main seeds both lanes for subsequent tags.
+          save-if: ${{ github.ref_type == 'branch' }}
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -56,6 +63,7 @@ jobs:
           echo "VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)" >> "$GITHUB_ENV"
 
       - name: Check standalone CPU builds before workspace features are combined
+        if: matrix.lane == 'standalone'
         shell: bash
         run: |
           for package in openkart-race-core openkart-rl openkart-rl-ffi; do
@@ -70,20 +78,22 @@ jobs:
           cargo test --locked -p openkart-race-core -p openkart-race-engine -p openkart-race-host -p openkart-rl -p openkart-rl-ffi --lib
 
       - name: Check shared commits, input recovery and recording validation without game assets
+        if: matrix.lane == 'standalone'
         run: >-
           cargo test --locked -p openkart-direct --lib --
           room::record:: room::m6::r0_follow room::display:: room::native::
           room::soak::room_deadlines
 
       - name: Check independent Rust and C v1 callers
-        if: runner.os == 'Linux'
+        if: matrix.lane == 'standalone' && runner.os == 'Linux'
         run: bash tools/compat/check.sh
 
       - name: Build asset-free preview producer
+        if: matrix.lane == 'standalone'
         run: cargo build --locked -p openkart-renderer --example preview_pattern
 
       - name: Exchange shared Vulkan images under X11
-        if: runner.os == 'Linux'
+        if: matrix.lane == 'standalone' && runner.os == 'Linux'
         timeout-minutes: 3
         run: |
           export OPENKART_GHOST_DIR="$(mktemp -d)"
@@ -93,15 +103,15 @@ jobs:
           grep -q 'Preview frames: 6' "$RUNNER_TEMP/preview.log"
 
       - name: Build standalone Metal receiver
-        if: runner.os == 'macOS'
+        if: matrix.lane == 'standalone' && runner.os == 'macOS'
         run: clang -fobjc-arc -Wall -Wextra -framework AppKit -framework QuartzCore -framework IOSurface -framework Metal examples/preview/metal.m -o "$RUNNER_TEMP/openkart-preview"
 
       - name: Build standalone DX12 receiver
-        if: runner.os == 'Windows'
+        if: matrix.lane == 'standalone' && runner.os == 'Windows'
         run: cargo build --locked --target-dir target --manifest-path examples/preview/windows/Cargo.toml
 
       - name: Exchange shared DX12 textures
-        if: runner.os == 'Windows'
+        if: matrix.lane == 'standalone' && runner.os == 'Windows'
         timeout-minutes: 3
         shell: pwsh
         run: |
@@ -111,12 +121,33 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or "$log" -notmatch 'Preview releases: 6') { throw 'DX12 preview exchange failed' }
 
       - name: Run workspace tests
+        if: matrix.lane == 'workspace' && runner.os != 'macOS'
         env:
           OPENKART_GHOST_DIR: ${{ runner.temp }}/openkart-ci-ghosts
         run: cargo test --workspace
 
+      - name: Verify macOS harness scheduling and failure propagation
+        if: matrix.lane == 'workspace' && runner.os == 'macOS'
+        run: python3 .github/ci/test_macos_runner.py
+
+      - name: Run workspace tests with overlapping CPU and Metal harnesses
+        if: matrix.lane == 'workspace' && runner.os == 'macOS'
+        env:
+          OPENKART_GHOST_DIR: ${{ runner.temp }}/openkart-ci-ghosts
+        shell: bash
+        run: |
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          export OPENKART_PENDING_DIRECT="$work/direct.json"
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          cargo test --workspace --config "target.$host.runner=['python3', '$PWD/.github/ci/macos-runner.py']"
+          if [[ -e "$OPENKART_PENDING_DIRECT" ]]; then
+            echo "::error::Deferred direct tests did not run"
+            exit 1
+          fi
+
       - name: Verify generated command reference and documentation links
-        if: runner.os == 'Linux'
+        if: matrix.lane == 'workspace' && runner.os == 'Linux'
         run: |
           cargo build --locked -p openkart-cli --bin openkart
           cargo run --locked -p openkart-cli --example cli-docs -- --check
