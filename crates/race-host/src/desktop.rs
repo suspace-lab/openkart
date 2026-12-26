@@ -2670,13 +2670,15 @@ impl ApplicationHandler for Desktop {
                         }
                     }
                     ElementState::Pressed
-                        if self.lesson.is_some()
-                            && plan.input_active
+                        if plan.input_active
                             && key == KeyCode::KeyX
                             && !event.repeat
-                            && self.session.as_ref().is_some_and(|s| s.last.phase == 2) =>
+                            && self.session.as_ref().is_some_and(|s| s.last.phase == 2)
+                            && self
+                                .lesson
+                                .as_mut()
+                                .is_some_and(|lesson| lesson.change(event_at_ms)) =>
                     {
-                        self.lesson.as_mut().unwrap().change();
                         Ok(None)
                     }
                     _ if self.story_result_at.is_some() => {

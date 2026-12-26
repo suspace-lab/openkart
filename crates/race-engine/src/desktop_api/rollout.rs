@@ -71,6 +71,9 @@ pub struct RolloutFrame {
     /// Local presentation only. Never changes a replay or network payload.
     #[serde(skip)]
     pub pose_clock: Option<(u32, f64)>,
+    /// Local lesson adjudication only, sampled before the next grid step.
+    #[serde(skip)]
+    pub left_course: bool,
     /// Discrete driving feedback for projected HUDs. Older presentation
     /// frames omit the flag, as do new frames when the cue is inactive.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -288,6 +291,7 @@ impl RolloutFrame {
         let (drifting, crashes) = physics.driving_events();
         Self {
             pose_clock: None,
+            left_course: physics.left_course(),
             draft: DraftOutput::default(),
             team_nitro: physics
                 .team_nitro()

@@ -247,8 +247,18 @@ impl Session {
         Ok(())
     }
 
+    /// The local grid supplies its own boundary contact on each committed frame.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn advance_local(
+        &mut self,
+        action: Action,
+        change_pressed: bool,
+    ) -> Result<Frame, String> {
+        self.advance(action, change_pressed, false)
+    }
+
     /// change_pressed is the item-change edge, distinct from the slot-swap button.
-    /// left_course comes from the course boundary owner.
+    /// left_course may additionally report a boundary violation from the caller.
     pub fn advance(
         &mut self,
         action: Action,
@@ -274,6 +284,18 @@ impl Session {
             action.edges(self.attempt.previous, &mut edges),
         )?;
         let driver = self.world.advance(&[input])?[0];
+        self.accept_driver(driver, action, change_pressed, left_course)
+    }
+
+    fn accept_driver(
+        &mut self,
+        driver: crate::RolloutFrame,
+        action: Action,
+        change_pressed: bool,
+        left_course: bool,
+    ) -> Result<Frame, String> {
+        // Resolve the boundary before scoring this same step or persisting a finish.
+        let left_course = driver.left_course || left_course;
         self.attempt.previous = action;
         let mut cues = Vec::new();
         if driver.phase >= 2 || left_course {

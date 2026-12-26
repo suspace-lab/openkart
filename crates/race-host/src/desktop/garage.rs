@@ -60,6 +60,7 @@ enum Choice {
     Chapter(String),
     Launch(Event),
     Disabled,
+    DefinitionError(String),
 }
 
 struct Activities {
@@ -92,27 +93,7 @@ impl Activities {
                 rows.push((label, choice));
             }
         } else {
-            for row in story::list(&self.data, self.region, chapter)? {
-                let id = row["id"].as_str().ok_or("Missing story id")?;
-                let title = row["title"].as_str().unwrap_or(id);
-                if chapter.is_none() {
-                    rows.push((format!("Story · {title}"), Choice::Chapter(id.into())));
-                    continue;
-                }
-                let levels = row["levels"].as_array().ok_or("Missing story levels")?;
-                if levels.is_empty() {
-                    rows.push((format!("{id} · {title}"), Choice::Disabled));
-                }
-                for level in levels {
-                    let selector = level["launchSelector"]
-                        .as_str()
-                        .ok_or("Missing story selector")?;
-                    rows.push((
-                        format!("{selector} · {title}"),
-                        Choice::Launch(Event::Story(selector.into())),
-                    ));
-                }
-            }
+            rows = Self::story_rows(story::list(&self.data, self.region, chapter)?, chapter)?;
         }
         if rows.is_empty() {
             return Err("No activities in this pack".into());
@@ -122,10 +103,48 @@ impl Activities {
         Ok(())
     }
 
+    fn story_rows(
+        source: Vec<serde_json::Value>,
+        chapter: Option<&str>,
+    ) -> Result<Vec<(String, Choice)>, String> {
+        let mut rows = Vec::new();
+        for row in source {
+            let id = row["id"].as_str().ok_or("Missing story id")?;
+            let title = row["title"].as_str().unwrap_or(id);
+            if chapter.is_none() {
+                rows.push((format!("Story · {title}"), Choice::Chapter(id.into())));
+                continue;
+            }
+            if row["status"] == "definition_error" {
+                let reason = row["error"].as_str().unwrap_or("Invalid story definition");
+                rows.push((
+                    format!("{id} · {title}"),
+                    Choice::DefinitionError(reason.into()),
+                ));
+                continue;
+            }
+            let levels = row["levels"].as_array().ok_or("Missing story levels")?;
+            if levels.is_empty() {
+                rows.push((format!("{id} · {title}"), Choice::Disabled));
+            }
+            for level in levels {
+                let selector = level["launchSelector"]
+                    .as_str()
+                    .ok_or("Missing story selector")?;
+                rows.push((
+                    format!("{selector} · {title}"),
+                    Choice::Launch(Event::Story(selector.into())),
+                ));
+            }
+        }
+        Ok(rows)
+    }
+
     fn label(&self) -> String {
         let (title, choice) = &self.rows[self.cursor];
         let hint = match choice {
             Choice::Disabled => "Disabled · unsupported",
+            Choice::DefinitionError(reason) => reason.as_str(),
             Choice::Chapter(_) => "Enter · steps",
             Choice::Launch(_) => "Enter · start",
         };
@@ -240,7 +259,7 @@ impl Menu {
                     End => a.cursor = len - 1,
                     Enter | NumpadEnter => match &a.rows[a.cursor].1 {
                         Choice::Launch(_) => return Some(Action::Start),
-                        Choice::Disabled => return None,
+                        Choice::Disabled | Choice::DefinitionError(_) => return None,
                         Choice::Chapter(chapter) => {
                             let id = chapter.clone();
                             if let Err(e) = a.open(KeyS, Some(&id)) {
@@ -476,4 +495,23 @@ impl ApplicationHandler for Picker<'_> {
             }
         }
     }
+}
+
+#[test]
+fn garage_review_story_definition_error_is_visible() {
+    let rows = Activities::story_rows(vec![
+        serde_json::json!({"id":"1","levels":[],"status":"definition_error","error":"Missing level table"}),
+        serde_json::json!({"id":"2","levels":[],"status":"requires_multiplayer"}),
+    ],Some("chapter")).unwrap();
+    let mut menu = Activities {
+        data: Default::default(),
+        region: Region::Cn,
+        progress: Default::default(),
+        rows,
+        cursor: 0,
+    };
+    assert!(menu.label().contains("Missing level table"));
+    assert!(!menu.label().contains("unsupported"));
+    menu.cursor = 1;
+    assert!(menu.label().contains("unsupported"));
 }

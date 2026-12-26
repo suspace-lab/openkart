@@ -286,3 +286,30 @@ fn curve_courses_use_their_own_limits_and_hints() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires local CN exam pack"]
+fn garage_review_boundary_precedes_finish_and_save() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lesson = Session::enter(&data(true), dir.path(), Id::Exam(3), "practiceR4", "dao")?;
+    let mut frame = crate::RolloutFrame {
+        phase: 3,
+        finish_ms: Some(15000.),
+        left_course: true,
+        ..Default::default()
+    };
+    let result = lesson.accept_driver(frame, Action::default(), false, false)?;
+    assert!(!result.verdict.unwrap().passed);
+    assert!(!dir.path().join("lessons-v1.json").exists());
+    lesson.retry()?;
+    frame.left_course = false;
+    let result = lesson.accept_driver(frame, Action::default(), false, false)?;
+    assert!(result.verdict.unwrap().passed);
+    assert_eq!(
+        Progress::read(dir.path())
+            .unwrap()
+            .completion_ms(lesson.course()),
+        Some(15000)
+    );
+    Ok(())
+}

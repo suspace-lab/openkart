@@ -236,6 +236,11 @@ impl PhysicsRead<'_> {
         self.io
     }
 
+    /// Same boundary as the native physics phase, including latched wheel contacts.
+    pub fn left_course(&self) -> bool {
+        self.io[step_word::OFF_COURSE_CONTACT] != 0. || self.numbers[kart_word::POSITION_Y] < -5.
+    }
+
     /// Drift state and the race's cumulative, debounced crash counter.
     /// Neither field requires acknowledging pending audio or motion effects.
     pub fn driving_events(&self) -> (bool, u32) {
@@ -450,6 +455,30 @@ mod tests {
     fn bits(values: &[f64]) -> Vec<u64> {
         values.iter().map(|v| v.to_bits()).collect()
     }
+    #[test]
+    fn garage_review_boundary_reads_current_contact_and_height() {
+        let mut world = World::new();
+        core::in_world(&mut world, core::prepare);
+        let mut reader = ReadContext::new(&mut world);
+        for (contact, height, expected) in [
+            (1., 10., true),
+            (0., 10., false),
+            (0., -5., false),
+            (0., -5.01, true),
+        ] {
+            core::in_world(&mut world, || {
+                core::buffer(1, 0, 0, kart_word::POSITION_Y, 1, Some(&[height])).unwrap();
+                core::buffer(2, 0, 0, step_word::OFF_COURSE_CONTACT, 1, Some(&[contact])).unwrap();
+            });
+            reader
+                .read(&world, |read| {
+                    assert_eq!(read.left_course(), expected);
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
     #[test]
     fn xun_charger_duration_uses_enabled_policy_three() {
         let mut world = World::new();
