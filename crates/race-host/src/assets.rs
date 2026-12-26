@@ -191,6 +191,7 @@ pub(crate) fn is_complete_data_pack(name: &str, part_ids: &[u32]) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PackIndex {
+    P872Cn,
     P1141Cn,
     P1616Cn,
     P2626Cn,
@@ -207,6 +208,9 @@ pub(crate) struct LegacyTimeAttack {
 impl PackIndex {
     fn identify(digest: &str, region: &str) -> Self {
         match (digest, region) {
+            ("87d914c04bfaa623d92dec7c4415bd022e8caa58ce19ca934b00bf5545258bf3", "cn") => {
+                Self::P872Cn
+            }
             ("217dcaa43cad4f03acfa9eafcd48f0b22a957f884d5c27e307e21880dc2fbd65", "cn") => {
                 Self::P1141Cn
             }
@@ -418,6 +422,10 @@ impl<'a> Client<'a> {
 
     pub(crate) fn pack_region(&self) -> &str {
         &self.pack_region
+    }
+
+    pub(crate) fn is_p872(&self) -> bool {
+        self.index == PackIndex::P872Cn
     }
 
     pub(crate) fn is_p3563(&self) -> bool {

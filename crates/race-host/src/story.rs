@@ -682,9 +682,7 @@ impl RacePack {
                 }
                 let offset = story_start_offset(kind, get("startOffset"))?;
                 ghost.story_offset(offset);
-                if matches!(kind, "Shadow" | "Tracing" | "Escape")
-                    && c.resource_version()? == "p872"
-                {
+                if matches!(kind, "Shadow" | "Tracing" | "Escape") && c.is_p872() {
                     if matches!(kind, "Tracing" | "Escape") {
                         ghost.retain_first_story_driver();
                     }
