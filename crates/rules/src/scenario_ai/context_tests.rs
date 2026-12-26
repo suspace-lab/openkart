@@ -2036,3 +2036,24 @@ fn typed_fleet_checks_route_bounds_and_finite_vectors_before_starting() {
     config.start.forward.y = f64::NAN;
     assert!(ScenarioFleet::new(config).is_err());
 }
+
+#[test]
+fn stage_path_selection_survives_fleet_restart() {
+    let mut app = World::new();
+    let mut seed = setup(&mut app);
+    core::in_world(&mut app, || {
+        let mut fleet = ex_path_fleet(&mut seed, V::new(0., -1., 0.));
+        let mut config = (*fleet.config).clone();
+        fleet.reset().unwrap();
+        config.paths = vec![config.paths[0].clone(); 2].into();
+        config.drivers[0].path_override = Some(2);
+        assert!(ScenarioFleet::new(config.clone()).is_err());
+        config.drivers[0].path_override = Some(1);
+        let mut fleet = ScenarioFleet::new(config).unwrap();
+        for _ in 0..2 {
+            fleet.initialize().unwrap();
+            assert_eq!(fleet.actors.phase().unwrap()[0].shared.path, 1);
+            fleet.reset().unwrap();
+        }
+    });
+}

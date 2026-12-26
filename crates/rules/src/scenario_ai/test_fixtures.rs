@@ -106,6 +106,7 @@ pub fn route_config() -> Configuration {
             half_width: 0.7,
             half_length: 1.4,
             ex: false,
+            path_override: None,
         }],
         total_laps: 2,
         start: Start {

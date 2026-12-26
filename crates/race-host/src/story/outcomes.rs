@@ -562,6 +562,14 @@ fn story_p3563_vehicle_contacts_reach_player_physics() -> Result<(), String> {
         let mut race = load(pack, &catalog, id, None)?;
         let mut s = race.start_headless(race.start_slot())?;
         let m = race.story.as_mut().unwrap();
+        // Keep the closing pair isolated. Other starting paths can put the
+        // two Ex cars in contact before the player reaches them.
+        let fleet = m.fleet.as_mut().unwrap();
+        for (i, driver) in fleet.drivers.iter_mut().enumerate() {
+            if driver.ex {
+                driver.path_override = Some(i);
+            }
+        }
         for tick in 0..=250 {
             s.advance(f64::from(tick * TICK_MS), &[])?;
             m.update(&mut s)?;

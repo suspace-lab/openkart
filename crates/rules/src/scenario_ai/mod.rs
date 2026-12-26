@@ -27,6 +27,8 @@ pub struct ActorSource {
     pub half_width: f64,
     pub half_length: f64,
     pub ex: bool,
+    /// Zero-based route selected by the stage. None preserves grid order.
+    pub path_override: Option<usize>,
 }
 #[derive(Clone)]
 pub struct Configuration {
@@ -391,6 +393,8 @@ impl ScenarioFleet {
                     .iter()
                     .all(|v| v.is_finite() && *v > 0.)
                     || d.ex && config.paths.is_empty()
+                    || d.path_override
+                        .is_some_and(|i| !d.ex || i >= config.paths.len())
             })
             || config
                 .drivers
@@ -474,7 +478,9 @@ impl ScenarioFleet {
             let actor = index as u32 + 1;
             w.kernel
                 .route(|phase| phase.initialize(actor, position.course().values()))?;
-            let path = index % self.config.paths.len().max(1);
+            let path = source
+                .path_override
+                .unwrap_or_else(|| index % self.config.paths.len().max(1));
             let shared = PathDriver::new(
                 actor,
                 path,

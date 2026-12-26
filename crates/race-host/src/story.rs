@@ -16,6 +16,7 @@ pub(crate) mod pilot;
 pub use audit::audit;
 #[cfg(test)]
 mod outcomes;
+mod path;
 mod pursuit;
 mod zone;
 #[cfg(feature = "desktop")]
@@ -697,7 +698,7 @@ impl RacePack {
         };
         let fleet = if kind == "AiKart" {
             let ex = attr(node, "type") == Some("35");
-            let drivers = rows(row, "AiKart")
+            let mut drivers = rows(row, "AiKart")
                 .enumerate()
                 .map(|(i, r)| {
                     let n = |key: &str| {
@@ -706,6 +707,7 @@ impl RacePack {
                             .map_err(|_| format!("invalid opponent {key}"))
                     };
                     Ok(ActorSource {
+                        path_override: None,
                         ex,
                         speed: n("speed")?,
                         accel: n("accel")?,
@@ -726,6 +728,23 @@ impl RacePack {
                 return Err("invalid story fleet size".into());
             }
             let paths = if ex { ai_paths(c, &track)? } else { vec![] };
+            if ex && c.is_p3563() {
+                let mut cursor = None;
+                for (driver, entry) in drivers.iter_mut().zip(rows(row, "AiKart")) {
+                    let authored = attr(entry, "aiPath")
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("0")
+                        .parse::<u32>()
+                        .map_err(|_| "invalid opponent aiPath")?;
+                    let draw = if authored == 0 {
+                        rand::random::<u16>() >> 1
+                    } else {
+                        0
+                    };
+                    driver.path_override =
+                        Some(path::select(&mut cursor, paths.len(), authored, draw));
+                }
+            }
             Some(StoryFleet {
                 drivers,
                 paths: paths.into(),
