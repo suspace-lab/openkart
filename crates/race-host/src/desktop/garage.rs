@@ -1,5 +1,6 @@
-//! Local garage and time attack share one window and one Bevy renderer.
+//! Local races, lessons and story missions share the garage window and renderer.
 use super::*;
+use crate::{lessons, story, Region};
 use crate::{AssetEntry, AssetKind, Catalog, RacePack};
 mod paint;
 mod stage;
@@ -43,10 +44,106 @@ pub enum Action {
     Exit,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    TimeAttack,
+    Lesson(lessons::Id),
+    Story(String),
+}
+
+pub struct Launch {
+    pub race: Race,
+    pub lesson: Option<Box<lessons::Session>>,
+}
+
+enum Choice {
+    Chapter(String),
+    Launch(Event),
+    Disabled,
+}
+
+struct Activities {
+    data: PathBuf,
+    region: Region,
+    progress: PathBuf,
+    rows: Vec<(String, Choice)>,
+    cursor: usize,
+}
+
+impl Activities {
+    fn open(&mut self, key: KeyCode, chapter: Option<&str>) -> Result<(), String> {
+        let mut rows = Vec::new();
+        if key == KeyCode::KeyL {
+            let progress = lessons::Progress::read(&self.progress).map_err(|e| e.to_string())?;
+            for course in lessons::list(&self.data)? {
+                let id = match course.key {
+                    lessons::Id::Exam(id) => format!("Exam 0x{id:02X}"),
+                    lessons::Id::School(id) => format!("School {id}"),
+                };
+                let mut label = format!("{id} · {}", course.title);
+                let choice = if course.kind == lessons::Kind::Unsupported {
+                    Choice::Disabled
+                } else {
+                    if let Some(ms) = progress.completion_ms(&course) {
+                        label.push_str(&format!(" · PASS {ms} ms"));
+                    }
+                    Choice::Launch(Event::Lesson(course.key))
+                };
+                rows.push((label, choice));
+            }
+        } else {
+            for row in story::list(&self.data, self.region, chapter)? {
+                let id = row["id"].as_str().ok_or("Missing story id")?;
+                let title = row["title"].as_str().unwrap_or(id);
+                if chapter.is_none() {
+                    rows.push((format!("Story · {title}"), Choice::Chapter(id.into())));
+                    continue;
+                }
+                let levels = row["levels"].as_array().ok_or("Missing story levels")?;
+                if levels.is_empty() {
+                    rows.push((format!("{id} · {title}"), Choice::Disabled));
+                }
+                for level in levels {
+                    let selector = level["launchSelector"]
+                        .as_str()
+                        .ok_or("Missing story selector")?;
+                    rows.push((
+                        format!("{selector} · {title}"),
+                        Choice::Launch(Event::Story(selector.into())),
+                    ));
+                }
+            }
+        }
+        if rows.is_empty() {
+            return Err("No activities in this pack".into());
+        }
+        self.rows = rows;
+        self.cursor = 0;
+        Ok(())
+    }
+
+    fn label(&self) -> String {
+        let (title, choice) = &self.rows[self.cursor];
+        let hint = match choice {
+            Choice::Disabled => "Disabled · unsupported",
+            Choice::Chapter(_) => "Enter · steps",
+            Choice::Launch(_) => "Enter · start",
+        };
+        format!(
+            "‹ {} / {} ›  {title}  ·  {hint}",
+            self.cursor + 1,
+            self.rows.len()
+        )
+    }
+}
+
+const SHORTCUTS: &str = "L · Lessons     S · Story";
+
 pub struct Menu {
     pages: [Page; 2],
     page: usize,
     message: String,
+    activities: Option<Activities>,
 }
 
 impl Menu {
@@ -65,7 +162,29 @@ impl Menu {
             ],
             page: 0,
             message: String::new(),
+            activities: None,
         })
+    }
+
+    pub fn set_activities(&mut self, data: PathBuf, region: Region, progress: PathBuf) {
+        self.activities = Some(Activities {
+            data,
+            region,
+            progress,
+            rows: Vec::new(),
+            cursor: 0,
+        });
+        self.message = SHORTCUTS.into();
+    }
+
+    fn event(&self) -> Result<Event, String> {
+        let Some(a) = self.activities.as_ref().filter(|a| !a.rows.is_empty()) else {
+            return Ok(Event::TimeAttack);
+        };
+        match &a.rows[a.cursor].1 {
+            Choice::Launch(event) => Ok(event.clone()),
+            _ => Err("Activity unavailable".into()),
+        }
     }
 
     pub fn selection(&self) -> (&str, &str) {
@@ -80,7 +199,11 @@ impl Menu {
     pub fn confirm(&mut self) -> Option<Action> {
         if self.page == 0 {
             self.page = 1;
-            self.message.clear();
+            self.message = if self.activities.is_some() {
+                SHORTCUTS.into()
+            } else {
+                String::new()
+            };
             None
         } else {
             Some(Action::Start)
@@ -89,11 +212,49 @@ impl Menu {
 
     pub fn returned(&mut self, summary: &Summary) {
         self.page = 0;
+        if let Some(a) = &mut self.activities {
+            a.rows.clear();
+        }
         self.message = format!("{:?}   ·   {} ms", summary.outcome, summary.elapsed_ms);
     }
 
     fn key(&mut self, key: KeyCode) -> Option<Action> {
         use KeyCode::*;
+        if let Some(a) = &mut self.activities {
+            if matches!(key, KeyL | KeyS) {
+                a.rows.clear();
+                self.message = a.open(key, None).map_or_else(|e| e, |_| a.label());
+                return None;
+            }
+            if !a.rows.is_empty() {
+                let len = a.rows.len();
+                match key {
+                    Escape => {
+                        a.rows.clear();
+                        self.message = SHORTCUTS.into();
+                        return None;
+                    }
+                    ArrowLeft | ArrowUp => a.cursor = (a.cursor + len - 1) % len,
+                    ArrowRight | ArrowDown => a.cursor = (a.cursor + 1) % len,
+                    Home => a.cursor = 0,
+                    End => a.cursor = len - 1,
+                    Enter | NumpadEnter => match &a.rows[a.cursor].1 {
+                        Choice::Launch(_) => return Some(Action::Start),
+                        Choice::Disabled => return None,
+                        Choice::Chapter(chapter) => {
+                            let id = chapter.clone();
+                            if let Err(e) = a.open(KeyS, Some(&id)) {
+                                self.message = e;
+                                return None;
+                            }
+                        }
+                    },
+                    _ => return None,
+                }
+                self.message = a.label();
+                return None;
+            }
+        }
         let page = &mut self.pages[self.page];
         match key {
             ArrowUp | ArrowLeft => self.browse(-1),
@@ -107,13 +268,31 @@ impl Menu {
             Escape => return Some(Action::Exit),
             _ => return None,
         }
-        self.message.clear();
+        self.message = if self.activities.is_some() {
+            SHORTCUTS.into()
+        } else {
+            String::new()
+        };
         None
     }
 
     pub fn run(
         mut self,
         mut prepare: impl FnMut(&str, &str) -> Result<Race, String>,
+    ) -> Result<(), String> {
+        self.activities = None;
+        self.message.clear();
+        self.run_events(|kart, track, _| {
+            Ok(Launch {
+                race: prepare(kart, track)?,
+                lesson: None,
+            })
+        })
+    }
+
+    pub fn run_events(
+        mut self,
+        mut prepare: impl FnMut(&str, &str, Event) -> Result<Launch, String>,
     ) -> Result<(), String> {
         let events = EventLoop::new().map_err(|e| e.to_string())?;
         let mut picker = Picker {
@@ -132,7 +311,7 @@ impl Menu {
 struct Picker<'a> {
     menu: &'a mut Menu,
     view: Option<paint::View>,
-    prepare: &'a mut dyn FnMut(&str, &str) -> Result<Race, String>,
+    prepare: &'a mut dyn FnMut(&str, &str, Event) -> Result<Launch, String>,
     race: Option<Box<Desktop>>,
     result: Result<(), String>,
     pointer: Option<[f64; 2]>,
@@ -143,7 +322,14 @@ impl Picker<'_> {
     // desktop's existing load/retry path and recover it after session teardown.
     fn start(&mut self) -> Result<(), String> {
         let (kart, track) = self.menu.selection();
-        let race = (self.prepare)(kart, track)?;
+        let Launch { mut race, lesson } = (self.prepare)(kart, track, self.menu.event()?)?;
+        if lesson.is_some() {
+            if let crate::RaceSource::Legacy(pack) = &mut race.source {
+                pack.preparation
+                    .get_or_insert_with(Default::default)
+                    .lesson_hints = true;
+            }
+        }
         let view = self.view.as_mut().ok_or("Missing garage window")?;
         let mut app = Box::new(Desktop::new(
             Some(race),
@@ -152,6 +338,7 @@ impl Picker<'_> {
             None,
         )?);
         app.return_to_garage = true;
+        app.lesson = lesson.map(super::lesson::Run::new);
         app.entry_renderer = view.gpu.take();
         app.send_display(RaceDisplayEvent::BeginEntry {
             previous_owns_simulation: false,
@@ -168,10 +355,20 @@ impl Picker<'_> {
         };
         let view = self.view.as_mut().expect("race owns a garage window");
         view.gpu = app.entry_renderer.take();
+        let lesson = app
+            .lesson
+            .as_ref()
+            .filter(|l| l.finished())
+            .map(|l| l.summary());
         self.race = None;
         self.pointer = None;
         match result {
-            Ok(summary) => self.menu.returned(&summary),
+            Ok(summary) => {
+                self.menu.returned(&summary);
+                if let Some(text) = lesson {
+                    self.menu.message = text;
+                }
+            }
             Err(e) => self.menu.message = e,
         }
         events.set_control_flow(ControlFlow::Wait);
@@ -230,6 +427,10 @@ impl ApplicationHandler for Picker<'_> {
                 self.pointer = Some(position.into());
                 return;
             }
+            WindowEvent::CursorLeft { .. } => {
+                self.pointer = None;
+                return;
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
@@ -244,7 +445,14 @@ impl ApplicationHandler for Picker<'_> {
                     return;
                 };
                 if event.repeat
-                    && matches!(key, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape)
+                    && matches!(
+                        key,
+                        KeyCode::Enter
+                            | KeyCode::NumpadEnter
+                            | KeyCode::Escape
+                            | KeyCode::KeyL
+                            | KeyCode::KeyS
+                    )
                 {
                     return;
                 }
