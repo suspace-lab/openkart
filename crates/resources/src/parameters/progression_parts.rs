@@ -216,6 +216,12 @@ pub(super) fn apply_progression(input: &Value) -> Result<Value> {
         let item_boost = [
             0., 0.001, 0.003, 0.005, 0.009, 0.013, 0.019, 0.025, 0.033, 0.041, 0.05,
         ];
+        // Materialize the item override only when a tune changes it.
+        if item_boost[tier] != 0. && out.get("boostAccelFactorOnlyItem").is_none() {
+            if let Some(base) = out.get("boostAccelFactor").cloned() {
+                out["boostAccelFactorOnlyItem"] = base;
+            }
+        }
         for (field, delta) in [
             ("startBoosterTimeItem", START_BOOSTER_TIME[tier]),
             ("boostAccelFactorOnlyItem", item_boost[tier]),

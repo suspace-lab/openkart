@@ -130,7 +130,6 @@ fn assemble_body_spec(
         ("draftMulAccelFactor", 1.),
         ("driftBoostMulAccelFactor", 1.),
         ("chargeBoostBySpeed", 0.),
-        ("boostAccelFactorOnlyItem", 1.5),
         ("antiCollideBalance", 1.),
         ("dualMulAccelFactor", 1.1),
         ("dualTransLowSpeed", 100.),
@@ -159,6 +158,16 @@ fn assemble_body_spec(
                 number(name, fallback)?
             };
         out.insert(name.into(), rounded(value).into());
+    }
+    // Keep an absent override distinct from an authored 1.5. The normal
+    // multiplier still has to be composed with the selected channel.
+    if attr("BoostAccelFactorOnlyItem")
+        .is_some_and(|v| !v.trim_matches(is_unicode_space).is_empty())
+    {
+        out.insert(
+            "boostAccelFactorOnlyItem".into(),
+            rounded(number("BoostAccelFactorOnlyItem", 0.)?).into(),
+        );
     }
     out.insert(
         "driftGaguePreservePercent".into(),

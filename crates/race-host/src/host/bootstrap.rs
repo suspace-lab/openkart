@@ -4576,6 +4576,60 @@ mod tests {
     }
 
     #[test]
+    fn equipment_mode_falls_back_to_channel_boost_for_missing_body_attribute() {
+        for (attributes, speed, item) in [
+            (json!([]), 1.494_f32, None),
+            (
+                json!([{"name": "BoostAccelFactor", "value": "1.75"}]),
+                1.744,
+                None,
+            ),
+            (
+                json!([{"name": "BoostAccelFactorOnlyItem", "value": "1.25"}]),
+                1.494,
+                Some(1.25_f32),
+            ),
+        ] {
+            let resolved = parameters::apply_for_era(
+                "staticDriverParameters",
+                &json!({
+                    "version": "cn", "speedType": 7, "engineGrade": 7,
+                    "resourceVersion": "p3553", "p3563Launcher": true,
+                    "parameters": {"body": {"name": "BodyParam", "attributes": attributes}},
+                    "presentation": {"autoChargeLowSpeed": 0., "driftGaugeReset": false, "wheelPosition": 0.8}
+                }),
+                Era::Modern,
+            ).unwrap();
+            let spec = &resolved["spec"];
+            assert_eq!(
+                spec.get("boostAccelFactorOnlyItem").and_then(Value::as_f64),
+                item.map(f64::from)
+            );
+            let item = item.unwrap_or(speed);
+            for (mode, expected) in [
+                (None, speed),
+                (Some(ItemMode::Ordinary), item),
+                (Some(ItemMode::CrossoverIndi), speed.max(item)),
+            ] {
+                let (words, _) = kart_configuration_words(
+                    spec,
+                    mode,
+                    &resolved["physicsParams"],
+                    false,
+                    false,
+                    2,
+                    0.5,
+                    1.,
+                    0.,
+                    0.,
+                    0.,
+                );
+                assert_eq!(words[269], f64::from(expected), "{mode:?} {attributes}");
+            }
+        }
+    }
+
+    #[test]
     fn equipment_mode_selects_boost_without_changing_transform_or_sparse_rows() {
         let mut spec = json!({"boostAccelFactor": 1.75, "transAccelFactor": 1.9});
         let read = |spec: &Value, items| {
