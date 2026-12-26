@@ -365,6 +365,16 @@ struct FlyingRace {
 }
 
 impl FlyingRace {
+    // Each effect samples the rider-local control point when it starts.
+    // Only the second model receives the spring displacement.
+    fn effect_anchor(&self) -> [f64; 3] {
+        if self.enabled.is_some() {
+            openkart_resources::parameters::FLYING_PET_OFFSET.map(f64::from)
+        } else {
+            FLYING_PET_START
+        }
+    }
+
     fn update(&mut self, clock: openkart_resources::parameters::RacePetClock, time: u32) {
         let previous = self.previous.unwrap_or(time);
         if self.fired.is_none() && (clock.countdown_step >= 3 || matches!(clock.phase, 2..=4)) {
@@ -1188,10 +1198,9 @@ impl Actor {
             if !hits.is_empty() || !pet.race.hits.is_empty() || pet.race.recovering {
                 pet.race.previous = Some(time);
             }
-            if let (Some(fx), Some(node)) = (&pet.effects, pet.second) {
+            if let (Some(fx), Some(_)) = (&pet.effects, pet.second) {
                 if pet.race.switch_hits(time, hits) {
-                    let local = self.nodes[node].local;
-                    self.nodes[fx.fired].local[12..15].copy_from_slice(&local[12..15]);
+                    self.nodes[fx.fired].local[12..15].copy_from_slice(&pet.race.effect_anchor());
                 }
             }
         }
@@ -1255,12 +1264,15 @@ impl Actor {
         self.nodes[node].local[12..15].copy_from_slice(&pose.local);
         if let Some(fx) = &follower.effects {
             let now = follower.race.previous.unwrap_or(time);
+            let was_alive = follower.race.alive.is_some();
             follower.race.follow(now, pose.position);
+            if !was_alive && follower.race.alive.is_some() {
+                self.nodes[fx.alive].local[12..15].copy_from_slice(&follower.race.effect_anchor());
+            }
             self.nodes[node].enabled = follower
                 .race
                 .alive
                 .is_some_and(|start| now.saturating_sub(start) > fx.duration.saturating_sub(600));
-            self.nodes[fx.alive].local[12..15].copy_from_slice(&pose.local);
         }
         Ok(())
     }
@@ -2184,7 +2196,6 @@ pub(crate) mod actor_component_tests {
             actor.prepare_flying_follower(time).unwrap();
             assert_eq!(actor.nodes[1].local[12..15], FLYING_PET_START);
             if actor.nodes[3].enabled {
-                assert_eq!(actor.nodes[3].local[12..15], actor.nodes[4].local[12..15]);
                 assert_eq!(actor.nodes[3].local[13], 0.75);
                 // The damped spring can overshoot after a long frame.
                 if time == 3317 {
@@ -2213,6 +2224,41 @@ pub(crate) mod actor_component_tests {
         assert_eq!(sample(2, 3, 1100, 0.), (false, Some(0), None, false));
         assert_eq!(sample(2, 4, 1700, 1.), (false, None, Some(1700), false));
         assert_eq!(sample(3, 0, 0, 0.), opening);
+    }
+
+    #[test]
+    fn flying_pet_effects_use_fixed_rider_offsets_while_the_model_lags() {
+        let mut actor = actor_with_animation(&[-1, 0, 0, 0, 0], None);
+        actor.flying_follower = Some(FlyingFollower {
+            node: 1,
+            second: Some(3),
+            ..Default::default()
+        });
+        actor.bind_flying_pet_launch(2, 4, 766);
+        let clock = openkart_resources::parameters::RacePetClock {
+            generation: 1,
+            phase: 2,
+            countdown_step: 4,
+            countdown_start_ms: None,
+        };
+        let rear = openkart_resources::parameters::FLYING_PET_OFFSET.map(f64::from);
+        for (time, x) in [(100, 0.), (500, 0.), (1100, 1.), (1300, 2.)] {
+            actor.nodes[0].local[12] = x;
+            actor.update_flying_pet(clock, time, &[]);
+            actor.prepare_flying_follower(time).unwrap();
+            assert_eq!(actor.nodes[2].local[12..15], FLYING_PET_START);
+            if time >= 1100 {
+                assert_eq!(actor.flying_pet_effect(4), Some(Some(1100)));
+                assert!((actor.nodes[3].local[12] - rear[0]).abs() > 0.01);
+                assert_eq!(actor.nodes[4].local[12..15], rear);
+            }
+        }
+        assert!(actor.nodes[3].enabled);
+        actor.observe_flying_hits(1, 1310, &[7]);
+        assert_eq!(actor.flying_pet_effect(2), Some(Some(1310)));
+        assert_eq!(actor.nodes[2].local[12..15], rear);
+        actor.observe_flying_hits(2, 0, &[]);
+        assert_eq!(actor.nodes[2].local[12..15], FLYING_PET_START);
     }
 
     #[test]
