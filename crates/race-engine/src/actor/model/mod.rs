@@ -43,12 +43,14 @@ pub(crate) struct PoseCollector {
     // this per actor/view/frame or replace it with copied output snapshots.
     rows: Vec<M>,
     deformation: skin_outputs::Scratch,
+    outline: crate::actor_outline::OutlineScratch,
 }
 impl Default for PoseCollector {
     fn default() -> Self {
         Self {
             rows: vec![[0.; 12]; 256],
             deformation: Default::default(),
+            outline: Default::default(),
         }
     }
 }
@@ -244,19 +246,21 @@ fn project_geometry(
     projection: [f64; 16],
     view: [f64; 16],
 ) -> Result<(), &'static str> {
+    let mut camera = None;
     for edge in edges.iter_mut() {
         let state = presentation.resolve(edge.node);
         edge.outline.presentation(state, model.outline_settings);
         let geometry = &mut model.geometries[edge.body];
         if visible[edge.scope] {
             edge.outline.antialiasing(model.race_outline_aa);
-            edge.outline.frame(
+            let transform = camera.get_or_insert_with(|| {
+                Outline::view_transform(projection, view, model.viewport[0], model.viewport[1])
+            });
+            edge.outline.frame_in_view(
                 matrices[edge.node],
-                projection,
-                view,
-                model.viewport[0],
-                model.viewport[1],
+                *transform,
                 &mut geometry.indices,
+                &mut model.pose_collector.outline,
             )?;
         } else {
             edge.outline.vertices.clear();

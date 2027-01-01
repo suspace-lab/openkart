@@ -11,9 +11,10 @@ mod tests {
     use super::*;
     #[test]
     fn closed_item_outline_matches_the_p872_seam() {
-        let data: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/classic-item-visuals.json"))
-                .unwrap();
+        let data: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/classic-item-visuals.json"
+        ))
+        .unwrap();
         let fixture = &data["closedTriangle"];
         let points: Vec<[f64; 4]> = serde_json::from_value(fixture["points"].clone()).unwrap();
         let expected: Vec<[f64; 5]> =
@@ -44,7 +45,20 @@ mod tests {
         let mut outline = Outline::read(&mut Reader { data: &wire, at: 0 }).unwrap();
         outline.projected = points;
         outline.classes.fill(0);
-        outline.emit_contours().unwrap();
+        let mut scratch = OutlineScratch::default();
+        outline.emit_contours(&mut scratch).unwrap();
+        let vertices = outline.vertices.clone();
+        let indices = outline.indices.clone();
+        // A hidden contour between views must leave no links or strip indices.
+        outline.vertices.clear();
+        outline.indices.clear();
+        outline.classes.fill(3);
+        outline.emit_contours(&mut scratch).unwrap();
+        assert!(outline.vertices.is_empty() && outline.indices.is_empty());
+        outline.classes.fill(0);
+        outline.emit_contours(&mut scratch).unwrap();
+        assert_eq!(outline.vertices, vertices);
+        assert_eq!(outline.indices, indices);
 
         let vertex = |point: [f64; 5]| point.map(|v| (v * 10_000.).round() as i64);
         let expected: Vec<_> = expected.into_iter().map(vertex).collect();
@@ -199,6 +213,18 @@ pub struct Outline {
     pub vertices: Vec<f32>,
     pub indices: Vec<u32>,
 }
+// One workspace per pose collector. No projected result, camera or
+// visibility is carried over from the previous edge or view.
+#[derive(Clone, Default)]
+pub(crate) struct OutlineScratch {
+    invalid: Vec<bool>,
+    links: Vec<[i32; 2]>,
+    consumed: Vec<bool>,
+    conflicts: Vec<(usize, usize)>,
+    strip: Vec<u32>,
+    section: Vec<usize>,
+}
+
 impl Outline {
     pub fn read(r: &mut Reader) -> Result<Self, &'static str> {
         let n = r.count(65535)?;
@@ -326,6 +352,19 @@ impl Outline {
         height: f64,
         body: &mut Vec<u32>,
     ) -> Result<(), &'static str> {
+        self.frame_in_view(
+            world,
+            Self::view_transform(projection, view, width, height),
+            body,
+            &mut OutlineScratch::default(),
+        )
+    }
+    pub(crate) fn view_transform(
+        projection: [f64; 16],
+        view: [f64; 16],
+        width: f64,
+        height: f64,
+    ) -> [f64; 16] {
         let row = |v: [f64; 16]| std::array::from_fn(|i| f(v[(i % 4) * 4 + i / 4]));
         let mut viewport = [0.; 16];
         viewport[0] = f(f(width) * 0.5);
@@ -335,11 +374,21 @@ impl Outline {
         viewport[10] = 0.5;
         viewport[11] = 0.5;
         viewport[15] = 1.;
+        multiply(viewport, multiply(row(projection), row(view)))
+    }
+    pub(crate) fn frame_in_view(
+        &mut self,
+        world: [f64; 16],
+        camera: [f64; 16],
+        body: &mut Vec<u32>,
+        scratch: &mut OutlineScratch,
+    ) -> Result<(), &'static str> {
         let combined = multiply(
-            multiply(viewport, multiply(row(projection), row(view))),
-            row(world),
+            camera,
+            std::array::from_fn(|i| f(world[(i % 4) * 4 + i / 4])),
         );
-        let mut invalid = vec![false; self.positions.len()];
+        let invalid = &mut scratch.invalid;
+        invalid.resize(self.positions.len(), false);
         for (i, p) in self.positions.iter().enumerate() {
             let p = p.map(f);
             let o: [f64; 4] = std::array::from_fn(|r| {
@@ -382,13 +431,25 @@ impl Outline {
         if !self.enabled || !self.draw_visible {
             return Ok(());
         }
-        self.emit_contours()
+        self.emit_contours(scratch)
     }
 
-    fn emit_contours(&mut self) -> Result<(), &'static str> {
+    fn emit_contours(&mut self, scratch: &mut OutlineScratch) -> Result<(), &'static str> {
         let n = self.positions.len();
-        let mut links = vec![[-1i32; 2]; n];
-        let mut conflicts = vec![];
+        let OutlineScratch {
+            links,
+            conflicts,
+            consumed,
+            strip,
+            section,
+            ..
+        } = scratch;
+        links.clear();
+        links.resize(n, [-1; 2]);
+        conflicts.clear();
+        consumed.clear();
+        consumed.resize(n, false);
+        strip.clear();
         for (i, face) in self.faces.iter().enumerate() {
             let c = self.classes[i];
             if c > 1 {
@@ -415,24 +476,22 @@ impl Outline {
                 }
             }
         }
-        let mut consumed = vec![false; n];
-        let mut strip = vec![];
         for closed in [false, true] {
             for start in 0..n {
                 if links[start][1] == -1 || consumed[start] || !closed && links[start][0] != -1 {
                     continue;
                 }
-                let mut section = vec![];
+                section.clear();
                 let mut i = start as i32;
                 while i != -1 && !consumed[i as usize] {
                     consumed[i as usize] = true;
                     section.push(i as usize);
                     i = links[i as usize][1];
                 }
-                self.section(&section, closed && i == start as i32, &mut strip)?;
+                self.section(section, closed && i == start as i32, strip)?;
             }
         }
-        for (from, to) in conflicts {
+        for &(from, to) in conflicts.iter() {
             let d = direction(self.projected[from], self.projected[to]);
             let join = self.joins[d * 32 + d];
             let first = self.vertices.len() / 9;
@@ -440,7 +499,7 @@ impl Outline {
             self.emit(from, Some(join), false)?;
             self.emit(to, None, true)?;
             self.emit(to, Some(join), false)?;
-            bridge(&mut strip, first as u32);
+            bridge(strip, first as u32);
             strip.extend_from_slice(&[
                 first as u32,
                 first as u32 + 1,
@@ -476,11 +535,14 @@ impl Outline {
         } else {
             direction(self.projected[section[0]], self.projected[section[1]])
         };
+        let first_direction = incoming;
         for (i, v) in section.iter().enumerate() {
-            let outgoing = if i + 1 < section.len() {
+            let outgoing = if i == 0 && !closed {
+                first_direction
+            } else if i + 1 < section.len() {
                 direction(self.projected[*v], self.projected[section[i + 1]])
             } else if closed {
-                direction(self.projected[*v], self.projected[section[0]])
+                first_direction
             } else {
                 incoming
             };
