@@ -88,6 +88,12 @@ struct Scene {
     // participate in this proof, even for a seemingly immutable node.
     #[cfg(feature = "app-world")]
     fixed_chain: Vec<bool>,
+    // Clones share this identity only while their authored hierarchy,
+    // serialized matrices, input rows, controllers and keys remain identical.
+    #[cfg(feature = "app-world")]
+    template: std::sync::Arc<()>,
+    #[cfg(feature = "app-world")]
+    published_full: bool,
     #[cfg(feature = "app-world")]
     leaf_bounds_current: Vec<bool>,
     culling: Vec<f64>,
@@ -421,6 +427,10 @@ fn allocate_scene(
         #[cfg(feature = "app-world")]
         fixed_chain: vec![false; n],
         #[cfg(feature = "app-world")]
+        template: std::sync::Arc::new(()),
+        #[cfg(feature = "app-world")]
+        published_full: false,
+        #[cfg(feature = "app-world")]
         leaf_bounds_current: vec![false; n],
         culling: vec![0.; n * 16],
         bounds: vec![0.; n * 7],
@@ -732,6 +742,10 @@ impl Scene {
         self.io[io_word::DIRTY_COUNT] += 1.;
     }
     fn hierarchy(&mut self) -> Result<i32, i32> {
+        #[cfg(feature = "app-world")]
+        {
+            self.published_full = false;
+        }
         if self.busy || self.hierarchy_cursor.is_some() {
             return Err(-8);
         }
@@ -830,9 +844,18 @@ impl Scene {
             }
         }
         self.hierarchy_cursor = None;
+        #[cfg(feature = "app-world")]
+        {
+            self.published_full = self.io[io_word::DIRTY_COUNT] == self.n as f64
+                && self.io[io_word::FORCE_HIERARCHY] != 0.;
+        }
         Ok(0)
     }
     fn sample(&mut self, id: usize) -> Result<(), i32> {
+        #[cfg(feature = "app-world")]
+        {
+            self.published_full = false;
+        }
         #[cfg(feature = "app-world")]
         self.fixed_chain.fill(false);
         if self.busy || self.hierarchy_cursor.is_some() || id >= self.n {
@@ -1343,6 +1366,12 @@ impl Scene {
         kind: u32,
         access: &A,
     ) -> crate::app_runtime::Result<A::Output> {
+        if access.written_range().is_some() {
+            self.published_full = false;
+            if matches!(kind, 0 | 3 | 4 | 13 | 14) {
+                std::sync::Arc::make_mut(&mut self.template);
+            }
+        }
         // Numeric compatibility writes may replace either inputs or
         // published columns, including only a fragment of one matrix.
         if access.written_range().is_some() && matches!(kind, 0 | 2..=9 | 16) {
@@ -1458,6 +1487,7 @@ pub(crate) fn app_clone(handle: u32) -> Result<u32, &'static str> {
 
 #[cfg(feature = "app-world")]
 fn prepare_template_clone(clone: &mut Scene) {
+    clone.published_full = false;
     clone.fixed_chain.fill(false);
     clone.busy = false;
     clone.prepared = None;

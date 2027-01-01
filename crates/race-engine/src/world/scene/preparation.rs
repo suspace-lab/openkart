@@ -224,6 +224,18 @@ impl Scenes<'_, '_, '_> {
         self.instance(scene, |scene| scene.play(time))
     }
     pub(crate) fn hierarchy(&mut self, scene: u32) -> Result<u64, &'static str> {
+        if self.snapshots.is_none() {
+            let display = self.entity(scene)?;
+            if let Ok(&TrackView(authority)) = self.track_views.get(display) {
+                let [mut target, origin] = self
+                    .rows
+                    .get_many_mut([display, authority])
+                    .map_err(|_| "Stale track view")?;
+                if target.reuse_track_hierarchy(&origin) {
+                    return Ok(0);
+                }
+            }
+        }
         self.instance(scene, |scene| {
             let mut ports = 0;
             let mut step = scene.hierarchy();

@@ -696,3 +696,118 @@ fn fixed_leaf_bounds_survive_republication_but_not_column_edits() {
         }
     });
 }
+
+#[test]
+fn same_clock_track_publication_matches_independent_hierarchy_and_cull() {
+    let mut world = bevy_ecs::world::World::new();
+    let id = crate::app_runtime::in_world(&mut world, || {
+        crate::app_runtime::prepare();
+        fixture(false)
+    });
+    let entity = world.resource::<SceneIndex>().entity(id).unwrap();
+    let mut source = world.get::<SceneColumns>(entity).unwrap().clone();
+    let mut view = source.clone();
+    let mut reference = source.clone();
+    for time in [0., 12., 12., 2.] {
+        source
+            .instance()
+            .prepare_frame(3, None, &input(time, false))
+            .unwrap();
+        assert_eq!(source.instance().hierarchy().status, 0);
+        source.instance().cull_collect(None, None).unwrap();
+        for target in [&mut view, &mut reference] {
+            target.copy_controller_states_from(&source).unwrap();
+            target
+                .instance()
+                .prepare_frame(3, None, &input(time, true))
+                .unwrap();
+        }
+        assert!(view.reuse_track_hierarchy(&source));
+        assert_eq!(reference.instance().hierarchy().status, 0);
+        let (a, b) = (&view.scene, &reference.scene);
+        for (left, right) in [
+            (&a.local, &b.local),
+            (&a.client, &b.client),
+            (&a.graphics, &b.graphics),
+            (&a.culling, &b.culling),
+            (&a.inverse, &b.inverse),
+            (&a.states, &b.states),
+        ] {
+            exact(left, right);
+        }
+        assert_eq!(a.graphics_revisions, b.graphics_revisions);
+        assert_eq!(a.dirty, b.dirty);
+        assert_eq!(a.flags, b.flags);
+        let (mut x, mut y) = (Vec::new(), Vec::new());
+        assert_eq!(
+            view.instance().cull_collect(None, Some(&mut x)),
+            reference.instance().cull_collect(None, Some(&mut y))
+        );
+        assert_eq!(x, y);
+        exact(&view.scene.bounds, &reference.scene.bounds);
+        assert_eq!(view.scene.visible, reference.scene.visible);
+    }
+    let mut frame = input(3., true);
+    view.instance().prepare_frame(3, None, &frame).unwrap();
+    assert!(!view.reuse_track_hierarchy(&source));
+    frame.time = 2.;
+    frame.graphics_parent[13] = 0.;
+    view.instance().prepare_frame(3, None, &frame).unwrap();
+    assert!(!view.reuse_track_hierarchy(&source));
+    view.instance()
+        .prepare_frame(3, Some(&[1., 0., 1.]), &input(2., true))
+        .unwrap();
+    assert!(!view.reuse_track_hierarchy(&source));
+    view.instance()
+        .prepare_frame(3, Some(&[1.; 3]), &input(2., true))
+        .unwrap();
+    assert!(view.reuse_track_hierarchy(&source));
+    view.instance().serialized(12, 1, Some(&[3.])).unwrap();
+    assert!(!view.reuse_track_hierarchy(&source));
+    source.instance().play(3.).unwrap();
+    assert!(!reference.reuse_track_hierarchy(&source));
+}
+
+#[test]
+fn track_reuse_preserves_controller_epochs_and_rejects_mixed_ping_pong_spans() {
+    let mut scene = allocate_scene([1, 0, 1, 2, 0], false, |_| true).unwrap();
+    scene.meta[0] = -1;
+    scene.flags[0] = 1;
+    scene.states[3] = 1.;
+    scene.prs[..8].copy_from_slice(&[0., 1., 1., 1., 0., 2., 0., 10.]);
+    scene.prs[8] = -1.;
+    scene.prs[13..18].copy_from_slice(&[1., 0., 2., 0., 10.]);
+    scene.keys = prs::Keys::Wide(vec![0., 1., 2., 3., 0., 0., 10., 3., 4., 5., 0., 0.]);
+    let mut source = SceneColumns { scene };
+    let mut target = source.clone();
+    for t in [1., 6., 13., 23., 6.] {
+        source
+            .instance()
+            .prepare_frame(1, None, &input(t, false))
+            .unwrap();
+        assert_eq!(source.instance().hierarchy().status, 0);
+        target.copy_controller_states_from(&source).unwrap();
+        target
+            .instance()
+            .prepare_frame(1, None, &input(t, true))
+            .unwrap();
+        let mut reference = target.clone();
+        assert_eq!(reference.instance().hierarchy().status, 0);
+        assert!(target.reuse_track_hierarchy(&source));
+        exact(&target.scene.local, &reference.scene.local);
+        exact(&target.scene.graphics, &reference.scene.graphics);
+        exact(&target.scene.states, &reference.scene.states);
+    }
+    source.instance().prs(17, 1, Some(&[3.])).unwrap();
+    source
+        .instance()
+        .prepare_frame(1, None, &input(17., false))
+        .unwrap();
+    assert_eq!(source.instance().hierarchy().status, 0);
+    let mut other = source.clone();
+    other
+        .instance()
+        .prepare_frame(1, None, &input(17., true))
+        .unwrap();
+    assert!(!other.reuse_track_hierarchy(&source));
+}
