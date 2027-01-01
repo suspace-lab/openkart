@@ -1080,15 +1080,21 @@ impl GpuWorld {
         }
         pass.set_bind_group(1, self.parameters.group(), &parameters);
         let geometry = &self.geometries[geometry];
-        match geometry {
+        let (indices, base_vertex) = match geometry {
             GeometryLease::Standard(lease) => {
                 let slices = lease
-                    .slices(world.resource::<MeshAllocator>(), item.first, item.count)
+                    .bindings(
+                        world.resource::<MeshAllocator>(),
+                        item.first,
+                        item.count,
+                        cfg!(target_os = "windows"),
+                    )
                     .map_err(DrawError::RenderCommandFailure)?;
                 pass.set_vertex_buffer(0, slices.vertices);
                 let index_offset = slices.indices.offset();
                 pass.set_index_buffer(slices.indices, index_offset, wgpu::IndexFormat::Uint32);
                 pass.set_bind_group(2, &self.identity_skin, &[]);
+                (slices.draw, slices.base_vertex)
             }
             GeometryLease::Custom(gpu) => {
                 pass.set_vertex_buffer(0, gpu.vertices.slice(..));
@@ -1099,9 +1105,10 @@ impl GpuWorld {
                     pass.set_bind_group(2, &self.identity_skin, &[]);
                 }
                 pass.set_index_buffer(gpu.indices.slice(..), 0, wgpu::IndexFormat::Uint32);
+                (item.first..item.first + item.count, 0)
             }
-        }
-        pass.draw_indexed(item.first..item.first + item.count, 0, 0..1);
+        };
+        pass.draw_indexed(indices, base_vertex, 0..1);
         if matches!(geometry, GeometryLease::Standard(_)) {
             self.encoded_standard_meshes.fetch_add(1, Ordering::Relaxed);
         }

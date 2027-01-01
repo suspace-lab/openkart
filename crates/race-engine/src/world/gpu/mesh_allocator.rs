@@ -137,6 +137,18 @@ impl StaticMeshLease {
         first: u32,
         count: u32,
     ) -> Result<StaticMeshSlices<'a>, &'static str> {
+        self.bindings(allocator, first, count, false)
+    }
+
+    // Tracked passes can reuse the same buffers across adjacent static meshes.
+    // Resolve the live slab every time; a later allocation can replace it.
+    pub(super) fn bindings<'a>(
+        &self,
+        allocator: &'a MeshAllocator,
+        first: u32,
+        count: u32,
+        whole_slab: bool,
+    ) -> Result<StaticMeshSlices<'a>, &'static str> {
         validate_draw_index_range(first, count, self.index_count)?;
         let vertex = allocator
             .mesh_vertex_slice(&self.id())
@@ -144,6 +156,8 @@ impl StaticMeshLease {
         let index = allocator
             .mesh_index_slice(&self.id())
             .ok_or("Native static mesh index allocation missing")?;
+        let vertex_start = vertex.range.start;
+        let index_start = index.range.start;
         let vertex_bytes = allocation_bytes(
             vertex.range,
             self.vertex_count,
@@ -156,14 +170,43 @@ impl StaticMeshLease {
             INDEX_BYTES,
             index.buffer.size(),
         )?;
+        if whole_slab {
+            let (indices, base_vertex) = slab_draw(vertex_start, index_start, first, count)?;
+            return Ok(StaticMeshSlices {
+                vertices: vertex.buffer.slice(..),
+                indices: index.buffer.slice(..),
+                draw: indices,
+                base_vertex,
+            });
+        }
         Ok(StaticMeshSlices {
+            draw: first..first + count,
+            base_vertex: 0,
             vertices: vertex.buffer.slice(vertex_bytes),
             indices: index.buffer.slice(index_bytes),
         })
     }
 }
 
+// Offsets are in elements. The source indices are mesh-local and validated
+// before transfer. Moving the offsets into draw_indexed preserves their order.
+fn slab_draw(
+    vertex: u32,
+    index: u32,
+    first: u32,
+    count: u32,
+) -> Result<(Range<u32>, i32), &'static str> {
+    let start = index.checked_add(first).ok_or("Static mesh index offset")?;
+    let end = start.checked_add(count).ok_or("Static mesh index extent")?;
+    Ok((
+        start..end,
+        i32::try_from(vertex).map_err(|_| "Static mesh base vertex")?,
+    ))
+}
+
 pub(super) struct StaticMeshSlices<'a> {
+    pub(super) draw: Range<u32>,
+    pub(super) base_vertex: i32,
     pub(super) vertices: bevy::render::render_resource::BufferSlice<'a>,
     pub(super) indices: bevy::render::render_resource::BufferSlice<'a>,
 }
@@ -736,6 +779,27 @@ mod tests {
         assert!(allocation_bytes(17..24, 3, 4, 79).is_err());
         assert!(allocation_bytes((u32::MAX - 1)..u32::MAX, 3, 4, u64::MAX).is_err());
         assert!(allocation_bytes(4..8, 1, u64::MAX, u64::MAX).is_err());
+    }
+
+    #[test]
+    fn slab_draw_preserves_partial_mesh_addresses_and_rejects_overflow() {
+        let (indices, base) = slab_draw(17, 24, 3, 3).unwrap();
+        assert_eq!(indices, 27..30);
+        let vb = allocation_bytes(17..21, 3, VERTEX_BYTES, 21 * VERTEX_BYTES).unwrap();
+        let ib = allocation_bytes(24..32, 6, INDEX_BYTES, 32 * INDEX_BYTES).unwrap();
+        for ((i, vertex), index) in [2u64, 0, 1].into_iter().enumerate().zip(indices) {
+            assert_eq!(
+                u64::from(index) * INDEX_BYTES,
+                ib.start + (3 + i as u64) * INDEX_BYTES
+            );
+            assert_eq!(
+                (base as u64 + vertex) * VERTEX_BYTES,
+                vb.start + vertex * VERTEX_BYTES
+            );
+        }
+        assert!(slab_draw(u32::MAX, 0, 0, 3).is_err());
+        assert!(slab_draw(0, u32::MAX, 1, 0).is_err());
+        assert!(slab_draw(0, u32::MAX - 1, 0, 3).is_err());
     }
 
     #[test]
