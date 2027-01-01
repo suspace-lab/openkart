@@ -1,5 +1,6 @@
 """Exercise the no-argument player in an isolated terminal, without opening a race."""
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -113,10 +114,40 @@ try:
         screen("\x1b", "GstormXUN", "F2", "Gstorm 迅")
         screen("\r", "Gstorm 迅", "开始比赛")
         screen("\x1b", "主菜单")
+        saved=json.loads(profile.read_text())
+        assert saved["nickname"]=="青柠 racer" and saved["equipment"]=={"colorId":1,"kartItemId":1602} and saved["kart"]=="GstormXUN"
+        assert json.loads(garage.read_text()) == {}
+        screen("5", "小屋 · 玩家档案")
+        screen("4", "胎印", "红色喷漆")
+        other = Path.cwd() / "other.json"
+        other.write_bytes(profile.read_bytes())
+        config.write_text("profile: other.json\n")
+        screen("0", "卸下全部装备？")
+        screen("y", "修改后自动保存到档案", "卸下全部装备")
+        assert json.loads(profile.read_text())["equipment"] == {"kartItemId": 1602}
+        assert json.loads(other.read_text()) == saved
+        config.write_text("profile: player.json\n")
+        profile.write_bytes(other.read_bytes())
+        screen("\x1b", "小屋 · 玩家档案")
+        screen("4", "胎印", "红色喷漆")
+        # A concurrent edit of the garage changes the joint revision.
+        garage.write_text("{ }")
+        screen("0", "卸下全部装备？")
+        screen("y", "stale_revision", "小屋 · 玩家档案")
+        assert json.loads(profile.read_text()) == saved
+        assert garage.read_text() == "{ }"
+        # Progress must use the same player as the cabin even if another
+        # process switches the YAML reference while this menu is open.
+        pack = hashlib.sha256((Path(sys.argv[2]) / "aaa.pk").read_bytes()).hexdigest()
+        saved["progress"] = {pack: {"story": {"passed": ["extra1:11"]},
+                                    "lessons": {"exams": {}, "school": {}}}}
+        profile.write_text(json.dumps(saved))
+        config.write_text("profile: other.json\n")
+        screen("5", "extra1:11")
+        screen("\x1b", "小屋 · 玩家档案")
+        screen("\x1b", "主菜单")
         os.write(master,b"\x1b")
         assert child.wait(timeout=10)==0
-        saved=json.loads(profile.read_text())
-        assert saved["nickname"]=="青柠 racer" and saved["equipment"]=={"colorId":1} and saved["kart"]=="GstormXUN"
         assert termios.tcgetattr(slave)==before
 finally:
     if child.poll() is None:

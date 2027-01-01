@@ -12,9 +12,12 @@ CLI 自动匹配唯一车辆行号，按包内数据计算配件和等级。预�
 ### 保存新车或临时换车
 
 - 新建档案时先用 --parts top 和 --level max 预检指定车和角色。取成功结果中的 race.profile 整个对象作为 [新建档案](profile.md) 的 DOCUMENT。无需手填等级、技能、研究或配件 ID。仅预览创建不会生成文件。
-- 临时换车会继承原档改装。玩家要求不带旧车性能时用 `openkart run --dry-run --one-shot --client DATA --profile FILE --kart KART --no-inherited-performance`。角色、宠物和外观保留，本局明确指定的装备仍生效。核对 scope.ignoreInheritedPerformance 和 race.profile。不要修改原档。
+- 用 --kart、--kart-item-id 或 --race-equipment 中的 kartItemId 临时换车时，读取目标车自己的改装。--one-shot 仍会加载显式 --profile FILE 对应的车库。车库没有该车时不带入上一辆车的改装。
+- 玩家要求忽略目标车已有性能时用 `openkart run --dry-run --one-shot --client DATA --profile FILE --kart KART --no-inherited-performance`。角色、宠物和外观保留，本局明确指定的装备仍生效。核对 scope.ignoreInheritedPerformance 和 race.profile。不要修改原档。
 
 ### 需要查看装备或兼容性详情时
+
+`tune show` 的 kartItemId 是玩家选择的行号。多辆车可能共用同一份调校表，effectiveKartItemId 只用于查看调校表来源。保存和编译时保留 kartItemId。
 
 按 [目录](catalog.md) 查车型 id 和 kartItemIds。示例中 1603 要替换为选定的行号。
 车模可能指车型或车膜，含义不清先问。没有独立车模槽。
@@ -38,4 +41,8 @@ CLI 自动匹配唯一车辆行号，按包内数据计算配件和等级。预�
 等级预算表取值，保留已有技能和研究，新车从空白开始。其他世代使用各自的装备字段。
 飞宠可能被隐藏，静态截图无法证明动态效果。
 
-修改已有档案时查 `openkart schema --command api.tune.compile`。输入必须包含 schema、profile、kartId、kartItemId 和 changes。生成档案补丁后按 [存档](profile.md) 预览和提交。
+修改已有档案时查 `openkart schema --command api.tune.compile`。输入必须包含 schema、profile、kartId、kartItemId 和 changes。
+
+1. 用 `openkart api profile read` 读取当前档案，保留返回的 profile 和 revision。用 `openkart tune show --section skills --json` 查当前车辆，查看其他档案时加 --profile FILE。
+2. 用 `openkart api tune compile --client DATA --region cn --input REQUEST` 生成补丁。保存完整输出供回放，包括可选的 `kartBindings`。换车或档案未选车时自动读取当前档案的车库。默认车型与显式选车沿用同一份改装，同车型换行号会保留原有配件。指定其他档案时，读档和编译都加 --profile FILE，它优先于 --config YAML。同车且未指定档案或配置时可用内联数据独立编译。未选车且没有启用档案时可以新建改装。
+3. profile 原样传入，kartId 和 kartItemId 指向目标车。仅在 changes 中指定要修改的项目，未指定的等级、研究和技能从目标车读取。按[存档](profile.md)预览，确认修订号与读档时一致后再按授权提交。遇到 stale_revision 重新读档并编译。

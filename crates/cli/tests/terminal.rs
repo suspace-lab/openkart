@@ -602,7 +602,10 @@ fn garage_saves_one_slot_at_a_time_and_resets_only_vehicle_fields_on_swap() {
     let swapped = read();
     assert_eq!(swapped["kart"], "cotton_9th", "{log}");
     assert_eq!(swapped["character"], "dao");
-    assert_eq!(swapped["equipment"], personal);
+    // The menu explicitly pins a row. Stock cars have no garage entry to hold it.
+    let mut stock = personal.clone();
+    stock["kartItemId"] = serde_json::json!(849);
+    assert_eq!(swapped["equipment"], stock);
     assert!(log.contains("Resolved race settings"), "{log}");
     assert_eq!(archive().as_object().unwrap().len(), 1);
     assert_eq!(archive(), initial_archive);
@@ -614,7 +617,8 @@ fn garage_saves_one_slot_at_a_time_and_resets_only_vehicle_fields_on_swap() {
     assert!(log.contains("Wheels  #30"), "{log}");
     run("6\n\n0\ny\nb\nq\n");
     assert_eq!(archive(), serde_json::json!({}));
-    assert_eq!(read()["equipment"], personal);
+    stock["kartItemId"] = eq["kartItemId"].clone();
+    assert_eq!(read()["equipment"], stock);
 }
 
 #[test]
@@ -763,4 +767,191 @@ fn clearing_local_cache_keeps_account_progress_and_garage() {
     assert_eq!(fs::read(&profile).unwrap(), saved);
     assert_eq!(fs::read(&garage).unwrap(), build);
     assert_eq!(fs::read_to_string(config).unwrap(), yaml);
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn garage_edits_preserve_parked_slots_and_selected_row() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let player = home.join("player.json");
+    let garage = home.join("player.json.garage.json");
+    std::fs::write(home.join("session.yaml"), "profile: player.json\n").unwrap();
+    let play = |input| {
+        let out = invoke(home, &["play", "--client", &data], input);
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && !log.contains("openkart:"), "{log}");
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&garage).unwrap()).unwrap()
+    };
+    std::fs::write(
+        &player,
+        r#"{"format":"openkart.profile/1","character":"dao"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &garage,
+        r#"{"GstormXUN":{"equipment":{"kartItemId":1602,"xunParts":{"engine":30,"wheel":30}}}}"#,
+    )
+    .unwrap();
+    let saved = play("6\nGstormXUN\n1\nengine\n1\nb\nq\n");
+    let parts = &saved["GstormXUN"]["equipment"]["xunParts"];
+    assert_eq!(parts["wheel"], 30);
+    assert!(parts["engine"].is_null());
+    std::fs::write(&player,r#"{"format":"openkart.profile/1","character":"dao","kart":"cottonXUN_20year","equipment":{"kartItemId":1604}}"#).unwrap();
+    let saved = play("6\ncottonXUN_20year\n2\n2\nb\nq\n");
+    assert_eq!(saved["cottonXUN_20year"]["equipment"]["kartItemId"], 1604);
+    assert_eq!(
+        saved["cottonXUN_20year"]["equipment"]["xunProgression"]["level"],
+        1
+    );
+    std::fs::write(&player,r#"{"format":"openkart.profile/1","character":"dao","equipment":{"kartItemId":1602,"xunParts":{"wheel":30}}}"#).unwrap();
+    std::fs::write(&garage, "{}").unwrap();
+    let saved = play("6\nGstormXUN\n2\n2\nb\nq\n");
+    assert_eq!(saved.as_object().unwrap().len(), 1);
+    let equipment = &saved["GstormXUN"]["equipment"];
+    assert_eq!(equipment["xunParts"]["wheel"], 30);
+    assert_eq!(equipment["xunProgression"]["level"], 1);
+    std::fs::write(&player,r#"{"format":"openkart.profile/1","character":"dao","kart":"Gstorm 迅","equipment":{"kartItemId":1602,"xunParts":{"wheel":30}}}"#).unwrap();
+    std::fs::write(&garage, "{}").unwrap();
+    let saved = play("5\n2\nGstormXUN\n2\nwaveX\ny\n2\nGstormXUN\ny\nb\nq\n");
+    assert_eq!(saved.as_object().unwrap().len(), 1);
+    assert_eq!(saved["GstormXUN"]["equipment"]["xunParts"]["wheel"], 30);
+    let player: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(player).unwrap()).unwrap();
+    assert_eq!(player["kart"], "GstormXUN");
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn cabin_can_remove_missing_and_named_items_without_touching_the_kart() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let player = home.join("player.json");
+    std::fs::write(home.join("session.yaml"), "profile: player.json\n").unwrap();
+    std::fs::write(&player,r#"{"format":"openkart.profile/1","character":"dao","kart":"GstormXUN","equipment":{"balloonId":65534,"goggleId":"258","petId":"old pet","xunParts":{"wheel":30}}}"#).unwrap();
+    let out = invoke(
+        home,
+        &["play", "--client", &data],
+        "5\n4\n-6\n0\ny\nb\nb\nq\n",
+    );
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success()
+            && log.contains("goggle:258")
+            && log.contains("pet:old pet")
+            && !log.contains("openkart:"),
+        "{log}"
+    );
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(player).unwrap()).unwrap();
+    assert_eq!(saved["equipment"], serde_json::json!({}));
+    let garage: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.join("player.json.garage.json")).unwrap())
+            .unwrap();
+    assert_eq!(garage["GstormXUN"]["equipment"]["xunParts"]["wheel"], 30);
+}
+
+#[test]
+fn compat_v54_history_and_v60_resume_are_isolated_by_profile() {
+    use serde_json::{json, Value};
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let config = home.join("session.yaml");
+    let a = home.join("a.json");
+    let b = home.join("b.json");
+    fs::write(&config, "profile: a.json\n").unwrap();
+    fs::write(home.join("aaa.pk"), "fixture").unwrap();
+    let pack = Sha256::digest(b"fixture");
+    // v5.4 keyed history by the profile (or guest config) and pack.
+    for (file, mission) in [(Some(&b), "chapter1:1"), (None, "chapter1:2")] {
+        let mut key = Sha256::new();
+        key.update([u8::from(file.is_some())]);
+        key.update(file.unwrap_or(&config).as_os_str().as_encoded_bytes());
+        key.update(pack);
+        let old = home
+            .join(".openkart/progress")
+            .join(format!("{:x}", key.finalize()));
+        fs::create_dir_all(&old).unwrap();
+        fs::write(
+            old.join("story-v1.json"),
+            json!({"last":mission,"passed":[mission]}).to_string(),
+        )
+        .unwrap();
+    }
+    fs::write(&a,json!({"format":"openkart.profile/1","progress":{format!("{pack:x}"):{"story":{"last":"extra1:11","passed":[]},"lessons":{"exams":{},"school":{}}}}}).to_string()).unwrap();
+    fs::write(&b, r#"{"format":"openkart.profile/1"}"#).unwrap();
+    let data = home.to_str().unwrap();
+    let play = invoke(home, &["play", "--client", data], "q\n");
+    assert!(play.status.success(), "{play:?}");
+    let cache = fs::read_dir(home.join(".openkart/cache"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(cache.join("last-story.json"), r#""unknown:99""#).unwrap();
+    let history = |args: &[&str]| {
+        let mut flags = vec!["progress", "--client", data, "--story-only", "--json"];
+        flags.extend_from_slice(args);
+        let out = invoke(home, &flags, "");
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(history(&[])["last"], "extra1:11");
+    assert_eq!(
+        history(&["--profile", b.to_str().unwrap()])["last"],
+        "chapter1:1"
+    );
+    assert_eq!(history(&["--no-profile"])["last"], "chapter1:2");
+    assert!(
+        serde_json::from_slice::<Value>(&fs::read(a).unwrap()).unwrap()["progress"]
+            [format!("{pack:x}")]["story"]
+            .get("last")
+            .is_none()
+    );
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn compat_v60_invalid_garage_does_not_block_history_or_course_queries() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let config = home.join("session.yaml");
+    let file = home.join("p.json");
+    let garage = home.join("p.json.garage.json");
+    fs::write(
+        &file,
+        r#"{"format":"openkart.profile/1","kart":"waveX","character":"dao"}"#,
+    )
+    .unwrap();
+    fs::write(&garage, "{").unwrap();
+    fs::write(&config, "profile: p.json\n").unwrap();
+    for args in [
+        vec!["progress", "--story-only", "--json"],
+        vec!["progress", "--json"],
+        vec!["lesson", "--json"],
+        vec!["run", "--story", "list"],
+    ] {
+        let mut flags = args;
+        flags.extend(["--client", &data]);
+        let out = invoke(home, &flags, "");
+        assert!(out.status.success(), "{flags:?} {out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap();
+    }
+    assert!(!invoke(home, &["profile", "show"], "").status.success());
+    fs::write(&config, "profile: other.json\n").unwrap();
+    assert!(!invoke(
+        home,
+        &["profile", "use", "--profile", file.to_str().unwrap()],
+        ""
+    )
+    .status
+    .success());
+    assert_eq!(fs::read_to_string(config).unwrap(), "profile: other.json\n");
+    assert_eq!(fs::read_to_string(garage).unwrap(), "{");
 }

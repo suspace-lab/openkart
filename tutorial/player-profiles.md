@@ -4,7 +4,7 @@
 
 ## Create a driver and try one race
 
-A profile stores the kart ID, driver and rider gear. The garage stores kart appearance and tuning. Start with a
+The YAML config selects the default profile. The profile stores the selected kart, driver, rider gear and progress. Its garage stores plates, parts and upgrades by model. Start with a
 [configured pack](getting-started.md#3-discover-your-local-pack). Use the
 full IDs from the first two commands for KART and DRIVER.
 
@@ -26,8 +26,7 @@ or [tuning](#tune-your-kart).
 
 To switch the default in an existing config, run
 `openkart profile use --profile player.json --dry-run` first. Remove
-`--dry-run` to commit. The CLI validates the file and stores its absolute
-path. Use `openkart profile use --clear` to remove only the reference.
+`--dry-run` to commit. The CLI checks the profile and any existing garage, then stores the profile’s absolute path in YAML. Use `openkart profile use --clear` to remove only the reference.
 Comments and other keys stay intact. For unsupported YAML, edit the
 top-level key manually. Relative paths in YAML start at its directory.
 For a new config, use `openkart config init --client DATA --profile player.json`.
@@ -199,8 +198,7 @@ openkart api config set-profile --config "$CFG" --profile "$PROFILE" --dry-run
 
 Replace `PACK` with your client path. The YAML or JSON input requires
 `region` and one nonempty path (`client` or `content`). Creation protects existing files.
-Only supplied settings are written. Read returns a revision of the original
-bytes without following references. To bind the profile, replace `--dry-run`
+Only supplied settings are written. The config revision covers only the YAML bytes. Reading the config leaves references untouched. The profile revision covers both the profile and its garage. To bind the profile, replace `--dry-run`
 with `--if-revision "$REV"` using the config preview's `revision`. To detach
 it, replace `--profile "$PROFILE"` with `--clear` and preview again.
 
@@ -224,7 +222,7 @@ for file limits, streams and exit codes. Existing commands keep their output for
 
 ## Direct profile edits
 
-Use one existing file or the YAML default. These examples preview an offline
+Select an existing profile explicitly or through YAML. An edit can update both the profile and its garage. These examples preview an offline
 change and an appearance change against an inherited kart.
 
 ```sh
@@ -261,8 +259,15 @@ The player menu and `profile edit` keep a sparse garage beside the profile.
 The default `config.player.json` uses `garage.json`. Other profile paths append
 `.garage.json`. Only models with vehicle changes need entries. When you switch
 back, the model recovers its parts and appearance. Returning it to stock removes
-its entry. The profile selects the kart by ID and keeps rider equipment.
+its entry. The profile keeps the selected stock kart’s explicit row alongside its model ID and rider equipment.
 Both `profile show` and `api profile read` include the selected garage build.
+Use `tune show` for the current kart’s tuning tables. For `tune show`,
+`api profile read` and cross-kart `api tune compile`, `--profile FILE` overrides
+the active profile. Keep the same profile for reading and compilation. Creation
+and patching still require an explicit file.
 The next save moves legacy vehicle equipment into the garage, keeping any
-existing build for the same model. Back up both files to move all builds.
+existing build for the same key. Back up both files to move all builds.
+An unbound player also uses the active garage when compiling a build.
+Replay the complete output of `api tune compile` or the `explanation.patch` object from `profile edit --dry-run --json --explain`. Keep the optional `kartBindings` so legacy names and
+row-only selections continue to identify the same model during replay.
 See [catalog and compilation](../docs/cli/reference.md#local-catalog-and-garage).

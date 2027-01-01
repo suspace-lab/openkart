@@ -42,6 +42,7 @@ fn profile_choice(args: &RunArgs, config: &crate::ResolvedConfig) -> Result<room
             return Err("profile kart and equipment.kartItemId disagree".into());
         }
     }
+    let player = crate::machine::cars::race_player(&player, Some(path), &catalog, &kart, false)?;
     let mut equipment = crate::race_loadout(config, args, &kart, &player, Default::default())?;
     if equipment.uses_explicit_build() && equipment.kart_item_id.is_none() {
         equipment.kart_item_id = Some(crate::kart_row(&mut pack, &kart)?);

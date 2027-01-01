@@ -20,7 +20,7 @@ type Result<T> = std::result::Result<T, Failure>;
 
 #[derive(Debug, Subcommand)]
 pub enum TuneApi {
-    /// Compile openkart.tune-compile/1 to an offline profile patch.
+    /// Compile without writing. Switching karts or resolving an unbound player uses the active garage unless --profile is supplied.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
     Compile {
         #[command(flatten)]
@@ -28,11 +28,17 @@ pub enum TuneApi {
         /// JSON file or - for bounded stdin.
         #[arg(long, value_name = "FILE")]
         input: PathBuf,
+        #[command(flatten)]
+        source: super::ProfileSource,
     },
 }
 pub(super) fn execute(command: TuneApi) -> Result<Value> {
     match command {
-        TuneApi::Compile { pack, input } => compile::execute(pack, &input),
+        TuneApi::Compile {
+            pack,
+            input,
+            source,
+        } => compile::execute(pack, &input, source),
     }
 }
 
@@ -133,7 +139,7 @@ pub struct EditArgs {
     exceed: Option<String>,
     #[command(flatten)]
     options: Update,
-    /// Include resolved context and patch.
+    /// Include resolved context and the full replayable patch. Preserve any kartBindings.
     #[arg(long)]
     explain: bool,
     /// Emit the file-change protocol.
@@ -406,6 +412,7 @@ impl EditArgs {
         pack: &mut RacePack,
         cat: &Catalog,
         p: &Profile,
+        garage: &mut files::cars::Snapshot,
         cfg: Option<&ResolvedConfig>,
     ) -> Result<(String, u16)> {
         let row = self.kart_item_id.or_else(|| {
@@ -471,6 +478,9 @@ impl EditArgs {
             self.kart_id.is_some(),
             "--kart-id",
         )?;
+        if self.switch() || self.performance() {
+            garage.bind_target(cat, &id)?;
+        }
         let choices = rows
             .iter()
             .filter(|r| {
@@ -484,6 +494,10 @@ impl EditArgs {
                 name: r.title.clone(),
             })
             .collect::<Vec<_>>();
+        let row = match row {
+            None => garage.target(p, &id)?.equipment.kart_item_id,
+            other => other,
+        };
         let row = match (row, choices.as_slice()) {
             (Some(r), _) => r,
             (_, [one]) => one.id.parse().map_err(|_| compile::invalid())?,
@@ -614,7 +628,12 @@ fn direct(args: &EditArgs) -> Result<Patch> {
 pub(crate) fn edit(config: Option<&Path>, args: EditArgs) -> Result<()> {
     let mut patch = direct(&args)?;
     let vehicle = args.switch() || args.performance() || args.appearance_requested();
-    let uses_pack = vehicle || args.character.is_some() || args.character_id.is_some();
+    // A model-only menu switch can leave a multi-row destination unpinned.
+    // Use the pack to identify the outgoing car without selecting a tuning row.
+    let model_switch =
+        args.client.is_some() && patch.model().is_some() && !patch.contains("equipment.kartItemId");
+    let uses_pack =
+        vehicle || model_switch || args.character.is_some() || args.character_id.is_some();
     if !uses_pack
         && (patch.empty()
             || args.client.is_some()
@@ -652,7 +671,7 @@ pub(crate) fn edit(config: Option<&Path>, args: EditArgs) -> Result<()> {
         .ok_or_else(config_error)?;
     let path = std::path::absolute(target).map_err(|_| config_error())?;
     let bytes = files::input(&path, "--profile", None)?;
-    let garage = files::cars::Snapshot::open(&path)?;
+    let mut garage = files::cars::Snapshot::open(&path)?;
     let revision = garage.revision(&bytes);
     if args
         .options
@@ -662,7 +681,7 @@ pub(crate) fn edit(config: Option<&Path>, args: EditArgs) -> Result<()> {
     {
         return Err(files::conflict());
     }
-    let before = garage.resolve(documents::profile(&bytes, "--profile")?)?;
+    let mut before = garage.resolve(documents::profile(&bytes, "--profile")?)?;
     if vehicle
         && !args.switch()
         && before.kart.is_none()
@@ -670,6 +689,11 @@ pub(crate) fn edit(config: Option<&Path>, args: EditArgs) -> Result<()> {
         && cfg.is_none()
     {
         cfg = Some(load_cfg()?);
+    }
+    if !uses_pack {
+        if let Some(id) = patch.model() {
+            garage.match_id(&mut before, id)?;
+        }
     }
     let mut context = json!({});
     let mut planned = None;
@@ -715,11 +739,25 @@ pub(crate) fn edit(config: Option<&Path>, args: EditArgs) -> Result<()> {
             patch.add("character", Some(json!(id)))?;
             patch.add("equipment.characterId", None)?;
         }
+        if model_switch {
+            pick(
+                cat.entries(AssetKind::Kart),
+                patch.model().unwrap(),
+                true,
+                "--kart-id",
+            )?;
+        }
+        if vehicle || model_switch {
+            garage.bind(&mut before, &cat)?;
+            if let Some(target) = patch.model() {
+                garage.bind_target(&cat, target)?;
+            }
+        }
         if vehicle {
             if patch.contains("kart") || patch.contains("equipment.kartItemId") {
                 return Err(Failure::usage("Use the kart selectors for garage changes"));
             }
-            let (id, row) = args.vehicle(&mut pack, &cat, &before, cfg.as_ref())?;
+            let (id, row) = args.vehicle(&mut pack, &cat, &before, &mut garage, cfg.as_ref())?;
             let t = catalog::tuning(&mut pack, &cat, &id, row)?;
             context["kartId"] = json!(id);
             context["kartItemId"] = json!(row);
@@ -731,29 +769,22 @@ pub(crate) fn edit(config: Option<&Path>, args: EditArgs) -> Result<()> {
                 args.cosmetics(&mut pack, &t, &mut patch)?;
             }
             // Resolve a new kart before applying explicit part/appearance overrides.
-            let base = if args.switch() && before.kart.as_ref() != Some(&id) {
-                garage.select(&before, Some(id.clone()), Some(row))?
+            let base = if args.switch() || args.performance() {
+                garage.target(&before, &id)?
             } else {
                 before.clone()
             };
             args.intent(&t)?.apply(&base, &t, &mut patch)?;
-            let (doc, after) = patch.finish_selected(&before, Some(&garage))?;
-            planned = Some(doc);
-            compile::verify(&mut pack, &id, row, &after, &t)?;
+            let plan = patch.finish_selected(&before, Some(&garage))?;
+            compile::verify(&mut pack, &id, row, &plan.1, &t)?;
+            planned = Some(plan);
         }
     }
-    let doc = match planned {
+    let (doc, after, changes) = match planned {
         Some(doc) => doc,
-        None => patch.finish_selected(&before, Some(&garage))?.0,
+        None => patch.finish_selected(&before, Some(&garage))?,
     };
-    let mut result = files::update(
-        path,
-        files::Edit::Inline(doc.to_string().into_bytes()),
-        Update {
-            if_revision: Some(revision),
-            dry_run: args.options.dry_run,
-        },
-    )?;
+    let mut result = garage.save(&path, Some(bytes), &after, changes, args.options.dry_run)?;
     if uses_pack {
         result["validation"] = json!("catalog");
     }

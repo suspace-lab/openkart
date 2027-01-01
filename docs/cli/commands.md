@@ -316,7 +316,7 @@ Inspect one section for an exact model and row
 
 ## `openkart api tune compile`
 
-Compile openkart.tune-compile/1 to an offline profile patch
+Compile without writing. Switching karts or resolving an unbound player uses the active garage unless --profile is supplied
 
 **Usage:** `openkart api tune compile [OPTIONS] --region <REGION> --input <FILE>`
 
@@ -329,6 +329,8 @@ Compile openkart.tune-compile/1 to an offline profile patch
   Possible values: `cn`, `kr`, `tw`, `en`, `zz`
 
 * `--input <FILE>` — JSON file or - for bounded stdin
+* `--profile <FILE>` — Override the active profile and its garage. Takes priority over --config
+* `--config <FILE>` — YAML selecting the active profile. Defaults to OPENKART_CONFIG or ~/.openkart/config.yaml
 * `--json` — Emit one JSON value (default)
 * `--non-interactive` — Never prompt (always enabled)
 * `-h`, `--help` — Print help
@@ -396,13 +398,14 @@ Change only the top-level profile reference in existing YAML
 
 ## `openkart api profile read`
 
-Read a profile and its revision offline
+Read the active or specified profile, its selected garage build and revision
 
-**Usage:** `openkart api profile read [OPTIONS] --profile <FILE>`
+**Usage:** `openkart api profile read [OPTIONS]`
 
 ### Options
 
-* `--profile <FILE>` — Existing profile JSON file
+* `--profile <FILE>` — Override the active profile and its garage. Takes priority over --config
+* `--config <FILE>` — YAML selecting the active profile. Defaults to OPENKART_CONFIG or ~/.openkart/config.yaml
 * `--json` — Emit one JSON value (default)
 * `--non-interactive` — Never prompt (always enabled)
 * `-h`, `--help` — Print help
@@ -509,7 +512,7 @@ Guided terminal launcher. Print each generated command before executing it
 ### Options
 
 * `--client <CLIENT>` — Use this Data directory for this session without saving it
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart progress`
@@ -521,12 +524,12 @@ Inspect local lesson and story progress without starting a race
 ### Options
 
 * `--client <CLIENT>` — Local Data directory
-* `--profile <PROFILE>` — Override the rider profile used for progress
-* `--no-profile` — Use progress scoped to the configuration instead of a rider
+* `--profile <PROFILE>` — Read passes and resume history for this player without loading the garage
+* `--no-profile` — Read guest progress and resume history for this configuration and pack
 * `--story-only` — Read only story history, without opening the lesson catalog
 * `--last-race` — Read the last remembered local race selection
 * `--json` — Emit structured data for terminal clients
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart lesson`
@@ -542,12 +545,12 @@ List or play a local license exam or driving school lesson
 ### Options
 
 * `--client <CLIENT>` — Local Data directory containing aaa.pk
-* `--profile <PROFILE>` — Use this local rider profile for course progress and default IDs
+* `--profile <PROFILE>` — Use this player for course progress and default IDs. The garage is not required
 * `--kart <KART>` — Exact kart ID
 * `--character <CHARACTER>` — Exact character ID
 * `--check` — Prepare the selected lesson without opening a window or saving progress
 * `--json` — List course IDs, support and completion times as JSON
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart replay play`
@@ -581,7 +584,7 @@ Play, pause, scrub and switch riders
 
   Possible values: `on`, `off`
 
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart run`
@@ -605,7 +608,7 @@ Run a race from the local pack
 * `--story-idle` — Observe a natural story result with no input
 * `--one-shot` — Use built-in settings and explicit race options. Requires --client or --content. Skip YAML, default profile, remembered choices, ghosts and PBs. Only use explicitly requested --profile or --record files
 * `--plan <PLAN>` — Use --plan FILE (or - for piped JSON, 1 MiB) with --client or --content. No config, ghosts or PBs
-* `--profile <PROFILE>` — Use this player profile instead of the configured profile. Swapping karts retains upgrades unless --no-inherited-performance is set
+* `--profile <PROFILE>` — Use this profile and its garage, including with --one-shot. Model and row selectors load the destination kart’s own upgrades
 * `--no-profile` — Ignore the configured profile
 * `--no-loadout-defaults` — Ignore YAML loadout.default and loadout.byKart
 * `--no-inherited-performance` — Ignore inherited kart upgrades for this race. Keep the driver, pets and cosmetics. Explicit race equipment still applies
@@ -659,7 +662,7 @@ Run a race from the local pack
 * `--color <COLOR>` — Kart and rider paint ID, localized name or keyword
 * `--plate <PLATE>` — Plate ID, localized name or keyword
 * `--decal <DECAL>` — Kart decal ID, localized name or keyword
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ### Run constraints
@@ -728,7 +731,7 @@ Preflight and print one plain-text token on stdout. Pass it directly to share de
 * `--story-drive` — Drive a local story test with steering inputs. Never writes competitive records
 * `--story-idle` — Observe a natural story result with no input
 * `--one-shot` — Use built-in settings and explicit race options. Requires --client or --content. Skip YAML, default profile, remembered choices, ghosts and PBs. Only use explicitly requested --profile or --record files
-* `--profile <PROFILE>` — Use this player profile instead of the configured profile. Swapping karts retains upgrades unless --no-inherited-performance is set
+* `--profile <PROFILE>` — Use this profile and its garage, including with --one-shot. Model and row selectors load the destination kart’s own upgrades
 * `--no-profile` — Ignore the configured profile
 * `--no-loadout-defaults` — Ignore YAML loadout.default and loadout.byKart
 * `--no-inherited-performance` — Ignore inherited kart upgrades for this race. Keep the driver, pets and cosmetics. Explicit race equipment still applies
@@ -774,7 +777,7 @@ Preflight and print one plain-text token on stdout. Pass it directly to share de
 * `--color <COLOR>` — Kart and rider paint ID, localized name or keyword
 * `--plate <PLATE>` — Plate ID, localized name or keyword
 * `--decal <DECAL>` — Kart decal ID, localized name or keyword
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart share decode`
@@ -789,7 +792,7 @@ Decode a plain-text token offline and print the race specification as JSON
 
 ### Options
 
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart session`
@@ -837,7 +840,7 @@ Run a race with events, GPU preview or explicit desktop control
 * `--story-drive` — Drive a local story test with steering inputs. Never writes competitive records
 * `--story-idle` — Observe a natural story result with no input
 * `--one-shot` — Use built-in settings and explicit race options. Requires --client or --content. Skip YAML, default profile, remembered choices, ghosts and PBs. Only use explicitly requested --profile or --record files
-* `--profile <PROFILE>` — Use this player profile instead of the configured profile. Swapping karts retains upgrades unless --no-inherited-performance is set
+* `--profile <PROFILE>` — Use this profile and its garage, including with --one-shot. Model and row selectors load the destination kart’s own upgrades
 * `--no-profile` — Ignore the configured profile
 * `--no-loadout-defaults` — Ignore YAML loadout.default and loadout.byKart
 * `--no-inherited-performance` — Ignore inherited kart upgrades for this race. Keep the driver, pets and cosmetics. Explicit race equipment still applies
@@ -890,7 +893,7 @@ Run a race with events, GPU preview or explicit desktop control
 * `--color <COLOR>` — Kart and rider paint ID, localized name or keyword
 * `--plate <PLATE>` — Plate ID, localized name or keyword
 * `--decal <DECAL>` — Kart decal ID, localized name or keyword
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart tune show`
@@ -908,14 +911,15 @@ Inspect local tuning keys, levels, slot locks and part choices
 
 * `--client <CLIENT>` — Local Data directory containing aaa.pk
 * `--region <REGION>` — Resource locale for names and item lookup
+* `--profile <FILE>` — Use this profile and its garage instead of the configured profile
 * `--kart <KART>` — Kart model to inspect
 * `--kart-item-id <KART_ITEM_ID>` — Disambiguate models with multiple catalog rows
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart profile edit`
 
-Edit a profile in one transaction, optionally previewing the changes
+Edit the player and garage. Use --dry-run to preview both files
 
 **Usage:** `openkart profile edit [OPTIONS]`
 
@@ -962,10 +966,10 @@ Edit a profile in one transaction, optionally previewing the changes
 
 * `--if-revision <REV>` — Require this exact revision, even for a no-op
 * `--dry-run` — Plan without writing or locking
-* `--explain` — Include resolved context and patch
+* `--explain` — Include resolved context and the full replayable patch. Preserve any kartBindings
 * `--json` — Emit the file-change protocol
 * `--non-interactive` — Always enabled
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart profile use`
@@ -979,7 +983,7 @@ Set or clear the default profile in an existing YAML file
 * `--profile <PROFILE>` — Existing profile file
 * `--clear` — Remove the default reference
 * `--dry-run` — Show the target without writing
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart profile init`
@@ -998,7 +1002,7 @@ Create a partial profile, optionally importing a legacy selection
 * `--kart <KART>` — Kart model ID to store
 * `--character <CHARACTER>` — Character model ID to store
 * `--race-equipment <RACE_EQUIPMENT>` — JSON file containing the equipment object to import
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart profile show`
@@ -1013,7 +1017,7 @@ Display a file or the configured profile
 
 ### Options
 
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart list tracks`
@@ -1029,7 +1033,7 @@ List available tracks
 * `--search <QUERY>` — Search IDs and names in character order, ignoring case and separators
 * `--json` — Print machine-readable JSON
 * `--region <REGION>` — Pack resource locale (auto, cn, kr, tw, en, zz)
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart list karts`
@@ -1045,7 +1049,7 @@ List available karts
 * `--search <QUERY>` — Search IDs and names in character order, ignoring case and separators
 * `--json` — Print machine-readable JSON
 * `--region <REGION>` — Pack resource locale (auto, cn, kr, tw, en, zz)
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart list characters`
@@ -1061,7 +1065,7 @@ List available characters
 * `--search <QUERY>` — Search IDs and names in character order, ignoring case and separators
 * `--json` — Print machine-readable JSON
 * `--region <REGION>` — Pack resource locale (auto, cn, kr, tw, en, zz)
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart list equipment`
@@ -1078,7 +1082,7 @@ List records in an original ItemTable equipment category
 * `--search <QUERY>` — Search IDs and names in character order, ignoring case and separators
 * `--json` — Print machine-readable JSON
 * `--region <REGION>` — Pack resource locale (auto, cn, kr, tw, en, zz)
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart config set`
@@ -1095,7 +1099,7 @@ Apply multiple settings atomically
 * `--json` — Print the configuration change as JSON
 * `--if-revision <REV>` — Require this exact revision, even for a no-op
 * `--dry-run` — Plan without writing or locking
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart config init`
@@ -1121,7 +1125,7 @@ Write a new config file (creates parent directories)
 * `--height <N>` — Default window height in logical pixels
 * `--fullscreen` — Start the desktop window in fullscreen
 * `--antialiasing <MODE>` — Default antialiasing mode (off, fxaa, smaa)
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart config show`
@@ -1132,7 +1136,7 @@ Print the effective config path and resolved values
 
 ### Options
 
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
 ## `openkart config path`
@@ -1143,5 +1147,5 @@ Print the active config file path
 
 ### Options
 
-* `--config <PATH>` — YAML config for player commands and api config
+* `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help

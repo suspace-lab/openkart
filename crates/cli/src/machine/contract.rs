@@ -93,6 +93,7 @@ pub(super) fn patch() -> Value {
     json!({"type":"object","required":["schema","set","unset"],"additionalProperties":false,
         "anyOf":[{"properties":{"set":{"minProperties":1}}},{"properties":{"unset":{"minItems":1}}}],
         "properties":{"schema":{"const":"openkart.profile-patch/1"},
+        "kartBindings":{"type":"object","description":"Exact legacy garage keys mapped to catalog model IDs. Preserve this field when replaying generated patches.","additionalProperties":{"type":"string","minLength":1}},
         "set":{"type":"object","additionalProperties":false,"properties":fields},
         "unset":{"type":"array","uniqueItems":true,"items":{"enum":keys}}}})
 }
@@ -214,9 +215,9 @@ pub(super) fn describe(path: &str, result: &mut Value) {
     let create = path.ends_with(".create");
     let mut reads = if create { vec![] } else { vec![resource] };
     if path == "api.config.set-profile" {
-        reads.push("profile");
+        reads.extend(["profile", "garage"]);
         result["exactlyOne"] = json!(["--profile", "--clear"]);
-        result["conditionalReads"] = json!({"profile":"--profile"});
+        result["conditionalReads"] = json!({"profile":"--profile","garage":"--profile"});
     } else if !read {
         reads.push("input");
         result["stdin"] = json!({"flag":"--input","value":"-","maxBytes":LIMIT,"terminal":false});
@@ -247,6 +248,10 @@ pub(super) fn describe(path: &str, result: &mut Value) {
     }
     if !config_file {
         reads.push("garage");
+        if read {
+            reads.push("config");
+            result["conditionalReads"] = json!({"config":"when --profile is omitted"});
+        }
     }
     result["effects"] = json!({"reads":reads,"writes":if read {vec![]} else if config_file {vec![resource]} else {vec![resource,"garage"]},"dryRunWrites":[]});
     result["maxFileBytes"] = json!(LIMIT);
@@ -289,7 +294,10 @@ fn pack_command(path: &str, result: &mut Value) {
     result["needsPack"] = json!(true);
     result["effects"] = json!({"reads":["pack"],"writes":[],"dryRunWrites":[]});
     if path == "api.tune.compile" {
-        result["effects"]["reads"] = json!(["input", "pack"]);
+        result["effects"]["reads"] = json!(["input", "pack", "profile", "garage", "config"]);
+        let lookup = "switching karts, unbound profile or explicit --profile or --config";
+        result["conditionalReads"] = json!({"profile":lookup,"garage":lookup,
+            "config":"without --profile when switching karts, resolving an unbound profile or using --config"});
         result["stdin"] = json!({"flag":"--input","value":"-","maxBytes":LIMIT,"terminal":false});
         result["inputFormat"] = json!("json");
         let id = integer(u16::MAX.into());

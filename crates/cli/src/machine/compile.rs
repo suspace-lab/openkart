@@ -39,6 +39,9 @@ impl Patch {
     pub fn contains(&self, key: &str) -> bool {
         self.0.contains_key(key)
     }
+    pub fn model(&self) -> Option<&str> {
+        self.0.get("kart")?.as_ref()?.as_str()
+    }
     pub fn empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -64,12 +67,13 @@ impl Patch {
     }
     pub fn finish(&self, before: &Profile) -> Result<(Value, Profile)> {
         self.finish_selected(before, None)
+            .map(|(doc, after, _)| (doc, after))
     }
     pub fn finish_selected(
         &self,
         before: &Profile,
         garage: Option<&files::cars::Snapshot>,
-    ) -> Result<(Value, Profile)> {
+    ) -> Result<(Value, Profile, Vec<Value>)> {
         let mut set = json!({});
         let mut unset = vec![];
         for (k, v) in &self.0 {
@@ -79,13 +83,16 @@ impl Patch {
                 unset.push(k);
             }
         }
-        let patch = json!({"schema":"openkart.profile-patch/1","set":set,"unset":unset});
+        let mut patch = json!({"schema":"openkart.profile-patch/1","set":set,"unset":unset});
+        if let Some(g) = garage.filter(|g| !g.bindings.is_empty()) {
+            patch["kartBindings"] = json!(g.bindings);
+        }
         let bytes = serde_json::to_vec(&patch).unwrap();
         if bytes.len() > files::LIMIT {
             return Err(documents::invalid("--input"));
         }
-        let (after, _) = documents::apply_selected(before, &bytes, garage)?;
-        Ok((patch, after))
+        let (after, changes) = documents::apply_selected(before, &bytes, garage)?;
+        Ok((patch, after, changes))
     }
 }
 
@@ -306,7 +313,11 @@ struct Request {
     changes: Value,
 }
 
-pub(super) fn execute(source: catalog::Pack, input: &Path) -> Result<Value> {
+pub(super) fn execute(
+    source: catalog::Pack,
+    input: &Path,
+    source_profile: super::ProfileSource,
+) -> Result<Value> {
     let bytes = files::input(input, "--input", None)?;
     let req: Request = documents::strict_json(&bytes, "--input").map_err(|mut error| {
         error.message = "Expected openkart.tune-compile/1 JSON with schema, profile, kartId, kartItemId and changes. See openkart schema --command api.tune.compile".into();
@@ -334,16 +345,46 @@ pub(super) fn execute(source: catalog::Pack, input: &Path) -> Result<Value> {
         }
     }
     let intent: Intent = serde_json::from_value(req.changes).map_err(|_| bad())?;
-    let before = documents::profile(req.profile.to_string().as_bytes(), "--input")?;
+    let mut before = documents::profile(req.profile.to_string().as_bytes(), "--input")?;
     let (mut pack, cat) = source.open()?;
+    let same = files::cars::model(&cat, &before).as_ref() == Some(&req.kart_id);
+    let unbound = before.kart.is_none() && before.equipment.kart_item_id.is_none();
+    let explicit = source_profile.profile.is_some() || source_profile.config_path.is_some();
+    let path = if explicit || !same {
+        match source_profile.resolve() {
+            Ok(path) => Some(path),
+            Err(e) if unbound && !explicit && e.code == "not_found" => None,
+            Err(e) => return Err(e),
+        }
+    } else {
+        None
+    };
+    let mut garage = if let Some(path) = path {
+        let bytes = files::input(&path, "--profile", None)?;
+        let garage = files::cars::Snapshot::open(&path)?;
+        if garage.resolve(documents::profile(&bytes, "--profile")?)? != before {
+            return Err(Failure::new(
+                5,
+                "stale_revision",
+                "Read the profile again before compiling",
+                Some("--profile"),
+            ));
+        }
+        garage
+    } else {
+        files::cars::Snapshot::default()
+    };
+    garage.bind(&mut before, &cat)?;
+    garage.bind_target(&cat, &req.kart_id)?;
+    let base = garage.target(&before, &req.kart_id)?;
     let t = catalog::tuning(&mut pack, &cat, &req.kart_id, req.kart_item_id)?;
     let mut patch = Patch::default();
-    intent.apply(&before, &t, &mut patch)?;
+    intent.apply(&base, &t, &mut patch)?;
     if patch.empty() {
         return Err(bad());
     }
     patch.vehicle(&req.kart_id, Some(req.kart_item_id))?;
-    let (doc, after) = patch.finish(&before)?;
+    let (doc, after, _) = patch.finish_selected(&before, Some(&garage))?;
     verify(&mut pack, &req.kart_id, req.kart_item_id, &after, &t)?;
     Ok(doc)
 }

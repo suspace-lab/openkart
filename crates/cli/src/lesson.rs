@@ -15,7 +15,7 @@ pub struct Args {
     /// Local Data directory containing aaa.pk.
     #[arg(long)]
     client: Option<PathBuf>,
-    /// Use this local rider profile for course progress and default IDs.
+    /// Use this player for course progress and default IDs. The garage is not required.
     #[arg(long)]
     profile: Option<PathBuf>,
     /// Exact kart ID.
@@ -167,7 +167,7 @@ pub(super) fn run(config_path: Option<&Path>, args: Args) -> Result<(), String> 
             crate::player_text("unavailable")
         ));
     }
-    let rider = profile.map(Profile::load).transpose()?;
+    let rider = profile.map(Profile::read_player).transpose()?;
     let kart = args
         .kart
         .or_else(|| course.school_kart.clone())

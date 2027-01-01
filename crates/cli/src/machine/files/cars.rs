@@ -1,7 +1,9 @@
 //! The on-disk profile selects the car. Only the garage stores its build.
 //! Runtime and API consumers see a resolved selection, including legacy saves.
 use super::{check, documents, input, Failure, FileChange, Result};
-use crate::{selection::stock_vehicle, Profile, RaceEquipmentSelection};
+use crate::{
+    selection::stock_vehicle, AssetKind, Catalog, EquipmentItem, Profile, RaceEquipmentSelection,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -92,11 +94,47 @@ pub(crate) fn cars(profile: &Path) -> std::result::Result<Cars, String> {
         .map_err(|e| format!("{}: {}", location(profile).display(), e.message))
 }
 
-pub(crate) fn for_kart(profile: &Path, id: &str) -> std::result::Result<Build, String> {
-    let mut build = cars(profile)?.remove(id).unwrap_or_default();
-    build.equipment.color_id = None;
-    build.equipment.skid_mark_id = None;
-    Ok(build)
+// Race selectors have already been resolved to a canonical model by the catalog.
+// Share codes are self-contained and must never consult a local garage.
+pub(crate) fn race_player(
+    profile: &Profile,
+    path: Option<&Path>,
+    catalog: &Catalog,
+    id: &str,
+    explicit: bool,
+) -> std::result::Result<Profile, String> {
+    let Some(path) = path else {
+        return Ok(profile.clone());
+    };
+    let mut garage = Snapshot::open(path).map_err(|e| e.message)?;
+    let mut player = profile.clone();
+    garage.bind(&mut player, catalog).map_err(|e| e.message)?;
+    garage.bind_target(catalog, id).map_err(|e| e.message)?;
+    if !explicit && player.kart.is_none() && !garage.entries.contains_key(id) {
+        return Ok(player);
+    }
+    garage.target(&player, id).map_err(|e| e.message)
+}
+
+fn select_vehicle(
+    profile: &Profile,
+    garage: Option<&Snapshot>,
+    id: Option<String>,
+    row: Option<u16>,
+) -> Result<Profile> {
+    let mut selected = driver(profile)?;
+    selected.kart = id;
+    selected.equipment.kart_item_id = row;
+    if let Some(build) = garage.and_then(|g| g.entries.get(&key(&selected))) {
+        let mut vehicle = build.equipment.clone();
+        // A parked car never changes the rider's paint or tire marks.
+        vehicle.color_id = None;
+        vehicle.skid_mark_id = None;
+        selected.equipment = selected.equipment.overlay(vehicle);
+        selected.stock_exceed = build.stock_exceed;
+        selected.equipment.kart_item_id = row.or(selected.equipment.kart_item_id);
+    }
+    Ok(selected)
 }
 
 // Older partial profiles may select by catalog row alone or inherit the
@@ -127,10 +165,25 @@ fn revision(profile: &[u8], garage: Option<&[u8]>) -> String {
     }
 }
 
+// Resolve the selector without a fuzzy search. An unbound profile must never
+// acquire the parked car's identity just because it is the config default.
+pub(crate) fn model(catalog: &crate::Catalog, profile: &Profile) -> Option<String> {
+    use crate::{AssetKind::Kart, EquipmentItem};
+    match &profile.kart {
+        Some(name) => catalog.resolve(Kart, name).ok(),
+        None => catalog
+            .resolve_item(Kart, &EquipmentItem::Id(profile.equipment.kart_item_id?))
+            .ok(),
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct Snapshot {
     path: PathBuf,
     bytes: Option<Vec<u8>>,
     entries: Cars,
+    pub(in crate::machine) bindings: BTreeMap<String, String>,
+    renamed: bool,
 }
 
 impl Snapshot {
@@ -141,6 +194,7 @@ impl Snapshot {
             path,
             bytes,
             entries,
+            ..Default::default()
         })
     }
 
@@ -172,13 +226,160 @@ impl Snapshot {
         id: Option<String>,
         row: Option<u16>,
     ) -> Result<Profile> {
-        let mut selected = driver(profile)?;
-        selected.kart = id;
-        selected.equipment.kart_item_id = row;
-        self.resolve(selected)
+        select_vehicle(profile, Some(self), id, row)
     }
 
-    pub(super) fn save(
+    pub(crate) fn target(&self, profile: &Profile, id: &str) -> Result<Profile> {
+        if profile.kart.as_deref() == Some(id) {
+            Ok(profile.clone())
+        } else {
+            self.select(profile, Some(id.to_owned()), None)
+        }
+    }
+
+    // Record catalog-proven identities so offline patch replay performs the
+    // same migration. Never merge different builds by overwriting one.
+    fn rename(&mut self, from: &str, to: &str) -> Result<()> {
+        if from == to {
+            return Ok(());
+        }
+        if let Some(build) = self.entries.remove(from) {
+            if self
+                .entries
+                .get(to)
+                .is_some_and(|existing| existing != &build)
+            {
+                return Err(Failure::usage(
+                    "Conflicting garage builds for the same kart",
+                ));
+            }
+            self.entries.insert(to.to_owned(), build);
+            self.renamed = true;
+        }
+        self.bindings.insert(from.to_owned(), to.to_owned());
+        Ok(())
+    }
+
+    fn bind_player(&mut self, profile: &mut Profile, id: String) -> Result<()> {
+        let old = key(profile);
+        let build = Build::extract(profile)?;
+        self.rename(&old, &id)?;
+        if let (Some(existing), Some(inline)) = (self.entries.get(&id), build) {
+            let mut vehicle = existing.clone();
+            vehicle.equipment.color_id = None;
+            vehicle.equipment.skid_mark_id = None;
+            if inline != vehicle {
+                return Err(Failure::usage(
+                    "Conflicting garage builds for the same kart",
+                ));
+            }
+        }
+        profile.kart = Some(id);
+        *profile = self.resolve(profile.clone())?;
+        Ok(())
+    }
+
+    pub(in crate::machine) fn bind(
+        &mut self,
+        profile: &mut Profile,
+        catalog: &Catalog,
+    ) -> Result<()> {
+        if let Some(id) = model(catalog, profile) {
+            self.bind_target(catalog, &id)?;
+            self.bind_player(profile, id)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::machine) fn bind_target(&mut self, catalog: &Catalog, id: &str) -> Result<()> {
+        let mut aliases = Vec::new();
+        for name in self.entries.keys() {
+            if name == id || name == "@default" {
+                continue;
+            }
+            let resolved =
+                if let Some(row) = name.strip_prefix("@row:").and_then(|r| r.parse().ok()) {
+                    catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Id(row))
+                } else {
+                    catalog.resolve(AssetKind::Kart, name)
+                };
+            if resolved.as_deref() == Ok(id) {
+                aliases.push(name.clone());
+            }
+        }
+        for alias in aliases {
+            self.rename(&alias, id)?;
+        }
+        Ok(())
+    }
+
+    // Offline raw selectors can still match an ID case-insensitively.
+    // Display names and row-only keys require a catalog or a generated binding.
+    pub(in crate::machine) fn match_id(&mut self, player: &mut Profile, id: &str) -> Result<()> {
+        if id.starts_with('@') {
+            return Ok(());
+        }
+        let names = self
+            .entries
+            .keys()
+            .filter(|k| k.eq_ignore_ascii_case(id) && k.as_str() != id)
+            .cloned()
+            .collect::<Vec<_>>();
+        for name in names {
+            self.rename(&name, id)?;
+        }
+        if player
+            .kart
+            .as_ref()
+            .is_some_and(|old| old.eq_ignore_ascii_case(id))
+        {
+            self.bind_player(player, id.to_owned())?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::machine) fn replay_bindings(
+        &mut self,
+        player: &mut Profile,
+        target: Option<&str>,
+        bindings: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        if bindings.is_empty() {
+            if let Some(id) = target {
+                self.match_id(player, id)?;
+            }
+            return Ok(());
+        }
+        let current = key(player);
+        let selected = bindings
+            .get(&current)
+            .map(String::as_str)
+            .unwrap_or(&current);
+        for (from, to) in bindings {
+            if from == "@default"
+                || to.is_empty()
+                || to.starts_with('@')
+                || bindings.contains_key(to)
+                || (to != selected && Some(to.as_str()) != target)
+            {
+                return Err(documents::invalid("--input"));
+            }
+            if from != &current {
+                if !self.entries.contains_key(from) {
+                    return Err(super::conflict());
+                }
+                self.rename(from, to)?;
+            }
+        }
+        if let Some(id) = bindings.get(&current) {
+            self.bind_player(player, id.clone())?;
+        } else if bindings.values().any(|v| v == &current) {
+            *player = self.resolve(player.clone())?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::machine) fn save(
         self,
         path: &Path,
         before: Option<Vec<u8>>,
@@ -193,22 +394,26 @@ impl Snapshot {
             .transpose()?;
         // A legacy build is imported exactly once, on the first successful save.
         if let Some(old) = &raw {
-            if let Some(build) = Build::extract(old)? {
-                entries.entry(key(old)).or_insert(build);
+            let old_key = key(old);
+            let id = self.bindings.get(&old_key).unwrap_or(&old_key);
+            if let Some(build) = entries.remove(&old_key).or(Build::extract(old)?) {
+                entries.entry(id.clone()).or_insert(build);
             }
         }
         let id = key(player);
+        let mut clean = driver(player)?;
         if let Some(build) = Build::extract(player)? {
             entries.insert(id, build);
         } else {
             entries.remove(&id);
+            // A stock car has no garage entry. Its row still disambiguates the model.
+            clean.equipment.kart_item_id = player.equipment.kart_item_id;
         }
-        let clean = driver(player)?;
         let after = match &before {
             Some(bytes) if raw.as_ref() == Some(&clean) => bytes.clone(),
             _ => clean.bytes(),
         };
-        let changed = entries != self.entries;
+        let changed = self.renamed || entries != self.entries;
         let garage = if changed {
             Some(serde_json::to_vec(&entries).map_err(|_| documents::invalid("garage"))?)
         } else {

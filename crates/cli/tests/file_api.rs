@@ -688,3 +688,631 @@ fn garage_owns_vehicle_slots_and_shares_the_profile_revision() {
     assert_eq!(raw()["nickname"], "Ada");
     assert_eq!(fs::read_to_string(&garage).unwrap(), "{");
 }
+
+#[test]
+fn stock_model_keeps_its_explicit_row() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = root.join("player.json");
+    let p = file.to_str().unwrap();
+    let player =
+        json!({"format":"openkart.profile/1","kart":"model","equipment":{"kartItemId":17}});
+    run(
+        root,
+        &["api", "profile", "create", "--profile", p, "--input", "-"],
+        &player.to_string(),
+        0,
+    );
+    let read = || run(root, &["api", "profile", "read", "--profile", p], "", 0)["profile"].clone();
+    assert_eq!(read(), player);
+    let patch = ["api", "profile", "patch", "--profile", p, "--input", "-"];
+    preview_then_commit(
+        root,
+        &patch,
+        r#"{"schema":"openkart.profile-patch/1","set":{"equipment.decalId":3},"unset":[]}"#,
+    );
+    preview_then_commit(
+        root,
+        &patch,
+        r#"{"schema":"openkart.profile-patch/1","set":{},"unset":["equipment.decalId"]}"#,
+    );
+    assert_eq!(read(), player);
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn garage_race_selectors_use_destination_build() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let file = root.join("player.json");
+    let p = file.to_str().unwrap();
+    let (profile, garage) = two_karts(root);
+    fs::write(root.join("row.json"), r#"{"kartItemId":1602}"#).unwrap();
+    let preview = |flags: &[&str]| {
+        let out = command(root)
+            .args([
+                "run",
+                "--dry-run",
+                "--client",
+                &data,
+                "--region",
+                "cn",
+                "--track",
+                "village_R01",
+                "--ghost",
+                "off",
+                "--profile",
+                p,
+            ])
+            .args(flags)
+            .env_remove("OPENKART_CONFIG")
+            .env("HOME", root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{flags:?} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["race"]["profile"].clone()
+    };
+    for flags in [
+        &["--kart", "GstormXUN"][..],
+        &["--one-shot", "--kart", "GstormXUN"],
+        &["--kart-item-id", "1602"],
+        &["--race-equipment", "row.json"],
+    ] {
+        let player = preview(flags);
+        assert_eq!(player["kart"], "GstormXUN");
+        assert_eq!(
+            player["equipment"]["xunProgression"]["level"], 5,
+            "{flags:?}"
+        );
+        assert_eq!(player["equipment"]["xunParts"]["wheel"], 30);
+        assert_eq!(player["equipment"]["balloonId"], 1);
+    }
+    let current = preview(&["--one-shot", "--kart-item-id", "1603"]);
+    assert_eq!(current["equipment"]["xunProgression"]["level"], 1);
+    let empty = preview(&["--one-shot", "--kart", "cotton_9th"]);
+    assert!(empty["equipment"]["xunProgression"].is_null());
+    assert_eq!(empty["equipment"]["balloonId"], 1);
+    let stock = preview(&["--kart-item-id", "1602", "--no-inherited-performance"]);
+    assert!(stock["equipment"]["xunProgression"].is_null());
+    assert_eq!(stock["equipment"]["balloonId"], 1);
+    assert_eq!(fs::read_to_string(file).unwrap(), profile);
+    assert_eq!(
+        fs::read_to_string(root.join("player.json.garage.json")).unwrap(),
+        garage
+    );
+}
+
+fn two_karts(root: &Path) -> (String, String) {
+    let profile = json!({
+        "format":"openkart.profile/1", "kart":"cottonXUN_20year",
+        "character":"dao", "equipment":{"balloonId":1}
+    })
+    .to_string();
+    let progression = |level: u8| json!({"level":level,"research":1,"skills":[{"id":0,"points":0},{"id":0,"points":0},{"id":0,"points":0}]});
+    let garage = json!({
+        "cottonXUN_20year":{"equipment":{"kartItemId":1603,"xunProgression":progression(1)}},
+        "GstormXUN":{"equipment":{
+            "kartItemId":1602,"xunProgression":progression(5),"xunParts":{"wheel":30}
+        }}
+    })
+    .to_string();
+    fs::write(root.join("player.json"), &profile).unwrap();
+    fs::write(root.join("player.json.garage.json"), &garage).unwrap();
+    (profile, garage)
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn garage_compile_uses_destination_progression() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let file = root.join("player.json");
+    let p = file.to_str().unwrap();
+    two_karts(root);
+    let read = || run(root, &["api", "profile", "read", "--profile", p], "", 0)["profile"].clone();
+    let req = json!({
+        "schema":"openkart.tune-compile/1", "profile":read(), "kartId":"GstormXUN",
+        "kartItemId":1602, "changes":{"research":1}
+    })
+    .to_string();
+    let mut args = vec![
+        "api", "tune", "compile", "--client", &data, "--region", "cn", "--input", "-",
+    ];
+    assert_eq!(run(root, &args, &req, 3)["code"], "not_found");
+    let config = root.join("broken");
+    fs::write(&config, "profile: player.json\n").unwrap();
+    let active = run(root, &args, &req, 0);
+    assert_eq!(active["set"]["equipment.xunProgression"]["level"], 5);
+    fs::write(&config, "profile: other.json\n").unwrap();
+    fs::write(root.join("other.json"), PROFILE).unwrap();
+    assert_eq!(run(root, &args, &req, 5)["code"], "stale_revision");
+    let mut custom = args.clone();
+    fs::write(root.join("alt.yaml"), "profile: player.json\n").unwrap();
+    custom.extend(["--config", "alt.yaml"]);
+    assert_eq!(run(root, &custom, &req, 0), active);
+    let mut override_args = args.clone();
+    override_args.extend(["--profile", p, "--config", "broken"]);
+    assert_eq!(run(root, &override_args, &req, 0), active);
+    custom.extend(["--profile", "missing.json"]);
+    assert_eq!(run(root, &custom, &req, 3)["code"], "not_found");
+    fs::write(&config, "[").unwrap();
+    assert_eq!(run(root, &args, &req, 4)["code"], "invalid_config");
+    let same = json!({
+        "schema":"openkart.tune-compile/1", "profile":read(), "kartId":"cottonXUN_20year",
+        "kartItemId":1603, "changes":{"research":1}
+    });
+    assert_eq!(
+        run(root, &args, &same.to_string(), 0)["set"]["equipment.xunProgression"]["level"],
+        1
+    );
+    args.extend(["--profile", p]);
+    let patch = run(root, &args, &req, 0);
+    assert_eq!(patch, active);
+    assert_eq!(patch["set"]["equipment.xunProgression"]["level"], 5);
+    preview_then_commit(
+        root,
+        &["api", "profile", "patch", "--profile", p, "--input", "-"],
+        &patch.to_string(),
+    );
+    assert_eq!(read()["equipment"]["xunProgression"]["level"], 5);
+    assert_eq!(read()["equipment"]["xunParts"]["wheel"], 30);
+    run(root, &args, &req, 5);
+    // Switching back by model alone reuses the saved row of this multi-row kart.
+    run(
+        root,
+        &[
+            "profile",
+            "edit",
+            "--profile",
+            p,
+            "--client",
+            &data,
+            "--region",
+            "cn",
+            "--kart",
+            "cottonXUN_20year",
+            "--json",
+        ],
+        "",
+        0,
+    );
+    assert_eq!(read()["equipment"]["kartItemId"], 1603);
+    assert_eq!(read()["equipment"]["xunProgression"]["level"], 1);
+}
+
+#[test]
+fn cross_kart_preview_compares_edits_with_the_parked_build() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    two_karts(root);
+    let p = root.join("player.json");
+    let current = run(
+        root,
+        &["api", "profile", "read", "--profile", p.to_str().unwrap()],
+        "",
+        0,
+    );
+    let patch = json!({
+        "schema":"openkart.profile-patch/1",
+        "set":{"kart":"GstormXUN","equipment.xunProgression":current["profile"]["equipment"]["xunProgression"]},
+        "unset":[]
+    });
+    let plan = run(
+        root,
+        &[
+            "api",
+            "profile",
+            "patch",
+            "--profile",
+            p.to_str().unwrap(),
+            "--input",
+            "-",
+            "--dry-run",
+        ],
+        &patch.to_string(),
+        0,
+    );
+    let change = plan["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["path"] == "equipment.xunProgression")
+        .unwrap();
+    assert_eq!(change["before"]["level"], 5);
+    assert_eq!(change["after"]["level"], 1);
+}
+
+#[test]
+fn active_profile_read_resolves_relative_paths_and_explicit_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cfg = root.join(".openkart");
+    fs::create_dir(&cfg).unwrap();
+    two_karts(&cfg);
+    let config = cfg.join("config.yaml");
+    fs::write(&config, "profile: player.json\n").unwrap();
+    let read = ["api", "profile", "read"];
+    let output = command(root)
+        .env_remove("OPENKART_CONFIG")
+        .env("HOME", root)
+        .env("USERPROFILE", root)
+        .args(read)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let active: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(active["profile"]["equipment"]["kartItemId"], 1603);
+    assert_eq!(
+        active,
+        run(
+            root,
+            &[
+                "api",
+                "profile",
+                "read",
+                "--config",
+                ".openkart/config.yaml"
+            ],
+            "",
+            0
+        )
+    );
+    fs::write(root.join("broken"), "profile: .openkart/player.json\n").unwrap();
+    assert_eq!(active, run(root, &read, "", 0));
+    fs::write(root.join("other.json"), PROFILE).unwrap();
+    let explicit = run(
+        root,
+        &["api", "profile", "read", "--profile", "other.json"],
+        "",
+        0,
+    );
+    assert_eq!(explicit["profile"]["kart"], "example");
+    run(
+        root,
+        &["api", "profile", "read", "--profile", "missing.json"],
+        "",
+        3,
+    );
+    fs::write(root.join("broken"), "{}").unwrap();
+    run(root, &read, "", 3);
+    fs::write(root.join("broken"), "[").unwrap();
+    run(root, &read, "", 4);
+    assert_eq!(
+        explicit,
+        run(
+            root,
+            &["api", "profile", "read", "--profile", "other.json"],
+            "",
+            0
+        )
+    );
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn tune_show_selects_the_active_or_explicit_garage_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    two_karts(root);
+    fs::write(root.join("broken"), "profile: player.json\n").unwrap();
+    let show = |flags: &[&str]| {
+        let out = command(root)
+            .args([
+                "tune", "show", "--client", &data, "--region", "cn", "--json",
+            ])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["kartItemId"].clone()
+    };
+    assert_eq!(show(&[]), 1603);
+    let row = command(root)
+        .args([
+            "tune",
+            "show",
+            "--client",
+            &data,
+            "--region",
+            "cn",
+            "--kart",
+            "cottonXUN_20year",
+            "--kart-item-id",
+            "1604",
+            "--section",
+            "parts",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(row.status.success(), "{row:?}");
+    let value: Value = serde_json::from_slice(&row.stdout).unwrap();
+    assert_eq!(value["kartItemId"], 1604);
+    assert_eq!(value["effectiveKartItemId"], 1603);
+    assert_eq!(
+        show(&["--profile", "player.json", "--kart-item-id", "1602"]),
+        1602
+    );
+    fs::write(root.join("broken"), "[").unwrap();
+    assert_eq!(show(&["--profile", "player.json"]), 1603);
+    assert_eq!(
+        show(&["--profile", "player.json", "--kart", "GstormXUN"]),
+        1602
+    );
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn garage_legacy_selectors_keep_one_build_across_compile_and_edit() {
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    for selector in [Some("gstormxun"), Some("Gstorm 迅"), None] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("player.json");
+        let p = path.to_str().unwrap();
+        let garage = root.join("player.json.garage.json");
+        let mut profile = json!({"format":"openkart.profile/1","character":"dao","equipment":{"kartItemId":1602,"xunParts":{"wheel":30}}});
+        if let Some(name) = selector {
+            profile["kart"] = json!(name);
+        }
+        fs::write(&path, profile.to_string()).unwrap();
+        let req = json!({"schema":"openkart.tune-compile/1","profile":profile,"kartId":"GstormXUN","kartItemId":1602,"changes":{"level":1}});
+        let patch = run(
+            root,
+            &[
+                "api", "tune", "compile", "--client", &data, "--region", "cn", "--input", "-",
+            ],
+            &req.to_string(),
+            0,
+        );
+        preview_then_commit(
+            root,
+            &["api", "profile", "patch", "--profile", p, "--input", "-"],
+            &patch.to_string(),
+        );
+        let read =
+            || run(root, &["api", "profile", "read", "--profile", p], "", 0)["profile"].clone();
+        assert_eq!(read()["equipment"]["xunParts"]["wheel"], 30);
+        assert_eq!(read()["equipment"]["xunProgression"]["level"], 1);
+        let edit = [
+            "profile",
+            "edit",
+            "--client",
+            &data,
+            "--region",
+            "cn",
+            "--profile",
+            p,
+            "--level",
+            "2",
+            "--json",
+        ];
+        preview_then_commit(root, &edit, "");
+        let saved = read();
+        assert_eq!(saved["kart"], "GstormXUN");
+        assert_eq!(saved["equipment"]["xunParts"]["wheel"], 30);
+        assert_eq!(saved["equipment"]["xunProgression"]["level"], 2);
+        let builds: Value = serde_json::from_slice(&fs::read(&garage).unwrap()).unwrap();
+        assert_eq!(builds.as_object().unwrap().len(), 1);
+        assert_eq!(builds["GstormXUN"]["equipment"]["kartItemId"], 1602);
+        fs::write(&path, profile.to_string()).unwrap();
+        let old = fs::read(&garage).unwrap();
+        run(root, &edit, "", 2);
+        assert_eq!(fs::read(&garage).unwrap(), old);
+        assert_eq!(fs::read_to_string(&path).unwrap(), profile.to_string());
+    }
+}
+
+#[test]
+fn compat_v54_inline_build_survives_offline_swap_and_v60_case_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("player.json");
+    let path = file.to_str().unwrap();
+    fs::write(&file,json!({"format":"openkart.profile/1","kart":"gstormxun","equipment":{"kartItemId":1602,"xunParts":{"wheel":30}}}).to_string()).unwrap();
+    for id in ["waveX", "GstormXUN"] {
+        preview_then_commit(
+            root,
+            &[
+                "profile",
+                "edit",
+                "--json",
+                "--profile",
+                path,
+                "--set",
+                &format!("kart={}", json!(id)),
+            ],
+            "",
+        );
+    }
+    let read = run(root, &["api", "profile", "read", "--profile", path], "", 0);
+    assert_eq!(read["profile"]["equipment"]["xunParts"]["wheel"], 30);
+    let cars: Value =
+        serde_json::from_slice(&fs::read(root.join("player.json.garage.json")).unwrap()).unwrap();
+    assert_eq!(cars.as_object().unwrap().len(), 1);
+    assert_eq!(cars["GstormXUN"]["equipment"]["kartItemId"], 1602);
+    let schema = run(root, &["schema", "--command", "profile.edit"], "", 0);
+    for action in ["reads", "writes"] {
+        assert_eq!(schema["effects"][action], json!(["profile", "garage"]));
+    }
+    assert_eq!(schema["effects"]["dryRunWrites"], json!([]));
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn compat_v54_explanation_and_v60_row_patch_keep_the_same_build() {
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    for (name, row, model, new_row) in [
+        (Some("Gstorm 迅"), 1602, "GstormXUN", 1602),
+        (None, 1604, "cottonXUN_20year", 1603),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = root.join("player.json");
+        let garage = root.join("player.json.garage.json");
+        let path = file.to_str().unwrap();
+        let mut old = json!({"format":"openkart.profile/1","character":"dao","equipment":{"kartItemId":row,"xunParts":{"wheel":30}}});
+        if let Some(id) = name {
+            old["kart"] = json!(id);
+        }
+        let initial = old.to_string();
+        fs::write(&file, &initial).unwrap();
+        let row_arg = new_row.to_string();
+        let args = [
+            "profile",
+            "edit",
+            "--json",
+            "--explain",
+            "--profile",
+            path,
+            "--client",
+            &data,
+            "--region",
+            "cn",
+            "--kart-id",
+            model,
+            "--kart-item-id",
+            &row_arg,
+            "--level",
+            "2",
+        ];
+        let direct = preview_then_commit(root, &args, "");
+        let expected = (fs::read(&file).unwrap(), fs::read(&garage).unwrap());
+        let builds: Value = serde_json::from_slice(&expected.1).unwrap();
+        assert_eq!(builds.as_object().unwrap().len(), 1);
+        assert_eq!(builds[model]["equipment"]["xunParts"]["wheel"], 30);
+        assert_eq!(builds[model]["equipment"]["kartItemId"], new_row);
+        for compile in [false, true] {
+            fs::write(&file, &initial).unwrap();
+            fs::remove_file(&garage).unwrap();
+            let patch = if compile {
+                let request = json!({"schema":"openkart.tune-compile/1","profile":old,"kartId":model,"kartItemId":new_row,"changes":{"level":2}});
+                run(
+                    root,
+                    &[
+                        "api", "tune", "compile", "--client", &data, "--region", "cn", "--input",
+                        "-",
+                    ],
+                    &request.to_string(),
+                    0,
+                )
+            } else {
+                direct["explanation"]["patch"].clone()
+            };
+            let replay = preview_then_commit(
+                root,
+                &[
+                    "api",
+                    "profile",
+                    "patch",
+                    "--profile",
+                    path,
+                    "--input",
+                    "-",
+                    "--if-revision",
+                    direct["revision"].as_str().unwrap(),
+                ],
+                &patch.to_string(),
+            );
+            assert_eq!(direct["resultRevision"], replay["resultRevision"]);
+            assert_eq!(
+                expected,
+                (fs::read(&file).unwrap(), fs::read(&garage).unwrap())
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn compat_v60_implicit_kart_uses_parked_research_for_preview_edit_and_compile() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let file = root.join("player.json");
+    let path = file.to_str().unwrap();
+    let garage = root.join("player.json.garage.json");
+    let (_, cars) = two_karts(root);
+    let mut cars: Value = serde_json::from_str(&cars).unwrap();
+    cars["Gstorm 迅"] = cars.as_object_mut().unwrap().remove("GstormXUN").unwrap();
+    cars["Gstorm 迅"]["equipment"]["xunProgression"]["research"] = json!(2);
+    fs::write(&garage, cars.to_string()).unwrap();
+    fs::write(
+        &file,
+        r#"{"format":"openkart.profile/1","character":"dao"}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("broken"),
+        "profile: player.json\ndefaults:\n  kart: GstormXUN\n",
+    )
+    .unwrap();
+    let read = || run(root, &["api", "profile", "read"], "", 0)["profile"].clone();
+    for flags in [
+        &[][..],
+        &["--kart", "GstormXUN"],
+        &["--kart-item-id", "1602"],
+    ] {
+        let out = command(root)
+            .env("HOME", root)
+            .args([
+                "run",
+                "--dry-run",
+                "--client",
+                &data,
+                "--region",
+                "cn",
+                "--track",
+                "village_R01",
+                "--ghost",
+                "off",
+                "--profile",
+                path,
+            ])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let equipment = &v["race"]["profile"]["equipment"];
+        assert_eq!(equipment["xunProgression"]["research"], 2);
+        assert_eq!(equipment["xunParts"]["wheel"], 30);
+    }
+    let req = json!({"schema":"openkart.tune-compile/1","profile":read(),"kartId":"GstormXUN","kartItemId":1602,"changes":{"level":5}});
+    let patch = run(
+        root,
+        &[
+            "api", "tune", "compile", "--client", &data, "--region", "cn", "--input", "-",
+        ],
+        &req.to_string(),
+        0,
+    );
+    assert_eq!(patch["set"]["equipment.xunProgression"]["research"], 2);
+    preview_then_commit(
+        root,
+        &[
+            "profile",
+            "edit",
+            "--profile",
+            path,
+            "--client",
+            &data,
+            "--region",
+            "cn",
+            "--json",
+            "--level",
+            "5",
+        ],
+        "",
+    );
+    assert_eq!(read()["equipment"]["xunProgression"]["research"], 2);
+    assert_eq!(read()["equipment"]["xunParts"]["wheel"], 30);
+    assert!(!fs::read_to_string(garage).unwrap().contains("Gstorm 迅"));
+}

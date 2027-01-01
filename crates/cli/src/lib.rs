@@ -1,11 +1,11 @@
 //! OpenKart command-line interface: persistent config, local-pack listing,
 //! display-name resolution, and native/headless race execution.
+mod cache;
 pub mod config;
 mod content;
 mod launch;
 mod lesson;
 mod machine;
-mod cache;
 mod progress;
 pub use machine::run_cli;
 mod params;
@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
     arg_required_else_help = true
 )]
 pub struct Cli {
-    /// YAML config for player commands and api config.
+    /// YAML config for player commands, api config, api profile read and api tune compile.
     #[arg(long = "config", global = true, value_name = "PATH")]
     pub config_path: Option<PathBuf>,
 
@@ -255,7 +255,7 @@ pub struct RunArgs {
     /// Use --plan FILE (or - for piped JSON, 1 MiB) with --client or --content. No config, ghosts or PBs.
     #[arg(long)]
     pub plan: Option<PathBuf>,
-    /// Use this player profile instead of the configured profile. Swapping karts retains upgrades unless --no-inherited-performance is set
+    /// Use this profile and its garage, including with --one-shot. Model and row selectors load the destination kart’s own upgrades
     #[arg(long, conflicts_with_all=["share","no_profile"])]
     pub profile: Option<PathBuf>,
     /// Ignore the configured profile
@@ -668,7 +668,7 @@ impl Cli {
                     Some(Command::Skills { .. } | Command::Update(_))
                 ))
         {
-            return Err("--config requires api config or a player command");
+            return Err("--config requires a player command, api config, api profile read or api tune compile");
         }
         Ok(())
     }
