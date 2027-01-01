@@ -697,6 +697,17 @@ pub fn run_with_vsync(
     outputs: Outputs,
     vsync: bool,
 ) -> Result<(), String> {
+    run_with_pacing(path, region, mode, outputs, vsync, None)
+}
+
+pub fn run_with_pacing(
+    path: impl Into<Source>,
+    region: Region,
+    mode: Mode,
+    outputs: Outputs,
+    vsync: bool,
+    fps_limit: Option<std::num::NonZeroU32>,
+) -> Result<(), String> {
     let path = path.into();
     if let Some((size, fps)) = outputs.hosted {
         let gpu =
@@ -717,6 +728,7 @@ pub fn run_with_vsync(
     }
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     let mut app = Player {
+        limiter: crate::desktop::WindowLimiter::new(fps_limit),
         vsync,
         request: Some((path, region, mode, outputs)),
         window: None,
@@ -729,6 +741,7 @@ pub fn run_with_vsync(
 }
 
 struct Player {
+    limiter: crate::desktop::WindowLimiter,
     vsync: bool,
     request: Option<(Source, Region, Mode, Outputs)>,
     window: Option<Arc<Window>>,
@@ -752,6 +765,7 @@ impl ApplicationHandler for Player {
                 )
                 .map_err(|e| e.to_string())?,
             );
+            self.limiter.report_vsync(&w, self.vsync);
             let gpu = pollster::block_on(BevyRenderer::create_desktop_with_options(
                 w.clone(),
                 size,
@@ -769,6 +783,10 @@ impl ApplicationHandler for Player {
         }
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if let Some(due) = self.limiter.pending(Instant::now()) {
+            el.set_control_flow(ControlFlow::WaitUntil(due));
+            return;
+        }
         if let Some(w) = &self.window {
             w.request_redraw();
         }
@@ -786,6 +804,9 @@ impl ApplicationHandler for Player {
                 return;
             }
             WindowEvent::RedrawRequested => {
+                if !self.limiter.begin(Instant::now()) {
+                    return;
+                }
                 match v.tick(self.window.as_ref()) {
                     Ok(true) => {}
                     Ok(false) => el.exit(),

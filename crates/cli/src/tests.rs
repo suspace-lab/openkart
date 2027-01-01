@@ -274,6 +274,52 @@ fn cosmetic_loadout_uses_cli_then_json_then_kart_and_default_config() {
 }
 
 #[test]
+fn fps_limit_is_an_independent_native_window_option() {
+    assert_eq!(parse(&["openkart", "--windowed"]).run.fps_limit, None);
+    for rate in [60, 90, 120, 144, 180, 240, 300, 360] {
+        let args = parse(&["openkart", "--fps-limit", &rate.to_string()]).run;
+        assert_eq!(args.fps_limit.unwrap().rate().unwrap().get(), rate);
+        assert_eq!(args.vsync, None);
+    }
+    let Some(Command::Run { args, .. }) = parse(&[
+        "openkart",
+        "run",
+        "--fps-limit",
+        "unlimited",
+        "--vsync",
+        "off",
+    ])
+    .command
+    else {
+        panic!()
+    };
+    assert_eq!(args.fps_limit.unwrap().rate(), None);
+    assert_eq!(args.vsync, Some(Vsync::Off));
+    for command in [
+        "openkart run --fps-limit 0",
+        "openkart run --fps-limit auto",
+        "openkart run --headless --fps-limit 120",
+        "openkart session --events-v1 4 --render-size 800x600 --fps-limit 120",
+        "openkart session --events-v1 4 --render-fps 120 --fps-limit 120",
+    ] {
+        assert!(
+            Cli::try_parse_from(command.split_whitespace()).is_err(),
+            "{command}"
+        );
+    }
+    for command in [
+        "openkart session --events-v1 4 --fps-limit 120",
+        "openkart replay play test.ksv --client Data --fps-limit 144",
+        "openkart run --dry-run --fps-limit 120",
+    ] {
+        assert!(
+            Cli::try_parse_from(command.split_whitespace()).is_ok(),
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn vsync_is_a_desktop_only_launch_option() {
     assert_eq!(parse(&["openkart", "--windowed"]).run.vsync, None);
     assert_eq!(

@@ -12,6 +12,7 @@
 先用 `openkart api replay inspect --file FILE` 离线读取 riders 和 durationMs。
 核对人数和时长再执行有条件的播放。时间换算成毫秒，车手索引从零开始。
 `openkart replay play FILE --client DATA --at-ms 12000 --view chase` 从第 12 秒播放。
+桌面回放可加 --fps-limit 120 限制绘制帧率，--rate 单独控制播放速度。
 --view 只选 chase 或 overview。桌面播放不支持 --rider，需用 Tab 切车手；
 `openkart api replay sample --file FILE --at-ms 12000 --rider 1` 只取样，不播放。
 

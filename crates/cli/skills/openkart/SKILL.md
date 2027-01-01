@@ -1,6 +1,6 @@
 ---
 name: openkart
-description: 用本机 OpenKart CLI 查赛道、选车换角色、改装配件、同屏双人、无限加速、试跑、开一局、看 KSV 回放、分享比赛、调画面和按键、进房间或改存档。Use for OpenKart race setup, launch, tuning, replays and profiles.
+description: 用本机 OpenKart CLI 查赛道、选车换角色、改装配件、同屏双人、无限加速、试跑、开一局、看 KSV 回放、分享比赛、调画面、锁帧和按键、进房间或改存档。Use for OpenKart race setup, launch, tuning, replays and profiles.
 ---
 
 # 操作 OpenKart
@@ -42,6 +42,8 @@ description: 用本机 OpenKart CLI 查赛道、选车换角色、改装配件�
    不确定参数就查 `openkart schema --command run` 的 flags、conflictsWith 和 localPlayer。要求冲突就停。
 3. 核对 race 和 execution 的最终值、sources 的来源、scope 的实际范围。仅检查、失败或不符就停。改参数后重新预检。
    “跑某图”和“试跑”都要求启动。预检通过且允许启动时，**原命令只删除 --dry-run**。只能模拟时给拟执行命令，不代驾。
+
+锁帧时给原生窗口加 `--fps-limit`，例如 `--fps-limit 120`。垂直同步单独设置。托管会话用 `--render-fps`。详见[比赛](references/race.md)。
 
 “其他不变”保留比赛选择。每轮重新确定启动方式、录制和写入授权。
 --one-shot 跳过 YAML、默认档案和个人纪录。OPENKART_GHOST_DIR 只能改目录。

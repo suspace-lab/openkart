@@ -90,6 +90,11 @@ to request immediate presentation. This may cause tearing. The terminal reports
 the selected mode and any fallback. Omit the flag or use `--vsync on` to restore
 the default.
 
+To cap a native window at 120 FPS, use `openkart run --fps-limit 120`.
+For a 120 FPS target on a 60 Hz panel, add `--vsync off`. The display still
+refreshes at 60 Hz. Omit the cap or pass `--fps-limit unlimited` to remove it.
+With vsync on, the terminal warns when the display refresh rate can limit the requested FPS.
+
 ## Driving eras
 
 Choose a speed and the default `auto` selects the driving rules. Standard,

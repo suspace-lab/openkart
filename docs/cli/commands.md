@@ -584,6 +584,10 @@ Play, pause, scrub and switch riders
 
   Possible values: `on`, `off`
 
+* `--fps-limit <FPS>` — Native window frame cap (default unlimited). Vsync may limit FPS further
+
+  Possible values: `60`, `90`, `120`, `144`, `180`, `240`, `300`, `360`, `unlimited`
+
 * `--config <PATH>` — YAML config for player commands, api config, api profile read and api tune compile
 * `-h`, `--help` — Print help
 
@@ -646,6 +650,10 @@ Run a race from the local pack
 
   Possible values: `on`, `off`
 
+* `--fps-limit <FPS>` — Native window frame cap (default unlimited). Vsync may limit FPS further
+
+  Possible values: `60`, `90`, `120`, `144`, `180`, `240`, `300`, `360`, `unlimited`
+
 * `--headless` — Run a fixed-tick simulation with scripted throttle and no window
 * `--ticks <N>` — Maximum number of headless ticks, including countdown (requires --headless)
 * `--screenshot <PATH>` — Save one desktop PNG to a new file and exit (run only)
@@ -701,7 +709,8 @@ Run a race from the local pack
 | `--fullscreen` | `--windowed` |
 | `--windowed` | `--fullscreen` |
 | `--vsync` | `--headless` |
-| `--headless` | `--connect`, `--local-player`, `--record`, `--remember`, `--screenshot`, `--vsync` |
+| `--fps-limit` | `--headless` |
+| `--headless` | `--connect`, `--fps-limit`, `--local-player`, `--record`, `--remember`, `--screenshot`, `--vsync` |
 | `--screenshot` | `--connect`, `--dry-run`, `--headless`, `--one-shot`, `--record`, `--remember` |
 | `--legacy-stock` | `--connect` |
 | `--kart-item-id` | `--connect`, `--plan`, `--share`, `--story` |
@@ -877,6 +886,10 @@ Run a race with events, GPU preview or explicit desktop control
 * `--vsync <VSYNC>` — Desktop vertical sync (default on). Off may tear or fall back
 
   Possible values: `on`, `off`
+
+* `--fps-limit <FPS>` — Native window frame cap (default unlimited). Vsync may limit FPS further
+
+  Possible values: `60`, `90`, `120`, `144`, `180`, `240`, `300`, `360`, `unlimited`
 
 * `--headless` — Run a fixed-tick simulation with scripted throttle and no window
 * `--ticks <N>` — Maximum number of headless ticks, including countdown (requires --headless)

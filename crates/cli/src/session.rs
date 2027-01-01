@@ -73,10 +73,10 @@ pub struct Channels {
     #[arg(long, value_enum, default_value = "desktop")]
     host: Host,
     /// Fixed physical extent for hosted sessions.
-    #[arg(long,value_parser=size,value_name="WxH", conflicts_with_all=["width","height","windowed","fullscreen","headless","vsync"])]
+    #[arg(long,value_parser=size,value_name="WxH", conflicts_with_all=["width","height","windowed","fullscreen","headless","vsync","fps_limit"])]
     render_size: Option<[u32; 2]>,
     /// Hosted rendering rate in frames per second (15 to 360).
-    #[arg(long,value_parser=clap::value_parser!(u32).range(15..=360))]
+    #[arg(long,value_parser=clap::value_parser!(u32).range(15..=360),conflicts_with="fps_limit")]
     render_fps: Option<u32>,
     /// Subscribe independently of drive. Repeat for additional topics.
     #[arg(long, value_enum, requires = "events_v1")]

@@ -27,5 +27,5 @@
 
 - 只查版本用 `openkart update --check`。用户明确要求升级时运行 `openkart update`，从 GitHub 获取最新稳定版，校验通过后更新程序和已安装的技能。仅刷新技能用 `openkart update --skills-only`，自定义目录可加 `--skills-dir DIR`。检查保留本地修改的提示，并重新加载技能。
 
-- 托管查 `openkart schema --command session`。事件与 GPU 预览需要独立通道。对接细节见同版本的 `docs/integration/session.md` 和 `docs/integration/preview.md`。
+- 托管查 `openkart schema --command session`。桌面 session 用 --fps-limit，--host hosted 用 --render-fps 15..360，不能混用。事件与 GPU 预览需要独立通道。对接细节见同版本的 `docs/integration/session.md` 和 `docs/integration/preview.md`。
 - 用 `openkart skills get --topic index` 查本机能力。明确要求安装时才执行安装命令。例如 DeepSeek 项目在 Git 根目录运行 `openkart skills install --project --harness deepseek`，已有修改会保留。

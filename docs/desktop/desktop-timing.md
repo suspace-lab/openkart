@@ -43,6 +43,12 @@ temporary directory and use `--ghost off`. Filter lines beginning with
   and actual screen presentation require a separate measurement. Clock
   reads and stderr writes affect timings, especially on the first frame.
 
+For native window tests, hold `--vsync off` constant and compare
+`--fps-limit 120`, `--fps-limit 180` and `--fps-limit unlimited`. A capped
+window waits for a monotonic deadline in the event loop. A late draw can
+start immediately. Long stalls reset the deadline to prevent catch-up bursts.
+Measure successive draw timestamps including time spent outside `draw`.
+
 Compare `--vsync on` and `--vsync off` separately. A refresh cap or waiting for
 a drawable can hide changes in CPU work. Check presentation intervals and GPU
 work with platform tools and repeat without instrumentation. See the

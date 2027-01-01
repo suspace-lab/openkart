@@ -124,7 +124,7 @@ driving requires control. See [session channels](../integration/session.md#deskt
 
 Only `run` and its shorthand accept the direct room options `--connect`,
 `--invite`, `--pin` and `--rules`. `share make` rejects
-`--local-player`, `--headless`, `--ticks`, `--vsync`, `--screenshot`, `--nickname` and `--plan`.
+`--local-player`, `--headless`, `--ticks`, `--vsync`, `--fps-limit`, `--screenshot`, `--nickname` and `--plan`.
 For an isolated race, use `--one-shot` with `run`, `session` or `share make`.
 Supply exactly one of `--client DIR` and `--content DIR`. Omit `--config` in every position.
 
@@ -603,7 +603,9 @@ Use `openkart run --dry-run` with the **complete** intended arguments, including
 `--local-player` or `--headless --ticks N` when applicable. Inspect the JSON
 `race` and `execution` fields. Only remove `--dry-run` to start the same setup.
 For desktop previews, `execution.desktop` reports the resolved width, height,
-fullscreen and vsync settings and the active controls profile. For headless
+fullscreen, vsync, the active controls profile and `fpsLimit` (integer FPS or
+`null` for unlimited). `sources.fpsLimit` distinguishes an explicit CLI choice
+from the default. For headless
 runs the field is null. Repeat piped inputs. The command validates CPU initialization and local driver
 admission without advancing ticks, creating a window or exporting a recording.
 It cannot verify GPU rendering, keyboard input or output file permissions.
@@ -770,6 +772,20 @@ the grid. Use 1–8 to follow a race position, Space to toggle tracking the
 driver, and 0 to return to the grid view. See the [direct race guide](../../crates/direct/README.md).
 
 ### Display settings
+
+`--fps-limit` caps native window redraws for the current launch. Choose
+`60`, `90`, `120`, `144`, `180`, `240`, `300`, `360` or `unlimited` (default).
+For example, `openkart run --vsync off --fps-limit 120` requests at most
+120 FPS on average. The cap leaves physics and replay speed unchanged.
+Vsync defaults to on and may impose a lower ceiling. Omitting the cap or
+using `unlimited` leaves vsync unchanged. When vsync is on and the requested
+cap exceeds the monitor refresh rate (or is unlimited), the window reports
+the refresh rate and the requested cap on stderr at startup. `? Hz` means
+the OS did not provide the rate. This is a startup hint, not a measured FPS value.
+
+Use it with desktop `run`, `session` or `replay play`. Hosted sessions use
+`--render-fps` instead. Headless runs, strict plans and share creation
+exclude the cap. Config files and share tokens do not store it.
 
 `--vsync on` keeps FIFO presentation. With `--vsync off`, OpenKart requests
 Immediate, which may tear. If unavailable, it uses Mailbox (newest frame at

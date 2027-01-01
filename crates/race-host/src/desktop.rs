@@ -60,8 +60,8 @@ mod room_pets;
 use crate::host::{action, TimedInputEdge};
 use crate::session::live::{self, manual_reset_allowed, race_pause, DrivingInput as DesktopInput};
 use crate::session::remote::{Focus, Remote};
-pub(crate) use pacing::hosted_deadline;
 use pacing::FramePacing;
+pub(crate) use pacing::{hosted_deadline, WindowLimiter};
 
 pub(super) const MAX_BACKBUFFER_DIM: u32 = 4096;
 
@@ -262,6 +262,7 @@ struct Desktop {
     scale_factor: f64,
     fullscreen: bool,
     vsync: bool,
+    limiter: WindowLimiter,
     video: VideoSettings,
     audio_config: AudioConfig,
     audio: Option<Sound>,
@@ -516,6 +517,7 @@ impl Desktop {
             scale_factor: 1.0,
             fullscreen: options.fullscreen,
             vsync: true,
+            limiter: WindowLimiter::new(options.fps_limit),
             video: VideoSettings {
                 antialiasing: options.antialiasing,
                 boost_blur: options.boost_blur,
@@ -848,6 +850,9 @@ impl Desktop {
                 .create_window(attributes)
                 .map_err(|err| err.to_string())?,
         );
+        if self.screenshot.is_none() {
+            self.limiter.report_vsync(&window, self.vsync);
+        }
         self.scale_factor = sanitized_scale_factor(window.scale_factor());
         let PhysicalSize { width, height } = window.inner_size();
         self.physical_size = clamp_physical_size(width, height);
@@ -2846,6 +2851,9 @@ impl ApplicationHandler for Desktop {
                         event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
                         return;
                     }
+                    if !self.limiter.begin(Instant::now()) {
+                        return;
+                    }
                     self.draw()
                 }
                 _ => Ok(None),
@@ -2922,6 +2930,10 @@ impl ApplicationHandler for Desktop {
             .filter(|_| !self.occluded && !self.physical_size.contains(&0))
         {
             let now = Instant::now();
+            if let Some(deadline) = self.limiter.pending(now) {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+                return;
+            }
             if let Some(deadline) = self.input_deadline(now) {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
                 return;

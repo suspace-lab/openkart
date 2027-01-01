@@ -192,6 +192,9 @@ pub enum Player {
         /// Desktop vertical sync (default on). Off may tear or fall back.
         #[arg(long, value_enum)]
         vsync: Option<Vsync>,
+        /// Native window frame cap (default unlimited). Vsync may limit FPS further.
+        #[arg(long, value_enum, value_name = "FPS")]
+        fps_limit: Option<FpsLimit>,
     },
 }
 
@@ -205,6 +208,34 @@ pub enum RecordMode {
 pub enum Vsync {
     On,
     Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, clap::ValueEnum)]
+#[repr(u32)]
+pub enum FpsLimit {
+    #[value(name = "60")]
+    Fps60 = 60,
+    #[value(name = "90")]
+    Fps90 = 90,
+    #[value(name = "120")]
+    Fps120 = 120,
+    #[value(name = "144")]
+    Fps144 = 144,
+    #[value(name = "180")]
+    Fps180 = 180,
+    #[value(name = "240")]
+    Fps240 = 240,
+    #[value(name = "300")]
+    Fps300 = 300,
+    #[value(name = "360")]
+    Fps360 = 360,
+    Unlimited = 0,
+}
+
+impl FpsLimit {
+    fn rate(self) -> Option<std::num::NonZeroU32> {
+        std::num::NonZeroU32::new(self as u32)
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Args)]
@@ -347,6 +378,9 @@ pub struct RunArgs {
     /// Desktop vertical sync (default on). Off may tear or fall back.
     #[arg(long, value_enum, conflicts_with = "headless")]
     pub vsync: Option<Vsync>,
+    /// Native window frame cap (default unlimited). Vsync may limit FPS further.
+    #[arg(long, value_enum, value_name = "FPS", conflicts_with = "headless")]
+    pub fps_limit: Option<FpsLimit>,
     /// Run a fixed-tick simulation with scripted throttle and no window
     #[arg(long)]
     pub headless: bool,
@@ -570,7 +604,9 @@ impl RunArgs {
 
     fn share_help(arg: clap::Arg) -> clap::Arg {
         match arg.get_id().as_str() {
-            "vsync" | "ticks" | "headless" | "local_player" | "nickname" => arg.hide(true),
+            "vsync" | "fps_limit" | "ticks" | "headless" | "local_player" | "nickname" => {
+                arg.hide(true)
+            }
             "content" => arg,
             _ => Self::session_help(arg),
         }
@@ -601,6 +637,7 @@ impl RunArgs {
         self.headless
             || self.ticks.is_some()
             || self.vsync.is_some()
+            || self.fps_limit.is_some()
             || self.screenshot.is_some()
             || self.local_player
             || self.connect.is_some()
@@ -714,8 +751,9 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                     view,
                     rate,
                     vsync,
+                    fps_limit,
                 },
-        }) => openkart_runtime::viewer::run_with_vsync(
+        }) => openkart_runtime::viewer::run_with_pacing(
             viewer_source(client, content)?,
             region.unwrap_or_default(),
             openkart_runtime::viewer::Mode::Replay {
@@ -726,6 +764,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
             },
             Default::default(),
             vsync != Some(Vsync::Off),
+            fps_limit.and_then(FpsLimit::rate),
         ),
         Some(Command::Session {
             events_v1,
@@ -761,6 +800,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                 }
             };
             let vsync = args.vsync.take() != Some(Vsync::Off);
+            let fps_limit = args.fps_limit.take().and_then(FpsLimit::rate);
             if args != RunArgs::default() || config_path.is_some() {
                 return Err(machine::Failure::usage(
                     "Unexpected race or window options in viewer",
@@ -774,12 +814,13 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                 channels,
                 false,
                 |outputs| {
-                    openkart_runtime::viewer::run_with_vsync(
+                    openkart_runtime::viewer::run_with_pacing(
                         source,
                         region.unwrap_or_default(),
                         mode,
                         outputs,
                         vsync,
+                        fps_limit,
                     )?;
                     Ok(session::Receipt {
                         outcome: openkart_runtime::Outcome::Quit,

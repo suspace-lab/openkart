@@ -71,6 +71,8 @@ openkart run --headless --ticks 300
 桌面端默认开启垂直同步。可用 `openkart run --vsync off` 请求关闭，画面可能撕裂。
 终端会显示实际选择的呈现模式和回退情况。省略参数或传入 `--vsync on` 即可恢复默认。
 
+用 `openkart run --fps-limit 120` 将原生窗口限制在 120 FPS 以内。要在 60 Hz 屏幕上尝试更高的渲染帧率，可加 `--vsync off`。屏幕刷新率不会改变。省略上限或传入 `--fps-limit unlimited` 即可取消软件限帧。开启垂直同步时，如果限帧值高于屏幕刷新率或未限帧，启动时会在终端提示。
+
 ## 驾驶时代
 
 平时只需选速度档。默认的 `auto` 让标准、无限和扩展档使用当前包原装参数，S1–S3 保留各车系的巅峰手感，经典档使用初始操控。详见[速度档映射、成绩与高级对照选项](docs/gameplay/driving-eras.zh-CN.md)。

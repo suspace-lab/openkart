@@ -105,6 +105,7 @@ pub(super) fn sources(
         "height":setting(args.height.is_some(),has(video,"height")),
         "fullscreen":setting(args.windowed || args.fullscreen,has("video","fullscreen")),
         "vsync":setting(args.vsync.is_some(),false),
+        "fpsLimit":setting(args.fps_limit.is_some(),false),
         "controls":setting(args.controls.is_some(),has("controls","active")),
     })
 }

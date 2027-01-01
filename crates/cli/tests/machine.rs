@@ -988,6 +988,25 @@ fn viewer_commands_are_discoverable_and_reject_driving() {
         assert_eq!(desc["exactlyOne"], json!(["--client", "--content"]));
     }
     let run = invoke(dir.path(), &["schema", "--command", "run"], 0);
+    let session = invoke(dir.path(), &["schema", "--command", "session"], 0);
+    let flags = session["flags"].as_array().unwrap();
+    let hosted = flags.iter().find(|f| f["name"] == "--render-fps").unwrap();
+    assert_eq!(hosted["maximum"], 360);
+    let cap = flags.iter().find(|f| f["name"] == "--fps-limit").unwrap();
+    assert_eq!(
+        cap["enum"],
+        json!([
+            "60",
+            "90",
+            "120",
+            "144",
+            "180",
+            "240",
+            "300",
+            "360",
+            "unlimited"
+        ])
+    );
     let plan = run["flags"]
         .as_array()
         .unwrap()
@@ -1294,8 +1313,13 @@ fn content_player_uses_the_shared_race_pipeline() {
     ]);
     assert_eq!(
         desktop["execution"]["desktop"],
-        json!({"width":1600,"height":900,"fullscreen":false,"vsync":false,"controls":"wasd"})
+        json!({"width":1600,"height":900,"fullscreen":false,"vsync":false,"fpsLimit":null,"controls":"wasd"})
     );
+    let capped = check(&["--fps-limit", "120"]);
+    assert_eq!(capped["execution"]["desktop"]["fpsLimit"], 120);
+    assert_eq!(capped["execution"]["desktop"]["vsync"], true);
+    assert_eq!(capped["sources"]["fpsLimit"], "cli");
+    assert!(check(&["--fps-limit", "unlimited"])["execution"]["desktop"]["fpsLimit"].is_null());
     assert!(check(&["--headless"])["execution"]["desktop"].is_null());
     let duo = check(&["--local-player", "--mode", "time-attack"]);
     assert_eq!(duo["execution"]["localPlayer"], true);

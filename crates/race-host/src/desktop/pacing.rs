@@ -13,6 +13,69 @@ pub(crate) fn hosted_deadline(due: Instant, now: Instant, interval: Duration) ->
     }
 }
 
+/// Gate native redraws without sleeping inside an event handler. Advance only
+/// when starting a draw, so early OS redraws cannot consume another interval.
+pub(crate) struct WindowLimiter {
+    fps: Option<std::num::NonZeroU32>,
+    next: Option<Instant>,
+}
+
+impl WindowLimiter {
+    pub(crate) fn new(fps: Option<std::num::NonZeroU32>) -> Self {
+        Self { fps, next: None }
+    }
+
+    pub(crate) fn report_vsync(&self, window: &winit::window::Window, vsync: bool) {
+        if !vsync {
+            return;
+        }
+        let refresh = window
+            .current_monitor()
+            .and_then(|m| m.refresh_rate_millihertz());
+        if let Some(text) = self.vsync_notice(refresh) {
+            eprintln!("{}", text);
+        }
+    }
+
+    fn vsync_notice(&self, refresh: Option<u32>) -> Option<String> {
+        let hz = match refresh.filter(|&rate| rate > 0) {
+            Some(rate)
+                if self
+                    .fps
+                    .is_some_and(|fps| u64::from(fps.get()) * 1000 <= u64::from(rate)) =>
+            {
+                return None
+            }
+            Some(rate) => format!("{} Hz", f64::from(rate) / 1000.),
+            None => "? Hz".to_owned(),
+        };
+        let cap = self
+            .fps
+            .map_or_else(|| "unlimited".to_owned(), |n| n.to_string());
+        Some(
+            include_str!("vsync.zh-CN.txt")
+                .trim()
+                .replace("{cap}", &cap)
+                .replace("{hz}", &hz),
+        )
+    }
+
+    pub(crate) fn pending(&self, now: Instant) -> Option<Instant> {
+        self.next.filter(|due| *due > now)
+    }
+
+    pub(crate) fn begin(&mut self, now: Instant) -> bool {
+        if self.pending(now).is_some() {
+            return false;
+        }
+        if let Some(fps) = self.fps {
+            let interval = Duration::from_secs_f64(1. / f64::from(fps.get()));
+            self.next = Some(hosted_deadline(self.next.unwrap_or(now), now, interval));
+        }
+        true
+    }
+}
+
 pub(super) struct FramePacing {
     sample: Instant,
     offset: Option<Duration>,
@@ -108,6 +171,46 @@ impl FramePacing {
 mod tests {
     use super::*;
     use crate::desktop::{Desktop, DesktopOptions, RaceDisplayEvent};
+
+    #[test]
+    fn window_cap_rejects_early_redraws_and_recovers_after_a_stall() {
+        let start = Instant::now();
+        let mut cap = WindowLimiter::new(std::num::NonZeroU32::new(120));
+        let interval = Duration::from_secs_f64(1. / 120.);
+        assert!(cap.begin(start));
+        assert!(!cap.begin(start + Duration::from_millis(2)));
+        assert_eq!(cap.pending(start), Some(start + interval));
+        assert!(cap.begin(start + interval + Duration::from_micros(200)));
+        assert_eq!(cap.pending(start + interval), Some(start + interval * 2));
+        let late = start + Duration::from_secs(1);
+        assert!(cap.begin(late));
+        assert_eq!(cap.pending(late), Some(late + interval));
+        assert!(!cap.begin(late));
+    }
+
+    #[test]
+    fn vsync_notice_uses_the_reported_refresh_and_respects_lower_caps() {
+        let cap = WindowLimiter::new(std::num::NonZeroU32::new(120));
+        let text = cap.vsync_notice(Some(59_940)).unwrap();
+        assert!(text.contains("59.94 Hz") && text.contains("--fps-limit 120"));
+        assert!(text.contains("--vsync off"));
+        assert_eq!(cap.vsync_notice(Some(120_000)), None);
+        assert_eq!(cap.vsync_notice(Some(144_000)), None);
+        assert!(cap.vsync_notice(None).unwrap().contains("? Hz"));
+        assert!(WindowLimiter::new(None)
+            .vsync_notice(Some(60_000))
+            .unwrap()
+            .contains("unlimited"));
+    }
+
+    #[test]
+    fn unlimited_never_delays_a_window_redraw() {
+        let now = Instant::now();
+        let mut cap = WindowLimiter::new(None);
+        assert!(cap.begin(now));
+        assert!(cap.begin(now));
+        assert_eq!(cap.pending(now), None);
+    }
 
     #[test]
     fn hosted_cadence_absorbs_timer_jitter_and_rebases_after_stalls() {

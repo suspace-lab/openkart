@@ -543,7 +543,7 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
             }
             "render_fps" => {
                 field["minimum"] = json!(15);
-                field["maximum"] = json!(120);
+                field["maximum"] = json!(360);
             }
             "rate" => {
                 field["minimum"] = json!(0.1);

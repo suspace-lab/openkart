@@ -18,6 +18,7 @@
 只读订阅不影响桌面比赛的个人纪录。要禁用纪录读写，请用 --records off。
 --ghost off 只关闭回放。--records-dir 优先于 OPENKART_GHOST_DIR。
 
+桌面窗口可用 --fps-limit 120 限帧，垂直同步单独设置。托管会话不接受 --fps-limit。
 --host hosted 需要物理尺寸 --render-size WxH、--render-fps 15..360、事件、预览和控制端点。
 托管比赛还需驾驶端点。--showroom 需托管模式、--kart、--character 和资源目录（--client 或 --content）。
 展厅透明合成请查会话 schema 的 preview.hosted.showroomAlpha。premultiplied 表示按预乘 Alpha 混合，unspecified 表示未约定。

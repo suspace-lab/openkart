@@ -27,6 +27,7 @@ pub(super) fn desktop_options(
         width: request.video.width,
         height: request.video.height,
         fullscreen: request.video.fullscreen,
+        fps_limit: None,
         antialiasing,
         boost_blur: request.video.boost_blur,
         adaptive_fov: request.video.adaptive_fov,
@@ -398,6 +399,7 @@ pub(super) fn launch_race(
         return Ok(None);
     }
     let vsync = args.vsync != Some(Vsync::Off);
+    let fps_limit = args.fps_limit.and_then(super::FpsLimit::rate);
     // Resolve exactly once before opening a window, keeping the pack for mounting.
     let load = || load_race(prepared, &request, &resolved, &args, profile, records);
     let summary = if args.headless {
@@ -439,6 +441,7 @@ pub(super) fn launch_race(
                         "height": request.video.height,
                         "fullscreen": request.video.fullscreen,
                         "vsync": vsync,
+                        "fpsLimit": fps_limit,
                         "controls": request.controls.active,
                     })),
                 }
@@ -448,7 +451,8 @@ pub(super) fn launch_race(
         }
         race.run_headless_observed(args.ticks.unwrap_or(DEFAULT_TICKS), outputs.observer)?
     } else {
-        let options = desktop_options(&request, antialiasing)?;
+        let mut options = desktop_options(&request, antialiasing)?;
+        options.fps_limit = fps_limit;
         let screenshot = args.screenshot.clone();
         let (mut race, share, _) = load()?;
         if remember {

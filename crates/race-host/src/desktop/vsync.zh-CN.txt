@@ -1,0 +1,1 @@
+OpenKart --vsync on：垂直同步已开启，实际呈现帧率通常受屏幕刷新率（{hz}）限制。当前设置为 --fps-limit {cap}。若要尝试更高的渲染帧率，请改用 --vsync off，画面可能撕裂。
