@@ -60,6 +60,7 @@ mod room_pets;
 use crate::host::{action, TimedInputEdge};
 use crate::session::live::{self, manual_reset_allowed, race_pause, DrivingInput as DesktopInput};
 use crate::session::remote::{Focus, Remote};
+pub(crate) use pacing::hosted_deadline;
 use pacing::FramePacing;
 
 pub(super) const MAX_BACKBUFFER_DIM: u32 = 4096;

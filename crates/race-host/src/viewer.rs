@@ -703,12 +703,16 @@ pub fn run_with_vsync(
             pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(|e| e.to_string())?;
         let mut viewer = Viewer::new(gpu, path, region, mode, outputs, vsync)?;
         let interval = Duration::from_secs_f64(1. / fps as f64);
+        let mut next = Instant::now();
         loop {
-            let start = Instant::now();
+            next = crate::desktop::hosted_deadline(next, Instant::now(), interval);
             if !viewer.tick(None)? {
                 return Ok(());
             }
-            std::thread::sleep(interval.saturating_sub(start.elapsed()));
+            let remaining = next.saturating_duration_since(Instant::now());
+            if !remaining.is_zero() {
+                std::thread::sleep(remaining);
+            }
         }
     }
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;

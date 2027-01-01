@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 // Absorb small wake-up delays without accumulating drift. Rebase after
 // loading or a missed frame so we never request a burst of catch-up draws.
-pub(super) fn hosted_deadline(due: Instant, now: Instant, interval: Duration) -> Instant {
+pub(crate) fn hosted_deadline(due: Instant, now: Instant, interval: Duration) -> Instant {
     if now.saturating_duration_since(due) > interval / 4 {
         now + interval
     } else {
@@ -118,6 +118,17 @@ mod tests {
         assert_eq!(next, at(16));
         assert_eq!(super::hosted_deadline(next, at(18), interval), at(32));
         assert_eq!(super::hosted_deadline(next, at(200), interval), at(216));
+    }
+
+    #[test]
+    fn hosted_overrun_does_not_sleep_another_frame() {
+        let start = Instant::now();
+        let interval = Duration::from_secs_f64(1. / 120.);
+        let due = super::hosted_deadline(start, start, interval);
+        let end = start + Duration::from_millis(9);
+        assert_eq!(due.saturating_duration_since(end), Duration::ZERO);
+        let following = super::hosted_deadline(due, end, interval);
+        assert_eq!(following, start + interval * 2);
     }
 
     #[test]
