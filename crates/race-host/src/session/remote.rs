@@ -232,7 +232,8 @@ fn send(tx: &mpsc::SyncSender<Value>, signals: &Signals, value: Value) {
 }
 
 fn read_line(
-    reader: &mut BufReader<impl Read>,
+    #[cfg(unix)] reader: &mut BufReader<impl Read>,
+    #[cfg(windows)] reader: &mut BufReader<File>,
     line: &mut Vec<u8>,
     _signals: &Signals,
 ) -> io::Result<()> {
@@ -249,12 +250,38 @@ fn read_line(
                 return Err(io::ErrorKind::Interrupted.into());
             }
             match reader.read(line) {
-                Err(e) if e.raw_os_error() == Some(232) => thread::sleep(Duration::from_millis(2)),
+                // File::read can collapse both an idle NOWAIT pipe and a
+                // disconnected peer into Ok(0). Only retry a live pipe.
+                Ok(0) => {
+                    use std::{os::windows::io::AsRawHandle, ptr::null_mut};
+                    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+                    let mut available = 0;
+                    // SAFETY: the reader owns the handle for this call. No data
+                    // is copied, and the only non-null output is a local DWORD.
+                    let live = unsafe {
+                        PeekNamedPipe(
+                            reader.get_ref().as_raw_handle(),
+                            null_mut(),
+                            0,
+                            null_mut(),
+                            &mut available,
+                            null_mut(),
+                        )
+                    };
+                    if live == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if available != 0 {
+                        continue;
+                    }
+                }
+                Err(e) if e.raw_os_error() == Some(232) => {}
                 result => {
                     line.truncate(result?);
                     break;
                 }
             }
+            thread::sleep(Duration::from_millis(2));
         }
     }
     if line.last() != Some(&b'\n') {
@@ -834,5 +861,46 @@ mod tests {
             thread::sleep(Duration::from_millis(1));
         }
         assert!(remote.lost());
+    }
+
+    fn heartbeat(id: u64) -> Vec<u8> {
+        let mut bytes = serde_json::to_vec(&json!({
+            "schema": CONTROL, "launchId": "test", "episode": 0, "id": id, "op": "heartbeat"
+        }))
+        .unwrap();
+        bytes.push(b'\n');
+        bytes
+    }
+
+    #[test]
+    fn idle_channel_accepts_a_later_message() {
+        let (mut owner, control) = idle_pair();
+        let remote = Remote::connect(control, None, "test".into()).unwrap();
+        thread::sleep(Duration::from_millis(40));
+        assert!(!remote.lost());
+        owner.write_all(&heartbeat(1)).unwrap();
+        assert_eq!(remote.control.inbox.recv_timeout(TIMEOUT).unwrap().id, 1);
+        assert!(!remote.lost());
+    }
+
+    #[test]
+    fn input_eof_revokes_control_while_heartbeats_continue() {
+        let (mut owner, control) = idle_pair();
+        let (input_owner, input) = idle_pair();
+        let remote = Remote::connect(control, Some(input), "test".into()).unwrap();
+        owner.write_all(&heartbeat(1)).unwrap();
+        assert_eq!(remote.control.inbox.recv_timeout(TIMEOUT).unwrap().id, 1);
+        assert!(!remote.lost());
+        drop(input_owner);
+        for id in 2..=11 {
+            if remote.lost() || owner.write_all(&heartbeat(id)).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            remote.lost(),
+            "input EOF must not wait for a heartbeat timeout"
+        );
     }
 }
