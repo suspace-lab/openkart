@@ -93,7 +93,7 @@ impl Port {
                 "retainedTextures":self.attachment_plan[2],"depthConsumers":self.attachment_plan[3],
                 "colorOnlyRasterPasses":self.attachment_plan[4],"depthRasterPasses":self.attachment_plan[5],
                 "elidedFullClearPasses":self.elided_full_clear_passes},
-            "scope":"Actual target/depth owners; frame-local physical identities and last use include present. Command and raster-plan counts retain validated rows; elidedFullClearPasses counts covered clear passes skipped by render. All existing images retain cross-frame contents; no store discard/transient aliasing. Depth16Unorm/Depth32Float logical bytes, not measured device memory."})
+            "scope":"Actual target/depth owners; frame-local physical identities and last use include present. Command and raster-plan counts retain validated rows; elidedFullClearPasses counts covered clear passes skipped by render. Private world D16 may be discarded when no resolve or HDR read remains. Depth16Unorm/Depth32Float logical bytes, not measured device memory."})
     }
     pub fn note_presentation(&mut self) {
         self.counters[5] += 1.;

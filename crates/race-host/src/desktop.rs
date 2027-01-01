@@ -888,9 +888,17 @@ impl Desktop {
                     RaceDisplayAction::LoadResources { attempt } => self.open_candidate(attempt),
                     RaceDisplayAction::Exit => return Ok(self.build_summary(Outcome::Finished)),
                     _ => {
-                        let session = self.session.as_ref().ok_or("missing hosted session")?;
+                        let session = self.session.as_mut().ok_or("missing hosted session")?;
                         let preview = self.preview.as_mut().ok_or("shared preview unavailable")?;
-                        if session.engine.gpu_lost() || preview.can_present(&session.engine)? {
+                        #[cfg(target_os = "macos")]
+                        let ready = session.engine.gpu_lost()
+                            || preview.can_submit_race(&session.engine)?;
+                        #[cfg(not(target_os = "macos"))]
+                        let ready =
+                            session.engine.gpu_lost() || preview.can_present(&session.engine)?;
+                        if ready {
+                            #[cfg(all(feature = "perf-timing", feature = "capture-placement"))]
+                            session.engine.diagnostics_enable(true);
                             drew = true;
                             next = pacing::hosted_deadline(next, Instant::now(), interval);
                             if let Some(outcome) = self.draw()? {
@@ -898,6 +906,15 @@ impl Desktop {
                             }
                         } else {
                             self.pacing = FramePacing::new(Instant::now());
+                        }
+                        #[cfg(all(feature = "perf-timing", feature = "capture-placement"))]
+                        if drew {
+                            if let Some(session) = &self.session {
+                                crate::perf_timing::event(format_args!(
+                                    "stages {:?}",
+                                    session.engine.diagnostics_read()
+                                ));
+                            }
                         }
                     }
                 }

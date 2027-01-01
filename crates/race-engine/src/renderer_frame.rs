@@ -323,7 +323,14 @@ impl BevyRenderer {
         let frames = state.frames.load(Ordering::Relaxed);
         drop(state);
         if let Some(output) = output {
+            #[cfg(feature = "perf-timing")]
+            let present_start = std::time::Instant::now();
             output.present();
+            #[cfg(feature = "perf-timing")]
+            crate::perf_timing::event(format_args!(
+                "surface_present elapsed_us={}",
+                present_start.elapsed().as_micros()
+            ));
         }
         self.health
             .check_frame("native Bevy presentation before ACK", sync_gl)?;

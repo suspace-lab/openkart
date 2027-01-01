@@ -474,6 +474,7 @@ impl Quads {
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
         depth: Option<&wgpu::TextureView>,
+        clear_depth: bool,
         draws: impl Iterator<Item = &'a Draw>,
     ) {
         let mut draws = draws.peekable();
@@ -497,7 +498,11 @@ impl Quads {
             depth_stencil_attachment: depth.map(|view| wgpu::RenderPassDepthStencilAttachment {
                 view,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
+                    load: if clear_depth {
+                        wgpu::LoadOp::Clear(1.)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,

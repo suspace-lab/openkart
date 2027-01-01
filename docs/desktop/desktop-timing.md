@@ -23,6 +23,22 @@ temporary directory and use `--ghost off`. Filter lines beginning with
   preparation. `pipeline_bind` marks the first encoding of that lease.
   Keys can recur across layouts, generations and lease lifetimes.
   A key unused in one capture may be needed later.
+- With a shared preview, match `queued` to `callback` by `seq` within one
+  process. The first timestamp precedes completion callback registration.
+  The second records when wgpu runs that callback, before texture delivery.
+  The gap includes any delay until a subsequent poll or submission. It does
+  not measure GPU execution time. Compare consecutive timestamps within
+  each series to locate uneven frame delivery.
+- For per-frame CPU stage totals in a hosted race, build with
+  `cargo build --locked --release -p openkart-cli -p openkart-race-host --features openkart-cli/perf-timing,openkart-race-host/capture-placement --bin openkart`.
+  Each `stages` vector alternates inclusive milliseconds and call count
+  in the order of `LABELS` in `crates/race-engine/src/diagnostics.rs`.
+  Timers are thread-local and nested, so do not sum them.
+- For a native window, `surface` records the configured physical size, present
+  mode and requested maximum frame latency. `surface_acquire` measures the CPU
+  wait for the next drawable. `surface_present` measures the CPU call to
+  `present()`. Both intervals are included in the surrounding draw when
+  rendering a race. Neither timestamp signals a completed display refresh.
 - The first `draw` reports CPU wall time through draw return. GPU execution
   and actual screen presentation require a separate measurement. Clock
   reads and stderr writes affect timings, especially on the first frame.

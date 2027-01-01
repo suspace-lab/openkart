@@ -95,6 +95,11 @@ async fn prepare(
         let caps = surface.get_capabilities(adapter);
         let mut config = surface_config(size, &caps, None).map_err(RuntimeError::message)?;
         config.present_mode = present_mode(vsync, &caps.present_modes);
+        #[cfg(feature = "perf-timing")]
+        crate::perf_timing::event(format_args!(
+            "surface {}x{} mode={:?} latency={}",
+            config.width, config.height, config.present_mode, config.desired_maximum_frame_latency
+        ));
         config
     } else {
         wgpu::SurfaceConfiguration {

@@ -65,7 +65,24 @@ See [showroom compositing](preview.md#showroom-compositing).
 For a live Metal benchmark, put `--bench` immediately after the binary path.
 The defaults are 2560×1440 physical pixels and 360 fps. Override them with
 `--render-size` and `--render-fps`. The example holds throttle and measures
-texture imports from 0.5 to 5.5 seconds of race time, including receiver jitter.
+texture imports from 0.5 to 5.5 seconds of race time by default, including receiver jitter.
+Use `--sample-seconds 20` for a longer run. `intervalsOver120HzPeriod` counts
+import intervals longer than 1/120 second (1.5 frame periods at 180 fps).
+Add `--import-times` to include `importTimesNs` in the JSON result. This array
+records import times in order, in nanoseconds since the first measured import.
+Use it to check whether long intervals recur at regular times.
+
+On macOS 14 or later, rebuild the bridge above and add `--display` to
+open a screen-sized Metal benchmark window. Close it to cancel. The owner
+imports every texture and copies the first one after each display tick
+to a drawable. It releases the others immediately. This keeps a slower
+display from blocking the producer on every frame.
+
+For example, use `--bench --display --render-fps 180` on a 60 Hz panel.
+`importFps` counts imported textures. `observedPresentFps` and
+`maxObservedPresentIntervalMs` use the latest nonzero Metal presentation
+timestamp observed by the receiver. A stalled receiver can miss timestamps.
+The default benchmark remains windowless.
 
 `estimatedFreshRefreshPct` estimates the share of refreshes with a new frame
 at 180 and 300 Hz. It assumes a fixed refresh period, random initial phase and

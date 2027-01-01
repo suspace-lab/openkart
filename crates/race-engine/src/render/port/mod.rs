@@ -266,7 +266,10 @@ fn ui_end(rows: &[[u32; STRIDE]], first: usize) -> usize {
             && rows[end][0] == 12
             && rows[end][1] == start[1]
             && rows[end][6] == start[6]
-            && rows[end][8] == start[8]
+            // Dashboard masks change the depth comparison per draw, not the
+            // attachment. Preserve order and never mix depthless pipelines.
+            && (rows[end][8] == start[8]
+                || (cfg!(not(target_arch = "wasm32")) && rows[end][8] != 0 && start[8] != 0))
         {
             end += 1;
         }

@@ -55,7 +55,21 @@ python3 examples/session_control.py "$OPENKART" --client "$PACK" --replay "$KSV"
 
 在可执行文件路径后紧跟 `--bench` 可测试 Metal 赛中性能。默认渲染尺寸为
 2560×1440 物理像素，目标为 360 fps。可用 `--render-size`、`--render-fps` 覆盖。
-示例持续给油，统计起跑后 0.5 至 5.5 秒内成功导入的纹理和帧间隔（含接收端抖动）。
+示例持续给油，默认统计起跑后 0.5 至 5.5 秒内成功导入的纹理和帧间隔（含接收端抖动）。
+可加上 `--sample-seconds 20` 延长采样。`intervalsOver120HzPeriod` 统计超过 1/120 秒
+的导入间隔数量，相当于在 180 fps 下超过 1.5 个帧周期。
+
+加上 `--import-times` 后，JSON 结果中的 `importTimesNs` 会按顺序记录每次导入相对
+首次采样的时间，单位为纳秒。可以用它检查长帧是否周期性出现。
+
+macOS 14 及以上可按上文重新编译 Metal 桥接库，然后加上 `--display` 打开覆盖屏幕的
+基准窗口。关闭窗口即可取消。接收端导入每一张纹理，每次屏幕刷新通知后只把第一张
+新纹理复制到显示缓冲，其他纹理立即释放，避免低刷新率屏幕让渲染端逐帧等待。
+
+例如，在 60 Hz 屏幕上使用 `--bench --display --render-fps 180`。
+`importFps` 统计纹理导入帧率。`observedPresentFps` 和 `maxObservedPresentIntervalMs`
+根据接收端读到的最新非零 Metal 呈现时间戳统计。接收端停顿时可能漏掉时间戳。
+默认基准仍然无窗口运行。
 
 `estimatedFreshRefreshPct` 估算 180 Hz 和 300 Hz 下能显示新画面的刷新占比。
 假设按固定间隔刷新，初始相位随机，每次取最新到达的纹理。每个导入间隔最多

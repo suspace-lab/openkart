@@ -6,6 +6,28 @@
 #include <servers/bootstrap.h>
 #include "openkart_preview.h"
 
+#ifdef HOSTED
+#import <QuartzCore/QuartzCore.h>
+#include <stdatomic.h>
+
+// Only the opt-in benchmark shows a window. AppKit and the Mach receiver
+// run on the main thread. The Metal presentation handler runs separately.
+static NSWindow *window;
+static CAMetalLayer *displayLayer;
+static bool displayDue;
+static atomic_uint_fast64_t presentedNs;
+
+@interface PreviewRefresh : NSObject
+@end
+@implementation PreviewRefresh
+- (void)tick:(id)sender { displayDue = true; }
+@end
+
+uint64_t host_presented_ns(void) {
+    return atomic_load(&presentedNs);
+}
+#endif
+
 static void releaseFrame(mach_port_t reply, OKFrame frame) {
     OKReleaseMessage msg = {0};
     msg.header.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND, 0);
@@ -51,8 +73,12 @@ static bool receiveFrame(mach_port_t port, pid_t pid, id<MTLCommandQueue> queue,
         MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
         MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT);
     // Bound hosted waits to 1 ms so the owner can drain its control pipes.
-    // The windowed event loop must remain nonblocking.
-    mach_msg_timeout_t timeout = layer ? 0 : 1;
+#ifdef HOSTED
+    const mach_msg_timeout_t timeout = 1;
+#else
+    // The standalone viewer receives notifications on the AppKit event loop.
+    const mach_msg_timeout_t timeout = 0;
+#endif
     if (mach_msg(header, options, 0, sizeof(data), port, timeout, MACH_PORT_NULL) != KERN_SUCCESS)
         return false;
     mach_msg_audit_trailer_t *trailer = (void *)((char *)header + sizeof(OKFrameMessage));
@@ -104,6 +130,11 @@ static bool receiveFrame(mach_port_t port, pid_t pid, id<MTLCommandQueue> queue,
     id<MTLBlitCommandEncoder> copy = [work blitCommandEncoder];
     [copy copyFromTexture:texture toTexture:drawable.texture];
     [copy endEncoding];
+#ifdef HOSTED
+    [drawable addPresentedHandler:^(id<MTLDrawable> d) {
+        if (d.presentedTime > 0) atomic_store(&presentedNs, (uint64_t)(d.presentedTime * 1e9));
+    }];
+#endif
     [work presentDrawable:drawable];
     [work addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
         if (buffer.status == MTLCommandBufferStatusError)
@@ -131,7 +162,7 @@ static mach_port_t listenForFrames(NSString *endpoint) {
 }
 
 #ifdef HOSTED
-// A single consumer for the Python smoke test. No NSApplication or window.
+// The default smoke test has no NSApplication or window.
 static id<MTLCommandQueue> hostQueue;
 unsigned host_open(const char *name) {
     @autoreleasepool {
@@ -139,10 +170,59 @@ unsigned host_open(const char *name) {
         return hostQueue ? listenForFrames([NSString stringWithUTF8String:name]) : 0;
     }
 }
+int host_start_display(void) {
+    if (@available(macOS 14.0, *)) {
+        @autoreleasepool {
+            [NSApplication sharedApplication];
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            [NSApp finishLaunching];
+            NSScreen *screen = NSScreen.mainScreen;
+            if (!screen || !hostQueue) return 0;
+            window = [[NSWindow alloc] initWithContentRect:screen.frame
+                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskFullSizeContentView
+                backing:NSBackingStoreBuffered defer:NO];
+            window.title = @"OpenKart Metal benchmark";
+            window.titlebarAppearsTransparent = YES;
+            window.releasedWhenClosed = NO;
+            window.backgroundColor = NSColor.blackColor;
+            window.opaque = YES;
+            window.hasShadow = NO;
+            displayLayer = [CAMetalLayer layer];
+            displayLayer.device = hostQueue.device;
+            displayLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+            displayLayer.framebufferOnly = NO;
+            displayLayer.opaque = YES;
+            displayLayer.contentsGravity = kCAGravityResizeAspect;
+            window.contentView.wantsLayer = YES;
+            window.contentView.layer = displayLayer;
+            [window orderFrontRegardless];
+            CADisplayLink *link = [window displayLinkWithTarget:[PreviewRefresh new]
+                                                      selector:@selector(tick:)];
+            [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+            return link != nil;
+        }
+    }
+    return 0;
+}
+
 int host_receive(unsigned port, int pid) {
     static uint64_t last;
     @autoreleasepool {
-        return receiveFrame(port, pid, hostQueue, nil, &last);
+        if (!window) return receiveFrame(port, pid, hostQueue, nil, &last);
+        NSEvent *event;
+        while ((event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantPast
+                                              inMode:NSDefaultRunLoopMode dequeue:YES])) {
+            [NSApp sendEvent:event];
+            if (!window.visible) return -1;
+        }
+        // Import every frame. Only acquire a drawable once per refresh.
+        bool show = displayDue;
+        bool imported = receiveFrame(port, pid, hostQueue, show ? displayLayer : nil, &last);
+        if (show && imported) {
+            displayDue = false;
+            [CATransaction flush];
+        }
+        return imported;
     }
 }
 #else

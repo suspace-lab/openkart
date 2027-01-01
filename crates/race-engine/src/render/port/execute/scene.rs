@@ -135,7 +135,7 @@ pub(super) fn world(
     hdr_target: Option<&wgpu::TextureView>,
     depth_view: &wgpu::TextureView,
     clear_color: bool,
-    depth_load: wgpu::LoadOp<f32>,
+    depth_ops: wgpu::Operations<f32>,
     executed: &mut EncodedPasses,
 ) -> Result<(), DrawError> {
     let drift = target_scene.drift_ext.as_deref();
@@ -151,7 +151,7 @@ pub(super) fn world(
             None,
             hdr_target.unwrap(),
             depth_view,
-            depth_load,
+            depth_ops.load,
             clip,
             clip.map(|v| v as f32),
             [0., 1.],
@@ -175,10 +175,7 @@ pub(super) fn world(
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth_view,
-                depth_ops: Some(wgpu::Operations {
-                    load: depth_load,
-                    store: wgpu::StoreOp::Store,
-                }),
+                depth_ops: Some(depth_ops),
                 stencil_ops: None,
             }),
             timestamp_writes: None,

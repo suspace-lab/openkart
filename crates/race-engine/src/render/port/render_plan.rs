@@ -308,20 +308,25 @@ impl RenderPlan {
     pub fn raster_depth(&self, row: usize) -> bool {
         self.raster_depth[row]
     }
-    /// A scoped clear is a raster draw and must keep its scissor. Only an
-    /// adjacent, full depth-only clear can become the HUD pass's load op.
-    pub fn clears_hud_depth(&self, row: usize) -> bool {
+    // Scoped clears are raster draws. Fold only an adjacent depth-only
+    // clear into a pass which already binds this exact depth attachment.
+    fn clears_depth_before(&self, row: usize, access: Access) -> bool {
         let clear = &self.steps[row];
         clear.access == Access::Clear
             && clear.color == Load::Unused
             && clear.depth == Load::Clear
-            && self
-                .steps
-                .get(row + 1)
-                .is_some_and(|next| next.access == Access::Hud && next.target == clear.target)
+            && self.steps.get(row + 1).is_some_and(|next| {
+                next.access == access && next.depth == Load::Preserve && next.target == clear.target
+            })
+    }
+    pub fn clears_hud_depth(&self, row: usize) -> bool {
+        self.clears_depth_before(row, Access::Hud)
+    }
+    pub fn clears_quad_depth(&self, row: usize) -> bool {
+        self.clears_depth_before(row, Access::Ui)
     }
 
-    /// D16 is still rendered and stored. Only skip its fullscreen D32
+    /// D16 is still rendered. Only skip its fullscreen D32
     /// conversion if the same owner clears D32 before any potential reader.
     /// FXAA, SMAA and boost blur consume color alone.
     pub fn depth_overwritten(&self, world: usize) -> bool {
@@ -503,6 +508,20 @@ mod tests {
         }
     }
     #[test]
+    fn only_adjacent_full_depth_clear_can_fold_into_dashboard() {
+        let clear = row(0, 7, 2, 0);
+        let normal = row(12, 7, 8, 1);
+        let mut dash = normal;
+        dash[8] = 1;
+        assert!(sealed(&[clear, dash], 7).clears_quad_depth(0));
+        assert!(!sealed(&[clear, normal, dash], 7).clears_quad_depth(0));
+        assert!(!sealed(&[clear, row(11, 7, 12, 0)], 7).clears_quad_depth(0));
+        for other in [row(0, 8, 2, 0), row(0, 7, 3, 0), row(1, 7, 2, 0)] {
+            assert!(!sealed(&[other, dash], 7).clears_quad_depth(0));
+        }
+    }
+
+    #[test]
     fn full_depth_clear_kills_only_unobserved_resolves() {
         let world = row(WORLD_WITH_DEPTH_RESOLVE, 7, 11, 0);
         let clear = row(0, 7, 2, 0);
@@ -552,7 +571,7 @@ mod tests {
         assert_eq!(plan.summary(), [2, 2, 2, 0, 1, 0]);
     }
     #[test]
-    fn dashboard_quad_depth_keeps_authored_mask_runs_separate() {
+    fn dashboard_mask_switches_keep_order_and_stop_before_depthless_quads() {
         let mut base = row(12, 4, 8, 1);
         base[6] = 3;
         base[8] = 1;
@@ -560,8 +579,19 @@ mod tests {
         mask[8] = 2;
         let normal = row(12, 4, 8, 1);
         let rows = [base, base, mask, base, normal];
-        assert_eq!(super::super::ui_end(&rows, 0), 2);
-        assert_eq!(super::super::ui_end(&rows, 2), 3);
+        assert_eq!(
+            super::super::ui_end(&rows, 0),
+            if cfg!(target_arch = "wasm32") { 2 } else { 4 }
+        );
+        assert_eq!(
+            super::super::ui_end(&rows, 2),
+            if cfg!(target_arch = "wasm32") { 3 } else { 4 }
+        );
+        for (field, value) in [(0, 11), (1, 7), (6, 2), (8, 0)] {
+            let mut barrier = mask;
+            barrier[field] = value;
+            assert_eq!(super::super::ui_end(&[base, barrier, mask], 0), 1);
+        }
         let plan = sealed(&rows, 4);
         assert_eq!(plan.depth_targets().collect::<Vec<_>>(), [4]);
         assert_eq!(plan.step(2).depth, Load::Preserve);
