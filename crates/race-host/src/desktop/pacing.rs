@@ -16,10 +16,27 @@ pub(crate) fn hosted_deadline(due: Instant, now: Instant, interval: Duration) ->
 // Wake at the next simulation boundary, rounding up to avoid a premature
 // redraw. This schedules a check only; the clock advances in draw as usual.
 #[cfg(target_os = "windows")]
-pub(super) fn substep_wait(accumulated_ms: f64) -> Duration {
+fn substep_wait(accumulated_ms: f64) -> Duration {
     let step = SimulationClock::SUBSTEP_MS;
     let remaining = step - accumulated_ms.clamp(0., step);
     Duration::from_nanos((remaining * 1e6).ceil() as u64)
+}
+
+// Opt in to trading CPU time for lower wake jitter on light tracks.
+// Poll returns through the normal event and deadline checks. Neither path
+// requests an early draw or adds the wake margin to the simulation clock.
+#[cfg(target_os = "windows")]
+pub(super) fn substep_flow(now: Instant, accumulated_ms: f64, precise: bool) -> super::ControlFlow {
+    use super::ControlFlow;
+    const MARGIN: Duration = Duration::from_micros(800);
+    let wait = substep_wait(accumulated_ms);
+    if !precise {
+        ControlFlow::WaitUntil(now + wait)
+    } else if wait <= MARGIN {
+        ControlFlow::Poll
+    } else {
+        ControlFlow::WaitUntil(now + (wait - MARGIN))
+    }
 }
 
 /// Gate native redraws without sleeping inside an event handler. Advance only
@@ -189,6 +206,30 @@ mod tests {
         assert_eq!(substep_wait(1.9999999), Duration::from_nanos(1));
         assert_eq!(substep_wait(2.), Duration::ZERO);
         assert_eq!(substep_wait(2.5), Duration::ZERO);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn precise_wake_polls_only_inside_the_last_800_us() {
+        use crate::desktop::ControlFlow::{Poll, WaitUntil};
+        let now = Instant::now();
+        for ms in [0., 1., 1.2, 1.25, 2.] {
+            assert_eq!(
+                substep_flow(now, ms, false),
+                WaitUntil(now + substep_wait(ms))
+            );
+        }
+        assert_eq!(
+            substep_flow(now, 0., true),
+            WaitUntil(now + Duration::from_micros(1200))
+        );
+        assert_eq!(
+            substep_flow(now, 1., true),
+            WaitUntil(now + Duration::from_micros(200))
+        );
+        assert_eq!(substep_flow(now, 1.2, true), Poll);
+        assert_eq!(substep_flow(now, 1.25, true), Poll);
+        assert_eq!(substep_flow(now, 2., true), Poll);
     }
 
     #[test]

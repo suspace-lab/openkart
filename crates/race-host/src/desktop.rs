@@ -2956,8 +2956,13 @@ impl ApplicationHandler for Desktop {
                     .as_ref()
                     .is_some_and(|session| !session.last.finished)
                 {
-                    event_loop.set_control_flow(ControlFlow::WaitUntil(
-                        now + pacing::substep_wait(accumulated_ms),
+                    static PRECISE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+                        std::env::var("OPENKART_PRECISE_WAKE").as_deref() == Ok("1")
+                    });
+                    event_loop.set_control_flow(pacing::substep_flow(
+                        now,
+                        accumulated_ms,
+                        *PRECISE,
                     ));
                     return;
                 }

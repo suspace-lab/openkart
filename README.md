@@ -100,6 +100,12 @@ each refresh may show a more recent steering or drift input. The display
 still refreshes at 60 Hz. The cap can reduce GPU load compared with uncapped
 rendering. If tearing is distracting, switch back to `--vsync on`.
 
+On Windows, set `OPENKART_PRECISE_WAKE=1` before starting an uncapped race
+to try shorter frame-time spikes on light tracks. The event loop polls during
+the final 800 microseconds before a simulation boundary. This uses more CPU
+and can reduce throughput on demanding tracks. Leave the variable unset for
+the default timer behavior. The simulation step and FPS cap stay unchanged.
+
 ## Driving eras
 
 Choose a speed and the default `auto` selects the driving rules. Standard,
