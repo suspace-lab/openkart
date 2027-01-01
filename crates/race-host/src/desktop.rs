@@ -882,6 +882,7 @@ impl Desktop {
                     .map(|_| self.build_summary(outcome))
                     .ok_or_else(|| "cancelled during loading".into());
             }
+            let mut drew = false;
             if self.race.is_some() && Instant::now() >= next {
                 match self.display.plan().action {
                     RaceDisplayAction::LoadResources { attempt } => self.open_candidate(attempt),
@@ -890,17 +891,43 @@ impl Desktop {
                         let session = self.session.as_ref().ok_or("missing hosted session")?;
                         let preview = self.preview.as_mut().ok_or("shared preview unavailable")?;
                         if session.engine.gpu_lost() || preview.can_present(&session.engine)? {
-                            next = Instant::now() + interval;
                             if let Some(outcome) = self.draw()? {
                                 return Ok(self.build_summary(outcome));
                             }
+                            drew = true;
+                            // Advance on a monotonic deadline so the polling/sleep overhead is not
+                            // added to every frame interval (previously 120 fps capped near 105 fps).
+                            // Resync instead of bursting catch-up frames when rendering overruns.
+                            let now = Instant::now();
+                            next += interval;
+                            if next <= now {
+                                next = now + interval;
+                            }
                         } else {
+                            // No free preview slot yet; retry shortly without accumulating deadline debt.
                             self.pacing = FramePacing::new(Instant::now());
+                            next = Instant::now() + Duration::from_millis(2);
                         }
                     }
                 }
             }
-            thread::sleep(Duration::from_millis(2));
+            // Keep control/input/event polling responsive, but tighten the last fraction of a
+            // millisecond before the frame deadline; the fixed 2 ms tail sleep used to overshoot
+            // an 8.33 ms (120 fps) interval by 1-2 ms on almost every frame.
+            let wait = if self.race.is_some() && (drew || Instant::now() < next) {
+                next.saturating_duration_since(Instant::now())
+            } else {
+                Duration::from_millis(2)
+            };
+            if wait > Duration::from_millis(2) {
+                thread::sleep(Duration::from_millis(2));
+            } else if wait > Duration::from_micros(300) {
+                thread::sleep(wait - Duration::from_micros(300));
+            } else if wait > Duration::ZERO {
+                std::hint::spin_loop();
+            } else {
+                thread::yield_now();
+            }
         }
     }
 
