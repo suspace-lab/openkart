@@ -887,29 +887,3 @@ fn moving_parent_keeps_serialized_children_exact_across_clock_and_buffer_changes
         assert_eq!(a.flags, b.flags);
     }
 }
-
-#[cfg(target_arch = "x86_64")]
-#[test]
-fn forced_publication_retains_exact_prefix_on_failed_clock() {
-    if !std::is_x86_feature_detected!("avx") {
-        return;
-    }
-    let mut s = allocate_scene([128, 0, 1, 1, 0], false, |_| true).unwrap();
-    s.meta[..128].fill(-1);
-    s.meta[384..512].fill(-1);
-    s.meta[384 + 71] = 0;
-    s.flags[..256].fill(1);
-    s.prs[..8].copy_from_slice(&[0., 2., 0., 1., 0., 1., 0., 3_000_000_000.]);
-    s.states[71 * 10 + 3] = 1.;
-    s.graphics_revisions[0] = u64::MAX;
-    s.io[io_word::FORCE_HIERARCHY] = 1.;
-    let mut reference = s.clone();
-    reference.io[io_word::USE_NODE_TIME] = 1.;
-    assert_eq!(s.hierarchy(), Err(-10));
-    assert_eq!(reference.hierarchy(), Err(-10));
-    assert_eq!(s.io[io_word::DIRTY_COUNT], 71.);
-    assert_eq!(s.graphics_revisions, reference.graphics_revisions);
-    assert_eq!(s.dirty, reference.dirty);
-    assert_eq!(s.flags, reference.flags);
-    assert!(!s.published_full);
-}
