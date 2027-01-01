@@ -4,6 +4,7 @@ pub type M = [f64; 16];
 pub const IDENTITY: M = [
     1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
 ];
+#[inline]
 pub fn multiply(a: M, b: M) -> M {
     // Multiply and accumulate in column-major order with this exact grouping.
     // Reassociation or fused multiply-add changes matrices, inverses, obstacle

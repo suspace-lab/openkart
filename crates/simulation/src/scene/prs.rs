@@ -44,14 +44,23 @@ impl Keys {
         }
     }
 }
+#[inline]
 pub fn uint(value: f64) -> Result<u32, i32> {
     if !value.is_finite() || !(0.0..=4294967296.).contains(&value) {
         Err(-10)
     } else {
-        Ok(f(value).trunc() as u64 as u32)
+        // Round at the wire boundary first. The validated range fits in i64,
+        // including 2^32 which must wrap to zero on the final conversion.
+        Ok(f(value) as i64 as u32)
     }
 }
+#[inline]
 pub fn word(value: f64) -> u32 {
+    // Scene times normally fit within one period. A signed cast truncates
+    // toward zero, then narrowing wraps negative offsets modulo 2^32.
+    if (-4294967296.0..4294967296.0).contains(&value) {
+        return value as i64 as u32;
+    }
     if !value.is_finite() || value == 0. {
         return 0;
     }
@@ -205,6 +214,13 @@ fn blend(a: [f64; 4], b: [f64; 4], t: f64) -> [f64; 4] {
 }
 fn axis(angle: f64, index: usize) -> [f64; 4] {
     let half = f(angle * 0.5);
+    // Unanimated Euler axes still participate in quaternion composition.
+    // Retain the sign of sin(-0) without calling the math library.
+    if half == 0. {
+        let mut q = [1., 0., 0., 0.];
+        q[index + 1] = half;
+        return q;
+    }
     let mut q = [f(half.cos()), 0., 0., 0.];
     q[index + 1] = f(half.sin());
     q
@@ -228,8 +244,20 @@ pub fn evaluate(
 ) -> Result<M, i32> {
     // Tracks share cycle transitions, but a later track can still reject the sample.
     let mut pending: [f64; 10] = state[..10].try_into().unwrap();
+    // Consecutive channels with identical bounds observe the same epoch,
+    // cycle and direction. A different span can flip the shared direction,
+    // so only reuse the immediately preceding successful clock sample.
+    let mut last = None;
     let matrix = evaluate_with_clock(prs, keys, fallback, |start, stop| {
-        sample_time(prs, &mut pending, time, start, stop, false)
+        let bounds = (start.to_bits(), stop.to_bits());
+        if let Some((previous, t)) = last {
+            if bounds == previous {
+                return Ok(t);
+            }
+        }
+        let t = sample_time(prs, &mut pending, time, start, stop, false)?;
+        last = Some((bounds, t));
+        Ok(t)
     })?;
     state[..10].copy_from_slice(&pending);
     Ok(matrix)
@@ -419,5 +447,84 @@ fn single_rotation_key_preserves_basis_bits_and_column_scaling() {
             }
         }
         assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+    }
+}
+
+#[test]
+fn clock_words_preserve_truncation_wrap_and_wire_rounding() {
+    let period = 4294967296.0;
+    for value in [
+        f64::NEG_INFINITY,
+        -2. * period,
+        -period - 0.5,
+        -period,
+        -period + 0.5,
+        -2.75,
+        -0.75,
+        -0.,
+        0.,
+        0.75,
+        1.5,
+        16777217.,
+        period - 1.,
+        period - 0.5,
+        period,
+        period + 0.5,
+        f64::MAX,
+        f64::INFINITY,
+        f64::NAN,
+    ] {
+        let rem = value.trunc() % period;
+        let expected = if rem < 0. { rem + period } else { rem };
+        assert_eq!(word(value), expected as u32);
+        let rounded = if (0.0..=period).contains(&value) {
+            Ok(f(value).trunc() as u64 as u32)
+        } else {
+            Err(-10)
+        };
+        assert_eq!(uint(value), rounded);
+    }
+}
+
+#[test]
+fn adjacent_clock_reuse_preserves_matrices_and_transitions() {
+    let keys = Keys::Wide(vec![0., 1., 0., 0., 0., 0., 80., 0., 1., 0., 0., 0.]);
+    let mut prs = [0.; 32];
+    prs[1] = 1.;
+    for i in [3, 8, 13] {
+        prs[i] = if i == 8 { 2. } else { 1. };
+        prs[i + 2] = 2.;
+        prs[i + 4] = 80.;
+    }
+    let fallback = [0.; 15];
+    for mode in [0., 1., 2.] {
+        prs[2] = mode;
+        for rotation_stop in [80., 40., 0.] {
+            prs[12] = rotation_stop;
+            let mut state = [0.; 10];
+            state[3] = 1.;
+            for time in [1, 42, 81, 82, 161, 0, 42, u32::MAX] {
+                let mut reference = state;
+                let expected = evaluate_with_clock(&prs, &keys, &fallback, |start, stop| {
+                    sample_time(&prs, &mut reference, time, start, stop, false)
+                })
+                .unwrap();
+                let actual = evaluate(&prs, &keys, &mut state, time, &fallback).unwrap();
+                assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+                assert_eq!(state.map(f64::to_bits), reference.map(f64::to_bits));
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_euler_axes_preserve_signed_zero() {
+    for angle in [0.0_f64, -0., f64::from_bits(1), -f64::from_bits(1)] {
+        for i in 0..3 {
+            let half = f(angle * 0.5);
+            let mut expected = [f(half.cos()), 0., 0., 0.];
+            expected[i + 1] = f(half.sin());
+            assert_eq!(axis(angle, i).map(f64::to_bits), expected.map(f64::to_bits));
+        }
     }
 }
