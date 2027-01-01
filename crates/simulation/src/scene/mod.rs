@@ -106,6 +106,8 @@ struct Scene {
     prs: Vec<f64>,
     // u32 time/f32 values are uploaded directly; no temporary wide key arena.
     keys: prs::Keys,
+    #[cfg(feature = "app-world")]
+    prs_plan: prs::Plan,
     black: Vec<f64>,
     io: [f64; io_word::WORDS],
     dirty: Vec<u32>,
@@ -443,6 +445,8 @@ fn allocate_scene(
         states: vec![0.; n * 10],
         prs: vec![0.; p * 32],
         keys: prs::Keys::new(k, compact),
+        #[cfg(feature = "app-world")]
+        prs_plan: prs::Plan::default(),
         black: vec![0.; b * 19],
         io: [0.; io_word::WORDS],
         dirty: vec![0; n],
@@ -579,6 +583,10 @@ fn seal(s: &mut Scene) -> i32 {
             }
         }
     }
+    #[cfg(feature = "app-world")]
+    {
+        s.prs_plan = prs::Plan::build(&s.prs, &s.keys);
+    }
     0
 }
 impl Scene {
@@ -629,12 +637,17 @@ impl Scene {
         if complete && self.cached[controller] {
             Ok(self.caches[controller])
         } else {
-            let matrix = prs::evaluate(
+            #[cfg(feature = "app-world")]
+            let samples = self.prs_plan.samples(controller);
+            #[cfg(not(feature = "app-world"))]
+            let samples = prs::Samples::default();
+            let matrix = prs::evaluate_cached(
                 &self.prs[at..at + 32],
                 &self.keys,
                 &mut self.states[id * 10..id * 10 + 10],
                 prs::word(time),
                 &self.input[id * 32..id * 32 + 15],
+                samples,
             )?;
             if complete {
                 self.caches[controller] = matrix;
@@ -1451,6 +1464,9 @@ impl Scene {
             #[cfg(target_arch = "x86_64")]
             if matches!(kind, 0 | 4 | 5) {
                 self.serialized_locals_ready = false;
+            }
+            if matches!(kind, 13 | 14) {
+                self.prs_plan = prs::Plan::default();
             }
             if matches!(kind, 0 | 3 | 4 | 13 | 14) {
                 std::sync::Arc::make_mut(&mut self.template);
