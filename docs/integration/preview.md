@@ -52,7 +52,7 @@ running. Use the event stream alone to avoid allocating any preview textures.
    on generation changes. Return stale frames without displaying them. Correlate
    with events using episode and simulation time. Sequence numbers are independent.
 4. Sample as top-left, physical-pixel UNORM color. Preserve aspect ratio, ignore
-   alpha and avoid a second vertical flip or color conversion. Treat the export as
+   alpha for race frames and avoid a second vertical flip or color conversion. Treat the export as
    read-only. Return it only after the consumer GPU finishes reading. For longer
    retention copy into a private texture and return after that copy completes.
 5. At most three slots are retained. With all slots busy the game skips preview
@@ -61,6 +61,25 @@ running. Use the event stream alone to avoid allocating any preview textures.
    disconnect or timeout leaves play running and can emit `previewUnavailable`
    on the event stream. No final frame or shutdown message is guaranteed. Release
    imported objects and endpoints on child exit. Reconnect only on a new launch.
+
+### Showroom compositing
+
+Read `preview.hosted.showroomAlpha` from `openkart schema --command session --json`.
+With `premultiplied`, hosted `--showroom` textures already have a transparent
+background. No extra switch is required. If the field is missing or
+`unspecified`, verify the imported pixels before relying on alpha. The BGRA
+or RGBA format alone does not establish how to composite the frame.
+
+On macOS Metal, preserve the imported texture’s alpha channel.
+Composite the frame over the host background with premultiplied alpha. Use `One`
+for the source and `OneMinusSourceAlpha` for the destination, giving
+`src.rgb + dst.rgb * (1 - src.a)`. Multiplying source color by alpha again
+darkens translucent edges. For a solid background, draw the background first,
+then blend the showroom frame. A direct copy to an opaque window overwrites it.
+
+The [Metal receiver test](viewers.md) checks the first imported frame.
+Compositing on Windows and Linux remains unverified. `openkart.preview/1`
+does not guarantee meaningful alpha across all backends and modes.
 
 ## Binary contract
 

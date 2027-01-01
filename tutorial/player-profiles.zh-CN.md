@@ -4,7 +4,7 @@
 
 ## 新建档案，先试一局
 
-档案保存车型 ID、角色和随身装备。车辆外观和改装保存在车库。先[设置资源目录](getting-started.zh-CN.md#3-发现本地资源包)。
+YAML 配置选择默认档案。档案保存当前车型、角色、随身装备和成绩。配套车库按车型保存车牌、配件和成长。先[设置资源目录](getting-started.zh-CN.md#3-发现本地资源包)。
 查出车和角色的完整 ID，把它们分别填到 KART 和 DRIVER。
 
 ```sh
@@ -21,7 +21,7 @@ openkart run --dry-run --profile player.json
 
 ## 设为默认档案
 
-在已有配置中切档，先运行 `openkart profile use --profile player.json --dry-run` 预览，去掉 `--dry-run` 后生效。命令会验证档案并写入绝对路径。`openkart profile use --clear` 只解除默认引用。其他键和注释保持原样。无法安全编辑时请手动修改下面的顶层键。YAML 中的相对路径以配置文件所在目录为准。首次创建配置也可以用 `openkart config init --client DATA --profile player.json`。
+在已有配置中切档，先运行 `openkart profile use --profile player.json --dry-run` 预览，去掉 `--dry-run` 后生效。命令会验证档案和已有车库，再把档案绝对路径写入配置。`openkart profile use --clear` 只解除默认引用。其他键和注释保持原样。无法安全编辑时请手动修改下面的顶层键。YAML 中的相对路径以配置文件所在目录为准。首次创建配置也可以用 `openkart config init --client DATA --profile player.json`。
 
 ```yaml
 profile: player.json
@@ -39,7 +39,7 @@ profile: player.json
 }
 ```
 
-喷漆和胎印随玩家保存。默认档案旁的 `garage.json` 只保存已改装车辆。自定义档案 `player.json` 对应 `player.json.garage.json`。没有文件或没有这辆车的记录时使用原厂配置。旧档案下次保存时自动迁移，同车型以车库已有记录为准。`profile show` 会展示合并结果。
+喷漆和胎印随玩家保存。默认档案旁的 `garage.json` 只保存已改装车辆。自定义档案 `player.json` 对应 `player.json.garage.json`。备份档案时一起保存已有车库。原厂车明确指定的行号保存在当前档案中。编辑旧档案时会迁移内置改装，完全相同的键以车库记录为准。不同旧名称指向同一车型且改装冲突时，编辑会停止。`profile show` 会展示合并结果。
 
 ```json
 {
@@ -122,7 +122,7 @@ openkart run --profile player.json --ghost off
 用 `openkart schema --json` 查看命令索引，用
 `openkart schema --command api.profile.patch --json` 查看补丁字段和类型。
 将 `PROFILE` 和 `CFG` 设为已有目录下两个不同的绝对路径，把 `PACK` 换成资源目录。
-以下命令可离线创建部分档案和 YAML，仅读写显式指定的文件，不打开资源包或读取历史选择。
+以下命令可离线创建部分档案和 YAML，使用指定的配置、档案及其配套车库，不打开资源包或读取历史选择。
 
 ```sh
 printf '%s\n' '{"format":"openkart.profile/1"}' |
@@ -135,14 +135,14 @@ openkart api config set-profile --config "$CFG" --profile "$PROFILE" --dry-run
 ```
 
 创建不覆盖已有文件。配置输入可用 YAML 或 JSON，须提供 `region` 和一个非空路径（`client` 或 `content`）。
-只保存明确给出的设置。读取返回原始字节的 `revision`，不追踪配置内的引用。
-切档时验证档案，仅修改顶层 `profile` 为绝对路径。把预览中的 `revision` 赋给 `REV`，
+只保存明确给出的设置。配置的 `revision` 只覆盖 YAML，读取配置时不追踪引用。档案的 `revision` 同时覆盖档案和车库。
+切档时验证档案和已有车库，仅修改顶层 `profile` 为绝对路径。把预览中的 `revision` 赋给 `REV`，
 将 `--dry-run` 换成 `--if-revision "$REV"` 即可提交。解除引用时把 `--profile "$PROFILE"`
 换成 `--clear` 并重新预览。遇到不能无损修改的复杂 YAML 请手动编辑。
 
 修改已有档案时，将以下 JSON 存入 `patch.json`。用 `set` 设置字符串选择器，用 `unset` 清除着色覆盖。
 两项都要提供，至少一项非空。字段使用规范顶层名称或 `equipment.FIELD`，整项替换，禁止重复、别名、
-空值赋值和修改格式。更换已有绑定行的车型时须显式处理旧行。灯、涂装和原车 Exceed 冲突也须同时解除。
+空值赋值和修改格式。设置 `kart` 时自动读取目标车的改装，可同时指定匹配的 `equipment.kartItemId`。灯、涂装和原车 Exceed 冲突也须同时解除。
 
 ```json
 {"schema":"openkart.profile-patch/1","set":{"character":"DRIVER"},"unset":["riderColor"]}
@@ -176,7 +176,7 @@ openkart api catalog tuning --client "$PACK" --region "$REGION" --kart-id "$KART
 openkart api tune compile --client "$PACK" --region "$REGION" --input intent.json
 ```
 
-`profile edit` 只改一个已有文件。指定 `--profile FILE` 或用 `--default-profile` 明确选择 YAML 默认档。
+`profile edit` 编辑一个已有档案，可能同时更新配套车库。指定 `--profile FILE` 或用 `--default-profile` 明确选择 YAML 默认档。
 可重复传入 `--set PATH=JSON` 和 `--unset PATH`，不能重复操作同一字段或与快捷项冲突。纯字段操作不传包参数。
 `--dry-run` 不创建文件、不读写选择记忆。`--explain` 显示上下文和补丁，省略预览时仍会提交。
 用 `--json` 取得预览的 `revision`，将 `--dry-run` 换成 `--if-revision "$REV"` 一次提交整组修改。
@@ -208,6 +208,7 @@ openkart api tune compile --client "$PACK" --region "$REGION" --input intent.jso
 `compile` 输入的 `schema` 为 `openkart.tune-compile/1`，提供读档返回的 `profile` 对象、字符串 `kartId`、
 整数 `kartItemId` 和非空 `changes`。可指定 `tunes`（id、tier 对象数组）、`parts`（槽位到 ID 的映射）、
 `level`、`research`、`skills`（id、points 对象数组）、`exceed`（stock），或单独使用 `resetPerformance: true`。
+用 `openkart api profile read` 读取当前档案，再用 `openkart api tune compile --client "$PACK" --region "$REGION" --input request.json` 跨车编译。两步默认使用当前启用的档案，可用 `--config YAML` 选择配置。指定其他档案时两步都加 `--profile FILE`，它优先于配置。`tune show` 也支持指定档案。未选车时也会查询当前车库，没有启用档案时可新建改装。同车编译未指定档案和配置时只用内联数据。回放时使用编译的完整输出或 `profile edit --dry-run --json --explain` 返回的 `explanation.patch`。保留可选的 `kartBindings`，旧车名和行号会映射到同一车型。输入的 `profile` 必须是该档案读回的对象。未指定的成长字段来自目标车。若修订号变化，请重新读档并编译。
 用 `schema --command api.tune.compile` 查看类型。校验车辆行、槽位和预算后直接输出含车型和行的补丁，
 不写文件。提交给 `api profile patch` 时带上原档修订号。
 

@@ -67,6 +67,11 @@ fn story(config: Option<&Path>, args: &RunArgs, argv: &[OsString]) -> Result<(),
         if let Some(path) = &args.client {
             cmd.arg("--client").arg(path);
         }
+        if let Some(path) = &args.profile {
+            cmd.arg("--profile").arg(path);
+        } else if args.no_profile {
+            cmd.arg("--no-profile");
+        }
         if let Some(region) = args.region {
             cmd.arg("--region")
                 .arg(serde_json::json!(region).as_str().unwrap());
@@ -172,6 +177,13 @@ impl Menu<'_> {
     fn command(&self, words: &[&str]) -> Result<Process, String> {
         let mut cmd = cli(self.config, words)?;
         cmd.arg("--client").arg(&self.data);
+        if matches!(words.first(), Some(&"run" | &"progress")) {
+            if let Some(path) = &self.profile {
+                cmd.arg("--profile").arg(path);
+            } else {
+                cmd.arg("--no-profile");
+            }
+        }
         Ok(cmd)
     }
     fn progress(&self) -> Result<(), String> {
@@ -202,6 +214,8 @@ impl Menu<'_> {
         let argv = cmd.get_args().map(|s| s.to_owned()).collect::<Vec<_>>();
         let args = RunArgs {
             story: Some(id.into()),
+            profile: self.profile.clone(),
+            no_profile: self.profile.is_none(),
             client: Some(self.data.clone()),
             ..Default::default()
         };
@@ -440,7 +454,14 @@ pub(super) fn start(config: Option<&Path>, client: Option<PathBuf>) -> Result<()
         }
         let result = match action.as_str() {
             "1" => menu.race(false),
-            "2" => lessons(config, Some(&menu.data), None, None, None, false),
+            "2" => lessons(
+                config,
+                Some(&menu.data),
+                menu.profile.as_deref(),
+                None,
+                None,
+                false,
+            ),
             "3" => menu.story(false),
             "4" => menu.network(),
             "5" => menu.account(),

@@ -27,6 +27,7 @@ pub(super) struct Store {
     legacy: PathBuf,
     pub(crate) cache: crate::cache::Cache,
     player: Option<PathBuf>,
+    resume: crate::cache::Cache,
     pack: String,
 }
 
@@ -49,6 +50,7 @@ impl Store {
             .join(format!("{:x}", key.finalize()));
         Ok(Self {
             cache: crate::cache::Cache::new(config, &format!("{hash:x}"))?,
+            resume: crate::cache::Cache::story(config, profile, &format!("{hash:x}"))?,
             legacy,
             player: profile.map(Path::to_owned),
             pack: format!("{hash:x}"),
@@ -71,12 +73,12 @@ impl Store {
         let Some(path) = &self.player else {
             return Ok(());
         };
-        let profile = crate::Profile::load(path)?;
+        let profile = crate::Profile::read_player(path)?;
         if profile.free_race.is_none() && !profile.progress.values().any(|p| p.story.last.is_some())
         {
             return Ok(());
         }
-        crate::machine::update_progress(path, |p| {
+        crate::machine::migrate_player(path, |p| {
             if let Some(old) = p.free_race.take() {
                 if self.cache.trial().is_none() {
                     self.cache.save_trial(&old.into())?;
@@ -84,7 +86,7 @@ impl Store {
             }
             for (pack, progress) in &mut p.progress {
                 if let Some(last) = progress.story.last.take() {
-                    let cache = crate::cache::Cache::new(config, pack)?;
+                    let cache = crate::cache::Cache::story(config, Some(path), pack)?;
                     if cache.last_story().is_none() && valid(&last) {
                         cache.remember_story(&last)?;
                     }
@@ -98,7 +100,9 @@ impl Store {
         let Some(path) = &self.player else {
             return Ok(None);
         };
-        Ok(crate::Profile::load(path)?.progress.remove(&self.pack))
+        Ok(crate::Profile::read_player(path)?
+            .progress
+            .remove(&self.pack))
     }
 
     pub fn story(&self) -> Result<Story, String> {
@@ -107,18 +111,25 @@ impl Store {
             None => Story::read(&self.legacy)?,
         };
         story.validate()?;
-        if let Some(last) = self.cache.last_story().filter(|id| valid(id)) {
+        if let Some(last) = self.resume.last_story().filter(|id| valid(id)) {
             story.last = Some(last);
         }
         Ok(story)
+    }
+
+    pub fn copy_guest_resume(&self, config: &Path, path: &Path) -> Result<(), String> {
+        if let Some(last) = self.resume.last_story().filter(|id| valid(id)) {
+            crate::cache::Cache::story(config, Some(path), &self.pack)?.remember_story(&last)?;
+        }
+        Ok(())
     }
 
     pub fn import(&self, player: &mut crate::Profile) -> Result<(), String> {
         if !player.progress.contains_key(&self.pack) {
             let mut story = Story::read(&self.legacy)?;
             if let Some(old) = story.last.take() {
-                if self.cache.last_story().is_none() {
-                    let _ = self.cache.remember_story(&old);
+                if self.resume.last_story().is_none() {
+                    let _ = self.resume.remember_story(&old);
                 }
             }
             let lessons = Progress::read(&self.legacy).map_err(|e| e.to_string())?;
@@ -156,7 +167,7 @@ impl Store {
         } else {
             Story::save_attempt(&self.legacy, mission, passed, false)?;
         }
-        self.cache.remember_story(mission)
+        self.resume.remember_story(mission)
     }
 }
 
@@ -332,10 +343,10 @@ pub struct Args {
     /// Local Data directory.
     #[arg(long)]
     client: Option<PathBuf>,
-    /// Override the rider profile used for progress.
+    /// Read passes and resume history for this player without loading the garage.
     #[arg(long, conflicts_with = "no_profile")]
     profile: Option<PathBuf>,
-    /// Use progress scoped to the configuration instead of a rider.
+    /// Read guest progress and resume history for this configuration and pack.
     #[arg(long)]
     no_profile: bool,
     /// Read only story history, without opening the lesson catalog.
@@ -538,7 +549,7 @@ fn profile_keeps_first_clear_grade_story_and_legacy_progress_across_moves() -> R
     assert_eq!(restored.load()?.license_grade(), Some(4));
     assert!(restored.story()?.last.is_none());
     let same_client = Store::new(&profile, Some(&moved), &exams)?;
-    assert_eq!(same_client.story()?.last.as_deref(), Some("chapter2:5"));
+    assert!(same_client.story()?.last.is_none());
     assert!(!fs::read_to_string(&moved).unwrap().contains("\"last\""));
     assert!(restored.story()?.passed.contains("chapter2:4:1"));
     Ok(())

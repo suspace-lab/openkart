@@ -235,6 +235,18 @@ impl Assets {
                     || display.uniform_id.is_some()
                     || display.plate_id.is_some()
                     || display.decal_id.is_some()
+                    || display.pet_id.is_some()
+                    || display.flying_pet_id.is_some()
+                    || display.balloon_id.is_some()
+                    || display.head_band_id.is_some()
+                    || display.goggle_id.is_some()
+                    || display.hand_gear_l_id.is_some()
+                    || display.head_phone_id.is_some()
+                    || display.aura_id.is_some()
+                    || display.wrap_id.is_some()
+                    || display.tail_light_id.is_some()
+                    || display.exhaust_id.is_some()
+                    || display.transform_preview
                 {
                     return Err("Missing paint palette or equipment catalog".into());
                 }
@@ -378,6 +390,18 @@ impl Viewer {
                         uniform_id: None,
                         plate_id: None,
                         decal_id: None,
+                        pet_id: None,
+                        flying_pet_id: None,
+                        balloon_id: None,
+                        head_band_id: None,
+                        goggle_id: None,
+                        hand_gear_l_id: None,
+                        head_phone_id: None,
+                        aura_id: None,
+                        wrap_id: None,
+                        tail_light_id: None,
+                        exhaust_id: None,
+                        transform_preview: false,
                     },
                 )?;
                 (scene, None, None, "showroom")
@@ -416,6 +440,7 @@ impl Viewer {
             zoom: f64,
         }
         let previous = self.revision;
+        let mut discard_preview = false;
         if let Some(clock) = &mut self.clock {
             clock.change(op, args)?;
             if self.revision != clock.revision {
@@ -433,6 +458,7 @@ impl Viewer {
                 self.prepared = None;
                 self.revision = clock.revision;
                 self.drag = None;
+                discard_preview = true;
                 // The first published frame after a discontinuity must land
                 // exactly at the requested time, even during running playback.
                 self.last = None;
@@ -451,6 +477,7 @@ impl Viewer {
                     let next = self.assets.garage(&mut self.gpu, self.session, display);
                     std::mem::replace(&mut self.scene, next?).dispose(&mut self.gpu);
                     self.time = 0.;
+                    discard_preview = true;
                 }
                 Op::Orbit => {
                     let Orbit { x, y, zoom } =
@@ -469,7 +496,7 @@ impl Viewer {
             }
             self.revision += 1;
         }
-        if self.revision != previous {
+        if discard_preview && self.revision != previous {
             if let Some(p) = &self.outputs.preview {
                 p.discard_pending();
             }
@@ -678,25 +705,13 @@ pub fn run_with_vsync(
         let interval = Duration::from_secs_f64(1. / fps as f64);
         let mut next = Instant::now();
         loop {
+            next = crate::desktop::hosted_deadline(next, Instant::now(), interval);
             if !viewer.tick(None)? {
                 return Ok(());
             }
-            let now = Instant::now();
-            next += interval;
-            if next <= now {
-                next = now + interval;
-            }
-            let wait = next.saturating_duration_since(now);
-            if wait > Duration::from_millis(2) {
-                std::thread::sleep(wait - Duration::from_millis(1));
-            }
-            while Instant::now() < next {
-                let rem = next.saturating_duration_since(Instant::now());
-                if rem > Duration::from_micros(300) {
-                    std::thread::sleep(rem - Duration::from_micros(300));
-                } else {
-                    std::hint::spin_loop();
-                }
+            let remaining = next.saturating_duration_since(Instant::now());
+            if !remaining.is_zero() {
+                std::thread::sleep(remaining);
             }
         }
     }

@@ -358,10 +358,12 @@ Visibility has no effect on equipment or vehicle performance.
 ## Keyboard and prediction
 
 Native drivers receive the complete field at the start, every three
-committed steps, on reconnect and at settlement. A driver present from
-the start can forecast local motion from accepted commands and pending
-controls. After a history gap, the client can use the latest authoritative
-frames. The window uses the same car poses, camera and HUD as local driving.
+committed steps, on reconnect and at settlement. A new kart impact also
+sends the field on that step. Simultaneous impacts share one update.
+Consecutive impacts between the same pair keep the regular cadence.
+A driver present from the start can forecast local motion from accepted
+commands and pending controls. After a history gap, the client can use
+the latest authoritative frames. The window uses the same car poses, camera and HUD as local driving.
 Forecasts cannot award a finish or change the room's results. Frame updates
 use additional bandwidth. Diagnostic client measurements do not establish
 capacity for a room full of native windows.

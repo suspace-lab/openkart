@@ -4,6 +4,29 @@ mod raster;
 mod scene;
 mod transfer;
 
+// The private D16 world attachment is cleared on every validated use.
+// A drift pass can still sample depth after the main world draw.
+fn world_depth_ops(
+    load: AttachmentLoad,
+    private_d16: bool,
+    resolve: bool,
+    drift: bool,
+) -> wgpu::Operations<f32> {
+    let clear = load == AttachmentLoad::Clear;
+    wgpu::Operations {
+        load: if clear {
+            wgpu::LoadOp::Clear(1.)
+        } else {
+            wgpu::LoadOp::Load
+        },
+        store: if clear && private_d16 && !resolve && !drift {
+            wgpu::StoreOp::Discard
+        } else {
+            wgpu::StoreOp::Store
+        },
+    }
+}
+
 impl Port {
     pub fn render<'w>(
         &'w self,
@@ -41,7 +64,8 @@ impl Port {
             let clear_hud = cfg!(not(target_arch = "wasm32"))
                 && f.plan.clears_hud_depth(i)
                 && scene(f.commands[i + 1][2]).drift_ext.is_none();
-            if clear_hud {
+            let clear_quads = cfg!(not(target_arch = "wasm32")) && f.plan.clears_quad_depth(i);
+            if clear_hud || clear_quads {
                 i += 1;
             }
             let r = f.commands[i];
@@ -69,6 +93,7 @@ impl Port {
                     encoder,
                     &image.view,
                     (r[8] != 0).then(|| image.depth.as_ref().unwrap()),
+                    clear_quads,
                     f.ui.range(i..end).map(|(_, draw)| draw),
                 );
                 i = end;
@@ -159,11 +184,8 @@ impl Port {
                 };
                 let depth_view =
                     depth.map_or_else(|| image.depth.as_ref().unwrap(), |depth| &depth.view);
-                let depth_load = if attachment.depth == AttachmentLoad::Clear {
-                    wgpu::LoadOp::Clear(1.)
-                } else {
-                    wgpu::LoadOp::Load
-                };
+                let resolve =
+                    depth.filter(|_| cfg!(target_arch = "wasm32") || !f.plan.depth_overwritten(i));
                 scene::world(
                     device,
                     encoder,
@@ -174,12 +196,15 @@ impl Port {
                     hdr_target.as_ref(),
                     depth_view,
                     clear_color,
-                    depth_load,
+                    world_depth_ops(
+                        attachment.depth,
+                        depth.is_some(),
+                        resolve.is_some(),
+                        drift.is_some(),
+                    ),
                     &mut executed,
                 )?;
-                if let Some(depth) =
-                    depth.filter(|_| cfg!(target_arch = "wasm32") || !f.plan.depth_overwritten(i))
-                {
+                if let Some(depth) = resolve {
                     // The direct world shader already oriented both attachments.
                     self.copy_depth(encoder, image, &depth.resolve_group, false);
                     executed.special += 1;
@@ -394,3 +419,18 @@ override flip_y:bool=true;
 // interleave used attributes in TS. Registered native HUD/quad producers could
 // retire that packing (NOT_MEASURED); preserve grow/shrink, shared groups,
 // normalized attributes, callback mutations and GL/GPU restore/frame A/B first.
+
+#[test]
+fn only_unused_private_world_depth_can_be_discarded() {
+    use wgpu::StoreOp::{Discard, Store};
+    use AttachmentLoad::{Clear, Preserve};
+    assert_eq!(world_depth_ops(Clear, true, false, false).store, Discard);
+    for (load, private, resolve, drift) in [
+        (Preserve, true, false, false),
+        (Clear, false, false, false),
+        (Clear, true, true, false),
+        (Clear, true, false, true),
+    ] {
+        assert_eq!(world_depth_ops(load, private, resolve, drift).store, Store);
+    }
+}

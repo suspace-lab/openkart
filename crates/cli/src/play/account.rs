@@ -41,8 +41,9 @@ impl Menu<'_> {
     }
 
     pub(super) fn create_account(&mut self, mut player: Profile) -> Result<(), String> {
-        crate::progress::Store::new(&self.config_path, None, &self.data)?.import(&mut player)?;
         let path = self.config_path.with_extension("player.json");
+        let guest = crate::progress::Store::new(&self.config_path, None, &self.data)?;
+        guest.import(&mut player)?;
         if !self.config_path.exists() {
             call::read(&mut self.command(&["config", "init"])?)?;
         }
@@ -54,6 +55,7 @@ impl Menu<'_> {
                 .arg("--input")
                 .arg(input.path()),
         )?;
+        guest.copy_guest_resume(&self.config_path, &path)?;
         call::read(call::cli(self.config, &["profile", "use", "--profile"])?.arg(&path))?;
         self.profile = Some(path);
         Ok(())
@@ -105,16 +107,13 @@ impl Menu<'_> {
                 if race.character.as_ref() == Some(&id) {
                     return Ok(false);
                 }
-                if let Some(saved) = saved {
-                    call::read(&mut self.command(&[
-                        "profile",
-                        "edit",
-                        "--default-profile",
-                        "--if-revision",
-                        &saved.revision,
-                        "--character-id",
-                        &id,
-                    ])?)?;
+                if let (Some(saved), Some(path)) = (saved, &self.profile) {
+                    call::read(
+                        self.command(&["profile", "edit"])?
+                            .arg("--profile")
+                            .arg(path)
+                            .args(["--if-revision", &saved.revision, "--character-id", &id]),
+                    )?;
                 } else if !guest_trial {
                     let actual = Race::default().preview(self)?;
                     self.create_account(Profile {
@@ -126,12 +125,13 @@ impl Menu<'_> {
                 race.character = Some(id);
             }
             CabinPage::Equipment => {
-                let mut gear = self
-                    .player()?
-                    .map(|p| Gear::equipped(&serde_json::json!(p.equipment)))
+                let saved = self.profile.as_deref().map(read).transpose()?;
+                let mut gear = saved
+                    .as_ref()
+                    .map(|s| Gear::equipped(&s.profile["equipment"]))
                     .unwrap_or_default();
                 let previous = gear.clone();
-                gear.edit(self, race)?;
+                gear.edit(self, race, saved.map(|s| s.revision))?;
                 return Ok(previous != gear);
             }
         }
@@ -219,19 +219,12 @@ impl Menu<'_> {
                         let Some(name) = crate::profile::profile_nickname(Some(&name))? else {
                             return Ok(());
                         };
-                        if let Some(saved) = &saved {
+                        if let (Some(saved), Some(path)) = (&saved, &self.profile) {
                             call::read(
-                                call::cli(
-                                    self.config,
-                                    &[
-                                        "profile",
-                                        "edit",
-                                        "--default-profile",
-                                        "--if-revision",
-                                        &saved.revision,
-                                    ],
-                                )?
-                                .arg(format!("--nickname={name}")),
+                                call::cli(None, &["profile", "edit", "--profile"])?
+                                    .arg(path)
+                                    .args(["--if-revision", &saved.revision])
+                                    .arg(format!("--nickname={name}")),
                             )?;
                         } else {
                             self.create_default_player(Some(name))?;

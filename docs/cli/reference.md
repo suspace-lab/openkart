@@ -360,6 +360,15 @@ Read the [stream and error rules](#offline-machine-protocol) below.
   `changes`. Supply concrete `tunes` (objects with `id` and `tier`), `parts`
   (slot to ID), `level`, `research`, `skills` (objects with `id` and `points`),
   or `exceed` set to `stock`. Use `resetPerformance: true` alone to reset.
+  When changing models or starting from a player without a selected kart,
+  compilation looks up the destination in the active garage. Override it with
+  `--profile FILE`. With no active profile an unbound input can start a new build.
+  Same-model edits use the inline profile unless you supply `--profile` or `--config`.
+  The configured default and explicit model use the same parked upgrades.
+  Changing rows for the same model retains its parts.
+  Supply the exact inline profile returned by `api profile read` for that file.
+  Omitted progression fields come from the destination kart. If the revision
+  changes, read and compile again before submitting the patch.
   Inspect `schema --command api.tune.compile` for types. The result is an
   ordinary profile patch binding the chosen model and row. Compilation
   validates the garage without writing. Submit it with `api profile patch`
@@ -384,9 +393,12 @@ additional runtime constraints. Only implemented leaf commands appear.
 
 Machine commands always run with JSON and without prompts. The
 `--json` and `--non-interactive` switches are optional. Use plain `--help`
-for human help or add `--json` for discovery. Only `api config` accepts
-`--config`, after the action. These file commands never consult an implicit
-config, saved choices, capture settings, a local pack or personal records.
+for human help or add `--json` for discovery. Use `--config` with `api config`, `api profile read` or `api tune compile`.
+For profile reads and cross-model compilation, `--profile FILE` wins. Otherwise
+the CLI uses the profile selected by `--config`, then `OPENKART_CONFIG`, then
+`~/.openkart/config.yaml`. Relative profile paths resolve beside the YAML file.
+If the selected file is missing or invalid, the command fails without trying
+another profile. Profile creation and patching require explicit target paths.
 
 ### File documents
 
@@ -397,11 +409,11 @@ config, saved choices, capture settings, a local pack or personal records.
   in YAML or JSON. Supply one nonempty path (`client` or `content`) and a `region`, including
   `auto` if desired. Other sections are optional. The file contains only the
   supplied settings. Referenced paths are never opened.
-- `config set-profile` validates the selected profile and writes an absolute
+- `config set-profile` checks the selected profile and any existing garage, then writes an absolute
   reference. `--clear` removes the reference without following it. Other YAML
   bytes, comments and line endings survive. Edit complex YAML manually if
   the top-level key cannot be changed safely.
-- `profile read` returns `openkart.profile-read/1` with a typed `profile` and
+- `profile read` defaults to the active profile and returns `openkart.profile-read/1` with a typed `profile` and
   a `revision`. `profile create` accepts the existing JSON file format.
   A partial profile needs only `{"format":"openkart.profile/1"}`.
 - `profile patch` is the sole API for editing an existing profile. Supply a
@@ -436,7 +448,11 @@ timestamp.
 Profile reads return the selected kart with its garage equipment applied.
 The saved profile keeps the model ID and rider equipment. The revision covers
 both files, including changes to the garage alone. Legacy inline vehicle
-equipment moves to the garage on save. Existing garage entries take priority.
+equipment moves to the garage on a player or vehicle edit. Existing entries
+for the exact key take priority. The optional `kartBindings` object in a
+generated patch maps old names and row keys to canonical models. Keep it
+intact when replaying the `explanation.patch` object from
+`profile edit --dry-run --json --explain` or the full output of `api tune compile`. Conflicting builds under different keys stop the edit.
 
 For updates, pass the preview's `revision` as `--if-revision`. Any byte
 change, even whitespace, can invalidate it. A stale revision fails before
@@ -653,7 +669,10 @@ See [legacy stock input](../gameplay/p872-stock.md) for vehicle overrides.
 See [defaults by speed](../gameplay/driving-eras.md#defaults-by-speed) and
 [record and share compatibility](../gameplay/driving-eras.md#records-and-sharing).
 
-To change karts without carrying over saved upgrades, add `--no-inherited-performance`.
+Selecting a different kart with `--kart`, `--kart-item-id` or `kartItemId` in
+`--race-equipment` loads that kart’s own garage build and keeps the rider’s gear.
+This also applies to an explicit `--profile FILE` with `--one-shot`.
+To ignore the destination kart’s saved upgrades, add `--no-inherited-performance`.
 The CLI applies the garage performance reset in memory before explicit race equipment.
 Selecting a model with `--kart` also drops the inherited kart row. Driver, pets and
 cosmetics remain subject to pack compatibility. Check `scope.ignoreInheritedPerformance`
@@ -700,7 +719,12 @@ the same profile path used for the race. Use `openkart progress --no-profile`
 for the history tied to the configuration file. Supply the same `--client`
 and `--config` paths if you overrode them when playing.
 
-Ordinary desktop story sessions cache the last mission locally and retain passes in the active profile.
+Ordinary desktop story sessions cache the last mission separately by config,
+pack and player path. Guests have their own history. Old shared resume files
+without a player identity are ignored. The menu keeps the selected player
+until you reopen it or create a player. Progress, lesson and story queries
+read player data independently of the garage. Selecting a new profile checks
+its garage first. A missing garage is valid.
 Headless runs, screenshots, external sessions and `--records off` skip story
 history. Use `--story resume` to restart at the beginning of the last mission.
 `--story play` marks blocked missions, accepts `b` to go back and `q` to exit.

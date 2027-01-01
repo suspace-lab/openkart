@@ -63,6 +63,24 @@ impl Cache {
                 .join(format!("{:x}", key.finalize())),
         ))
     }
+    // Old last-story.json files at the shared root do not identify a player.
+    // Keep trial preferences shared, but never guess who owns a resume point.
+    pub fn story(config: &Path, profile: Option<&Path>, pack: &str) -> Result<Self, String> {
+        let root = Self::new(config, pack)?;
+        let scope = match profile {
+            Some(path) => format!(
+                "player-{:x}",
+                Sha256::digest(
+                    std::path::absolute(path)
+                        .map_err(|e| e.to_string())?
+                        .as_os_str()
+                        .as_encoded_bytes()
+                )
+            ),
+            None => "guest".to_owned(),
+        };
+        Ok(Self(root.0.join(scope)))
+    }
     pub fn directory(&self) -> &Path {
         &self.0
     }

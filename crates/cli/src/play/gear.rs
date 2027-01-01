@@ -2,6 +2,7 @@
 //! slot list to decode older race presets containing vehicle cosmetics.
 use super::{ask, call, text, ui, Menu};
 use crate::{
+    EquipmentItem,
     EquipmentSlot::{self, *},
     RaceEquipmentSelection,
 };
@@ -48,7 +49,7 @@ const RIDER: &[EquipmentSlot] = &[
 
 #[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
-pub struct Gear(BTreeMap<String, u16>);
+pub struct Gear(BTreeMap<String, EquipmentItem>);
 
 impl std::str::FromStr for Gear {
     type Err = String;
@@ -56,6 +57,13 @@ impl std::str::FromStr for Gear {
         let gear: Self = serde_json::from_str(input).map_err(|e| e.to_string())?;
         gear.selection()?;
         Ok(gear)
+    }
+}
+
+fn label(item: &EquipmentItem) -> String {
+    match item {
+        EquipmentItem::Id(id) => id.to_string(),
+        EquipmentItem::Name(name) => name.chars().filter(|c| !c.is_control()).collect(),
     }
 }
 
@@ -72,12 +80,12 @@ impl Gear {
         for slot in SLOTS {
             let mut used = false;
             for &(tag, _, _) in slot.categories() {
-                if let Some(&id) = self.0.get(tag) {
+                if let Some(id) = self.0.get(tag) {
                     if used {
                         return Err(format!("Duplicate slot: {}", slot.label()));
                     }
                     used = true;
-                    fields.insert(format!("{tag}Id"), id.into());
+                    fields.insert(format!("{tag}Id"), serde_json::json!(id));
                 }
             }
         }
@@ -105,7 +113,7 @@ impl Gear {
             self.0.remove(tag);
         }
         if let Some((tag, id)) = item {
-            self.0.insert(tag, id);
+            self.0.insert(tag, EquipmentItem::Id(id));
         }
         Ok(())
     }
@@ -122,11 +130,8 @@ impl Gear {
         let mut gear = Self::default();
         for slot in RIDER {
             for &(tag, _, _) in slot.categories() {
-                if let Some(id) = eq[format!("{tag}Id")]
-                    .as_u64()
-                    .and_then(|v| u16::try_from(v).ok())
-                {
-                    gear.0.insert(tag.into(), id);
+                if let Ok(item) = serde_json::from_value(eq[format!("{tag}Id")].clone()) {
+                    gear.0.insert(tag.into(), item);
                 }
             }
         }
@@ -138,14 +143,28 @@ impl Gear {
         menu: &mut Menu,
         previous: &Self,
         rider: &super::race::Race,
+        revision: &mut Option<String>,
     ) -> Result<(), String> {
         if previous == self {
             return Ok(());
         }
-        let creating = menu.profile.is_none();
-        rider.apply_gear(menu, self.clone())?;
-        if !creating {
-            self.write(menu, previous)?;
+        if let Some(path) = menu.profile.clone() {
+            // A removal needs no catalog lookup. In particular an item missing
+            // from the current pack must not prevent its own removal.
+            let mut added = self.clone();
+            added
+                .0
+                .retain(|key, value| previous.0.get(key) != Some(value));
+            if !added.is_empty() {
+                rider.apply_gear(menu, added)?;
+            }
+            let rev = revision.as_mut().ok_or("Missing profile revision")?;
+            *rev = self.write(&path, previous, rev)?;
+        } else {
+            rider.apply_gear(menu, self.clone())?;
+            if let Some(path) = &menu.profile {
+                *revision = Some(super::account::read(path)?.revision);
+            }
         }
         Ok(())
     }
@@ -154,6 +173,7 @@ impl Gear {
         &mut self,
         menu: &mut Menu,
         rider: &super::race::Race,
+        mut revision: Option<String>,
     ) -> Result<(), String> {
         if ui::active() {
             let mut pos = ui::Position::default();
@@ -172,6 +192,7 @@ impl Gear {
                         let mut row = ui::Entry::action(&(i + 1).to_string(), key);
                         for &(tag, _, _) in slot.categories() {
                             if let Some(id) = self.0.get(tag) {
+                                let id = label(id);
                                 let id = if slot.categories().len() > 1 {
                                     format!("{tag}:{id}")
                                 } else {
@@ -218,7 +239,7 @@ impl Gear {
                 } else {
                     return Ok(());
                 }
-                self.persist(menu, &previous, rider)?;
+                self.persist(menu, &previous, rider, &mut revision)?;
             }
         }
         loop {
@@ -226,7 +247,9 @@ impl Gear {
                 let selected = slot
                     .categories()
                     .iter()
-                    .find_map(|&(tag, _, _)| self.0.get(tag).map(|id| format!("  {tag}:{id}")))
+                    .find_map(|&(tag, _, _)| {
+                        self.0.get(tag).map(|id| format!("  {tag}:{}", label(id)))
+                    })
                     .unwrap_or_default();
                 eprintln!("{:>2}. {}{selected}", i + 1, text(slot.categories()[0].0));
             }
@@ -237,7 +260,7 @@ impl Gear {
                 "0" => {
                     if ask("gear_reset", "n")? == "y" {
                         self.0.clear();
-                        self.persist(menu, &previous, rider)?;
+                        self.persist(menu, &previous, rider, &mut revision)?;
                     }
                     continue;
                 }
@@ -262,7 +285,7 @@ impl Gear {
             {
                 self.replace(slot, Some(&id))?;
             }
-            self.persist(menu, &previous, rider)?;
+            self.persist(menu, &previous, rider, &mut revision)?;
         }
     }
 
@@ -278,8 +301,14 @@ impl Gear {
         Ok(())
     }
 
-    fn write(&self, menu: &Menu, previous: &Self) -> Result<(), String> {
-        let mut cmd = call::cli(menu.config, &["profile", "edit", "--default-profile"])?;
+    fn write(
+        &self,
+        path: &std::path::Path,
+        previous: &Self,
+        revision: &str,
+    ) -> Result<String, String> {
+        let mut cmd = call::cli(None, &["profile", "edit", "--json", "--profile"])?;
+        cmd.arg(path).args(["--if-revision", revision]);
         for slot in RIDER {
             let categories = slot.categories();
             if !categories
@@ -290,17 +319,23 @@ impl Gear {
             }
             for &(tag, _, _) in categories {
                 if let Some(id) = self.0.get(tag) {
-                    cmd.arg("--set").arg(format!("equipment.{tag}Id={id}"));
+                    cmd.arg("--set")
+                        .arg(format!("equipment.{tag}Id={}", serde_json::json!(id)));
                 } else {
                     cmd.arg("--unset").arg(format!("equipment.{tag}Id"));
                 }
             }
         }
-        call::read(&mut cmd)?;
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Written {
+            result_revision: String,
+        }
+        let written: Written = call::json(&mut cmd)?;
         if !ui::active() {
             eprintln!("{}", text("gear_saved"));
         }
-        Ok(())
+        Ok(written.result_revision)
     }
 }
 
@@ -308,6 +343,23 @@ impl Gear {
 mod tests {
     use super::*;
     use crate::EquipmentItem;
+
+    #[test]
+    fn named_gear_survives_other_slot_changes() {
+        let mut gear = Gear::equipped(&serde_json::json!({"goggleId":"258","petId":"old pet"}));
+        assert_eq!(
+            gear.selection().unwrap().goggle_id,
+            Some(EquipmentItem::Name("258".into()))
+        );
+        gear.replace(Goggle, Some("1")).unwrap();
+        let saved: Gear = serde_json::to_string(&gear).unwrap().parse().unwrap();
+        assert_eq!(
+            saved.selection().unwrap().pet_id,
+            Some(EquipmentItem::Name("old pet".into()))
+        );
+        gear.replace(Pet, None).unwrap();
+        assert_eq!(gear.selection().unwrap().pet_id, None);
+    }
 
     #[test]
     fn every_menu_category_maps_to_a_race_field() {

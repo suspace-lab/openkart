@@ -368,7 +368,12 @@ impl Part {
 }
 
 impl Race {
-    fn create_profile(&self, menu: &mut Menu, kart: &str) -> Result<Option<PathBuf>, String> {
+    fn create_profile(
+        &self,
+        menu: &mut Menu,
+        kart: &str,
+        row: u16,
+    ) -> Result<Option<PathBuf>, String> {
         let path = menu.config_path.with_extension("player.json");
         eprintln!("{}", path.display());
         if !confirm("garage_create")? {
@@ -383,6 +388,10 @@ impl Race {
         };
         menu.create_account(crate::Profile {
             kart: Some(kart.into()),
+            equipment: crate::RaceEquipmentSelection {
+                kart_item_id: Some(row),
+                ..Default::default()
+            },
             character: Some(character),
             ..Default::default()
         })?;
@@ -430,6 +439,21 @@ impl Race {
 }
 
 impl Menu<'_> {
+    pub(super) fn selected_model(
+        &self,
+        name: Option<&str>,
+        row: Option<u16>,
+    ) -> Result<Option<String>, String> {
+        if name.is_none() && row.is_none() {
+            return Ok(None);
+        }
+        let browser = self.browser("karts")?;
+        Ok(browser
+            .profile_index(name, row)
+            .map(|i| browser.id(i).to_owned())
+            .or_else(|| name.map(str::to_owned)))
+    }
+
     pub(in crate::play) fn garage(&mut self) -> Result<(), String> {
         Race::default().kart_menu(self, true).map(|_| ())
     }
@@ -512,32 +536,22 @@ impl Garage {
         let path = menu.profile.clone();
         let saved = path.as_deref().map(read).transpose()?;
         let profile = saved.as_ref().map(|s| &s.profile).unwrap_or(&Value::Null);
-        let mut current = profile["kart"].as_str().map(str::to_owned);
+        let model = profile["kart"].as_str();
         let row_id = profile["equipment"]["kartItemId"]
             .as_u64()
             .and_then(|v| u16::try_from(v).ok());
-        if row_id.is_some() && current.is_none() {
-            let info: Value = call::json(&mut menu.command(&[
-                "tune",
-                "show",
-                "--section",
-                "tunes",
-                "--json",
-            ])?)?;
-            current = info["kart"].as_str().map(str::to_owned);
-        }
-
+        let current = menu.selected_model(model, row_id)?;
         let mut catalog = None;
         if ui::active() {
             let eq = &profile["equipment"];
             let mut browser = menu.browser("karts")?;
-            if let Some(i) = browser.profile_index(current.as_deref(), row_id) {
-                current = Some(browser.id(i).into());
-            }
             if let Some(id) = &current {
                 if !summary(eq, None).is_empty() {
                     let mut cmd = menu.command(&["tune", "show", "--json"])?;
                     cmd.arg("--kart").arg(id);
+                    if let Some(path) = &path {
+                        cmd.arg("--profile").arg(path);
+                    }
                     if let Some(item) = row_id {
                         cmd.arg("--kart-item-id").arg(item.to_string());
                     }
@@ -547,8 +561,12 @@ impl Garage {
             browser.set_profile(current.as_deref(), row_id, summary(eq, catalog.as_ref()));
             if let Some(path) = &path {
                 for (id, build) in crate::machine::cars::cars(path)? {
-                    if current.as_ref() != Some(&id) {
-                        browser.mark_kart(id, summary(&json!(build.equipment), None));
+                    let model = browser
+                        .profile_index(Some(&id), build.equipment.kart_item_id)
+                        .map(|i| browser.id(i).to_owned())
+                        .unwrap_or(id);
+                    if current.as_ref() != Some(&model) {
+                        browser.mark_kart(model, summary(&json!(build.equipment), None));
                     }
                 }
             }
@@ -574,18 +592,12 @@ impl Garage {
         let is_current = current
             .as_ref()
             .is_some_and(|s| s.eq_ignore_ascii_case(&kart));
-        let parked = path
-            .as_deref()
-            .filter(|_| !is_current)
-            .map(|path| crate::machine::cars::for_kart(path, &kart))
-            .transpose()?
-            .unwrap_or_default();
         let mut cmd = menu.command(&["tune", "show", "--json"])?;
         cmd.arg("--kart").arg(&kart);
-        if let Some(id) = row_id
-            .filter(|_| is_current)
-            .or(parked.equipment.kart_item_id)
-        {
+        if let Some(path) = path.as_ref() {
+            cmd.arg("--profile").arg(path);
+        }
+        if let Some(id) = row_id.filter(|_| is_current) {
             cmd.arg("--kart-item-id").arg(id.to_string());
         }
         let catalog: Catalog = match catalog
@@ -637,18 +649,19 @@ impl Garage {
                 )?
             }
         };
+        let existing = saved.is_some();
         let (path, mut saved) = match (path.take(), saved.take()) {
             (Some(path), Some(saved)) => (path, saved),
             _ => {
-                let Some(path) = race.create_profile(menu, &kart)? else {
+                let Some(path) = race.create_profile(menu, &kart, catalog.kart_item_id)? else {
                     return Ok(false);
                 };
                 let saved = read(&path)?;
                 (path, saved)
             }
         };
-        if current.is_some() && !is_current {
-            if !confirm("garage_switch")? {
+        if existing && !is_current {
+            if current.is_some() && !confirm("garage_switch")? {
                 return Ok(false);
             }
             saved = catalog.edit(menu, &path, &saved, &kart, &[])?;

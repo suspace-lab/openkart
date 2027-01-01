@@ -230,6 +230,7 @@ fn faults(rtt: u32, loss: u32) -> Outcome<Finish> {
     let mut steering = [0.; 2];
     let mut drift = false;
     let mut taps = 0;
+    let mut cadence = cadence::Cadence::default();
     let mut contacts = 0;
     let mut casts = 0;
     let mut hits = 0;
@@ -367,8 +368,9 @@ fn faults(rtt: u32, loss: u32) -> Outcome<Finish> {
                 }
             }
         }
-        if a.steps() % 3 == 0 {
-            let update = Broadcast::new(&a, &seats, cursor, World::capture(&a));
+        let world = World::capture(&a);
+        if cadence.due(a.steps(), &world.contacts) {
+            let update = Broadcast::new(&a, &seats, cursor, world);
             for (i, (link, ..)) in peers.iter_mut().enumerate() {
                 if let Some((c, s)) = link {
                     let mut snap = update.snapshot(&a, Some(i), true, true);

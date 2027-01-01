@@ -32,7 +32,7 @@ openkart session --host hosted --render-size 960x640 --render-fps 60 \
 ```
 
 The launcher supplies dedicated inherited endpoints and drains them concurrently.
-Choose 15–120 fps and a fixed physical size. The game renders the final image
+Choose 15–360 fps and a fixed physical size. The game renders the final image
 including HUD directly into a shared slot without creating a window. Follow the
 [platform import and release rules](preview.md). After each generation change,
 import the first frame and release it when GPU reads complete. This confirms
@@ -56,6 +56,45 @@ python3 examples/session_control.py "$OPENKART" --client "$PACK" --region "$REGI
 python3 examples/session_control.py "$OPENKART" --client "$PACK" --replay "$KSV"
 ```
 
+Add `--check-showroom-alpha` after `--showroom` in the example above to test
+the first frame imported by the Metal receiver. Use an opaque kart with space
+around it. The check fails on a missing frame, missing transparent black
+background or missing opaque pixels. Only this check reads pixels back.
+See [showroom compositing](preview.md#showroom-compositing).
+
+For a live Metal benchmark, put `--bench` immediately after the binary path.
+The defaults are 2560×1440 physical pixels and 360 fps. Override them with
+`--render-size` and `--render-fps`. The example holds throttle and measures
+texture imports from 0.5 to 5.5 seconds of race time by default, including receiver jitter.
+Use `--sample-seconds 20` for a longer run. `intervalsOver120HzPeriod` counts
+import intervals longer than 1/120 second (1.5 frame periods at 180 fps).
+Add `--import-times` to include `importTimesNs` in the JSON result. This array
+records import times in order, in nanoseconds since the first measured import.
+Use it to check whether long intervals recur at regular times.
+
+On macOS 14 or later, rebuild the bridge above and add `--display` to
+open a screen-sized Metal benchmark window. Close it to cancel. The owner
+imports every texture and copies the first one after each display tick
+to a drawable. It releases the others immediately. This keeps a slower
+display from blocking the producer on every frame.
+
+For example, use `--bench --display --render-fps 180` on a 60 Hz panel.
+`importFps` counts imported textures. `observedPresentFps` and
+`maxObservedPresentIntervalMs` use the latest nonzero Metal presentation
+timestamp observed by the receiver. A stalled receiver can miss timestamps.
+The default benchmark remains windowless.
+
+`estimatedFreshRefreshPct` estimates the share of refreshes with a new frame
+at 180 and 300 Hz. It assumes a fixed refresh period, random initial phase and
+the latest imported texture at each refresh. Sum the import intervals capped
+at one refresh period and divide by the sample duration. The estimate excludes
+the desktop compositor and drawable waits. It cannot verify monitor presentation.
+
+```sh
+python3 examples/session_control.py "$OPENKART" --bench --client "$PACK" \
+  --track "$TRACK" --kart "$KART" --character "$CHARACTER"
+```
+
 ## Showroom and replay
 
 Keep the hosted options through `--preview-v1`. Replace driving, config and
@@ -70,12 +109,18 @@ Omit `args` for heartbeat, exit, leave, pause and resume.
 
 | Mode | Operation | Fields inside `args` |
 |---|---|---|
-| Showroom | `setDisplay` | Full replacement with `kart`, `character` and optional numeric `color`, `uniformId`, `plateId`, `decalId` |
+| Showroom | `setDisplay` | Full replacement with `kart`, `character`, optional numeric `color`, `uniformId`, `plateId`, `decalId`, `petId`, `flyingPetId`, `balloonId`, `headBandId`, `goggleId`, `handGearLId`, `headPhoneId`, `auraId`, optional selector strings `wrapId`, `tailLightId`, `exhaustId`, and optional boolean `transformPreview` |
 | Showroom | `orbit` | Absolute drag coordinates `x`, `y` in 0–1 and `zoom` in 0.5–2 |
 | Replay | `pause`, `resume` | None |
 | Replay | `seek` | `positionMs` within the recording |
 | Replay | `setRate` | `rate` in 0.1–8 |
 | Replay | `selectRider` | Zero-based `rider` |
+
+Extended equipment requires `--client`. Part selectors accept numeric strings
+or category-qualified IDs such as `"partsCoating12:3"`, `"partsTailLamp:5"`
+and `"partsBoosterEffect12:2"`. Set `transformPreview` to `true` for transformation
+and boost effects. Missing or conflicting rider decorations may be skipped.
+In that case `applied` confirms the scene change only.
 
 Coalesce pointer motions locally and send the final seek on release.
 A seek, rider switch or showroom change advances `revision`. Use the reply's

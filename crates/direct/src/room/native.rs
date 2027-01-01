@@ -415,6 +415,7 @@ pub(super) struct FrameSink {
     forecast: Option<(usize, RolloutFrame)>,
     changed: bool,
     smoothing: CorrectionOffset,
+    impacted: [bool; 8],
     previous: Option<(Instant, NativeFrame)>,
     last_draw: Instant,
     local: Option<usize>,
@@ -443,6 +444,7 @@ impl FrameSink {
             forecast: None,
             changed: false,
             smoothing: Default::default(),
+            impacted: [false; 8],
             previous: None,
             last_draw: Instant::now(),
             local: None,
@@ -514,6 +516,21 @@ impl FrameSink {
         }
         self.previous = self.accepted.take().map(|f| (Instant::now(), f));
         self.local = seat.checked_sub(1).map(usize::from);
+        // Blending across an impulse can show a departing peer still
+        // approaching. Keep the new velocity and pose for this pair only.
+        self.impacted.fill(false);
+        if let Some(world) = &s.world {
+            for (_, pair) in &world.contacts {
+                for &slot in pair {
+                    if let Some(hit) = self.impacted.get_mut(usize::from(slot)) {
+                        *hit = true;
+                    }
+                }
+            }
+        }
+        if self.local.is_some_and(|i| self.impacted[i]) {
+            self.smoothing = Default::default();
+        }
         self.accepted = Some(NativeFrame {
             status,
             frames: s.frames.clone(),
@@ -560,7 +577,7 @@ impl FrameSink {
                 self.previous = None;
             } else {
                 for (i, (car, from)) in frame.frames.iter_mut().zip(&prior.frames).enumerate() {
-                    if self.local != Some(i) {
+                    if self.local != Some(i) && !self.impacted[i] {
                         interpolate(from, car, alpha);
                     }
                 }

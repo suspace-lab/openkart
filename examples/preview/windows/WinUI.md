@@ -19,6 +19,15 @@ This integration sketch targets a WinUI 3 desktop owner. It has not been run on 
 5. Convert pointer positions relative to the fitted image. Forward focus loss
    and disconnect on close. Keep heartbeats independent of frame arrival.
 
+The example presents an opaque race. For a showroom over a custom background,
+check `preview.hosted.showroomAlpha` in the session schema. If it is missing
+or `unspecified`, verify the imported texture first. When the texture contains
+premultiplied alpha, draw the background and then blend the textured quad
+with `D3D12_BLEND_ONE` and `D3D12_BLEND_INV_SRC_ALPHA` for source and destination
+color. Keep `DXGI_ALPHA_MODE_IGNORE` for that fully composited output.
+Copying the frame directly to this swap chain would hide the background.
+See [showroom compositing](../../../docs/integration/preview.md#showroom-compositing).
+
 The C++/WinRT fragment assumes an initialized panel, matching DX12 command
 queue and DXGI factory. Include the WinUI 3 native swap-chain interop header.
 Use the panel's composition scale to calculate the physical dimensions.

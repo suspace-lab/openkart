@@ -400,14 +400,25 @@ impl Menu<'_> {
         let saved = super::account::read(path)?;
         let before: crate::Profile =
             serde_json::from_value(saved.profile).map_err(|e| e.to_string())?;
-        let mut cmd = call::cli(None, &["profile", "edit", "--profile"])?;
-        cmd.arg(path).args(["--if-revision", &saved.revision]);
-        if before.kart == choice.kart
-            && before.character == choice.character
-            && choice.gear.is_empty()
-        {
+        // Preflight returns canonical IDs, even when the saved selector is a
+        // localized name or only an inventory row.
+        let current = if choice.kart.is_some() && before.kart != choice.kart {
+            self.selected_model(before.kart.as_deref(), before.equipment.kart_item_id)?
+        } else {
+            before.kart.clone()
+        };
+        let switching = choice.kart.is_some() && choice.kart != current;
+        if !switching && before.character == choice.character && choice.gear.is_empty() {
             return Ok(true);
         }
+        let mut cmd = if switching {
+            self.command(&["profile", "edit"])?
+        } else {
+            call::cli(None, &["profile", "edit"])?
+        };
+        cmd.arg("--profile")
+            .arg(path)
+            .args(["--if-revision", &saved.revision]);
         let mut equipment = before.equipment.clone();
         if choice.character != before.character {
             if let Some(id) = &choice.character {
@@ -415,18 +426,16 @@ impl Menu<'_> {
                 equipment.character_id = None;
             }
         }
-        if choice.kart != before.kart {
-            if let Some(id) = &choice.kart {
-                if before.kart.is_some() || equipment.kart_item_id.is_some() {
-                    if !garage::confirm("garage_switch")? {
-                        return Ok(false);
-                    }
-                }
-                cmd.arg("--set").arg(format!("kart={}", json!(id)));
+        if let Some(id) = choice.kart.as_ref().filter(|_| switching) {
+            if (before.kart.is_some() || equipment.kart_item_id.is_some())
+                && !garage::confirm("garage_switch")?
+            {
+                return Ok(false);
             }
+            cmd.arg("--set").arg(format!("kart={}", json!(id)));
         }
         let mut original = before.equipment;
-        if choice.kart.is_some() && choice.kart != before.kart {
+        if switching {
             // Only send explicit race choices when switching. The profile
             // editor resolves the selected car from the locked save revision.
             original = crate::selection::stock_vehicle(original)?;

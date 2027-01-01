@@ -13,7 +13,7 @@ pub(super) use documents::typed_object;
 mod files;
 use crate::Cli;
 use clap::{Args, CommandFactory, Parser, Subcommand};
-pub(crate) use files::{cars, persist, update_progress};
+pub(crate) use files::{cars, migrate_player, persist, update_progress};
 use serde_json::{json, Value};
 
 use std::{
@@ -41,7 +41,7 @@ pub(super) fn reset_build(
 
 #[derive(Debug, Args)]
 pub struct Transport {
-    // Hide the player global. Only config leaves redeclare a required path.
+    // Hide the player global. Only leaves that read YAML redeclare it.
     #[arg(long = "config", global = true, hide = true)]
     config_path: Option<PathBuf>,
     /// Emit one JSON value (default).
@@ -74,7 +74,7 @@ pub enum Machine {
         #[command(flatten)]
         transport: Transport,
     },
-    /// Exact operations with no implicit config or prompts.
+    /// Non-interactive operations. Profile reads and cross-kart tuning can use the active profile.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Api {
         #[command(flatten)]
@@ -137,7 +137,7 @@ pub enum Api {
         #[command(subcommand)]
         command: ConfigApi,
     },
-    /// Explicit profile files.
+    /// Read the active or specified profile. Writes require an explicit path.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Profile {
         #[command(subcommand)]
@@ -150,7 +150,11 @@ impl Machine {
         matches!(
             self,
             Self::Api {
-                command: Api::Config { .. },
+                command: Api::Config { .. }
+                    | Api::Tune { .. }
+                    | Api::Profile {
+                        command: ProfileApi::Read { .. }
+                    },
                 ..
             }
         )
@@ -229,14 +233,60 @@ pub enum ConfigApi {
     },
 }
 
+// Read-only commands can follow the active profile. Mutations still require a target.
+#[derive(Debug, Args)]
+pub struct ProfileSource {
+    /// Override the active profile and its garage. Takes priority over --config.
+    #[arg(long, value_name = "FILE")]
+    profile: Option<PathBuf>,
+    /// YAML selecting the active profile. Defaults to OPENKART_CONFIG or ~/.openkart/config.yaml.
+    #[arg(long = "config", value_name = "FILE")]
+    config_path: Option<PathBuf>,
+}
+
+impl ProfileSource {
+    fn resolve(&self) -> Result<PathBuf, Failure> {
+        if let Some(path) = &self.profile {
+            return Ok(path.clone());
+        }
+        let missing = || {
+            Failure::new(
+                3,
+                "not_found",
+                "No active profile. Use --profile FILE or configure a profile",
+                Some("--profile"),
+            )
+        };
+        let path = crate::active_config_path(self.config_path.as_deref()).map_err(|_| missing())?;
+        // Apply the same file type, path and size checks as other machine reads.
+        let invalid = || {
+            Failure::new(
+                4,
+                "invalid_config",
+                "Cannot read active profile settings",
+                Some("--config"),
+            )
+        };
+        if files::check(&path, "--config", false)?.is_none() {
+            return Err(missing());
+        }
+        let bytes = files::input(&path, "--config", None)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+        let config = crate::config::ConfigFile::parse(text, &path).map_err(|_| invalid())?;
+        crate::ResolvedConfig::from_file(&path, Some(&config))
+            .map_err(|_| invalid())?
+            .profile
+            .ok_or_else(missing)
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum ProfileApi {
-    /// Read a profile and its revision offline.
+    /// Read the active or specified profile, its selected garage build and revision.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Read {
-        /// Existing profile JSON file.
-        #[arg(long, value_name = "FILE")]
-        profile: PathBuf,
+        #[command(flatten)]
+        source: ProfileSource,
     },
     /// Create a profile from JSON. Partial profiles are valid.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
@@ -388,7 +438,7 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
             "tune_kart_item_id" => "kart_item_id",
             other => other,
         };
-        // Only api.config leaves reuse the hidden global as an explicit file argument.
+        // Config commands require a path, while profile queries can use the active YAML.
         let explicit_config = id == "config_path" && path.starts_with("api.config.");
         if (arg.is_hide_set() && !explicit_config) || matches!(id, "help" | "version") {
             continue;
@@ -634,7 +684,7 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
     } else if path == "profile.edit" {
         result["exactlyOne"] = json!(["--profile", "--default-profile"]);
         result["interactive"] = json!(false);
-        result["effects"] = json!({"reads":["profile"],"conditionalReads":["config","pack"],"writes":["profile"],"dryRunWrites":[]});
+        result["effects"] = json!({"reads":["profile","garage"],"conditionalReads":["config","pack"],"writes":["profile","garage"],"dryRunWrites":[]});
         result["errorSchema"] = json!("openkart.error/1");
         result["outputSchemas"] = json!(["openkart.file-change/1"]);
         result["patch"] = contract::patch();
@@ -646,6 +696,7 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         result["candidates"] = json!({"maxItems":5,"items":{"required":["id","name","hintArgv"]}});
         result["exitCodes"] = json!(EXITS);
     } else if path == "profile.use" {
+        result["effects"] = json!({"reads":["config"],"conditionalReads":["profile","garage"],"writes":["config"],"dryRunWrites":[]});
         result["exactlyOne"] = json!(["--profile", "--clear"]);
     }
     Ok(result)

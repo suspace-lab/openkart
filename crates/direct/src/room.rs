@@ -1,5 +1,6 @@
 //! Isolated LAN rooms. Invite files are bearer secrets.
 mod admission;
+mod cadence;
 mod selections;
 pub use selections::Choice;
 pub(crate) use selections::Pick;
@@ -768,6 +769,16 @@ impl<'a> Broadcast<'a> {
         driver: Option<usize>,
         render: bool,
     ) -> Outcome<()> {
+        l.send(self.baseline_message(a, driver, render)?);
+        Ok(())
+    }
+
+    fn baseline_message(
+        &self,
+        a: &mut Authority,
+        driver: Option<usize>,
+        render: bool,
+    ) -> Outcome<Reliable> {
         let mut s = self.snapshot(a, driver, true, true);
         if render {
             s.frames.extend_from_slice(a.frames());
@@ -779,8 +790,7 @@ impl<'a> Broadcast<'a> {
             let obs = a.observe(self.seats[i].id)?;
             s.ahead = Some(std::array::from_fn(|j| obs.ahead[j].map(|point| point[0])));
         }
-        l.send(Reliable::Baseline(Box::new(s)));
-        Ok(())
+        Ok(Reliable::Baseline(Box::new(s)))
     }
 }
 
@@ -1208,6 +1218,7 @@ fn serve(
     let mut start = None;
     let mut ready_drivers = 0;
     let mut cursor = 0;
+    let mut cadence = cadence::Cadence::default();
     let mut log = Vec::with_capacity(capacity);
     let mut inputs = Vec::with_capacity(usize::from(n));
     let mut digest_bytes = Vec::new();
@@ -1464,8 +1475,7 @@ fn serve(
                 }
             }
         }
-        let periodic = a.steps() % 3 == 0;
-        if t == 0 || periodic || a.phase() == Phase::Settling {
+        if cadence.due(a.steps(), &world.contacts) || a.phase() == Phase::Settling {
             let update = Broadcast::new(&a, &seats, cursor, world);
             if let Some(l) = &watch {
                 update.baseline(l, &mut a, None, render_watch)?;

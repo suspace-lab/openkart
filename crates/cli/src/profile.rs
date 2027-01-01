@@ -63,10 +63,15 @@ pub(crate) fn profile_nickname(input: Option<&str>) -> Result<Option<String>, St
 }
 
 impl Profile {
-    pub fn load(path: &Path) -> Result<Self, String> {
+    pub(crate) fn read_player(path: &Path) -> Result<Self, String> {
         let mut profile: Self = read(path)?;
         profile.nickname = profile_nickname(profile.nickname.as_deref())
             .map_err(|e| format!("Invalid nickname in {} ({e})", path.display()))?;
+        Ok(profile)
+    }
+
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let profile = Self::read_player(path)?;
         machine::cars::Snapshot::open(path)
             .and_then(|garage| garage.resolve(profile))
             .map_err(|e| e.message)
@@ -105,7 +110,11 @@ impl Profile {
             args.profile
                 .as_deref()
                 .or(config.profile.as_deref())
-                .map(Self::load)
+                .map(if args.story.is_some() {
+                    Self::read_player
+                } else {
+                    Self::load
+                })
                 .transpose()?
         };
         if args.no_loadout_defaults {
@@ -236,7 +245,7 @@ impl Share {
 
 #[derive(Debug, Subcommand)]
 pub enum ProfileCommand {
-    /// Edit a profile in one transaction, optionally previewing the changes.
+    /// Edit the player and garage. Use --dry-run to preview both files.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Edit(Box<machine::EditArgs>),
     /// Set or clear the default profile in an existing YAML file.

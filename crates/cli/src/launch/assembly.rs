@@ -79,42 +79,23 @@ pub(super) fn load_race(
     }
     let single_race_character = per_race.character_id.is_some();
     let single_race_kart = per_race.kart_item_id.is_some();
-    // Resolve aliases and pinned rows before deciding whether this is a different vehicle.
-    let switched;
-    let player = if args.kart.is_some() && mission.is_none() && profile.is_some() {
-        let previous = if let Some(row) = player.equipment.kart_item_id {
-            catalog
-                .resolve_item(AssetKind::Kart, &EquipmentItem::Id(row))
-                .ok()
+    // The configured default, a model override and a row override all
+    // select the same garage. Fixed missions and shares are self-contained.
+    let selected;
+    let player =
+        if mission.is_none() && profile.is_some() && args.share.is_none() && !args.no_profile {
+            let path = args.profile.as_deref().or(resolved.profile.as_deref());
+            selected = machine::cars::race_player(
+                player,
+                path,
+                &catalog,
+                &kart,
+                args.kart.is_some() || single_race_kart,
+            )?;
+            &selected
         } else {
             player
-                .kart
-                .as_deref()
-                .and_then(|id| catalog.resolve(AssetKind::Kart, id).ok())
         };
-        if previous.as_ref().is_some_and(|old| old != &kart) {
-            let build = args
-                .profile
-                .as_deref()
-                .or(resolved.profile.as_deref())
-                .filter(|_| args.share.is_none() && !args.one_shot && !args.no_profile)
-                .map(|path| machine::cars::for_kart(path, &kart))
-                .transpose()?
-                .unwrap_or_default();
-            switched = Profile {
-                kart: Some(kart.clone()),
-                equipment: selection::stock_vehicle(player.equipment.clone())?
-                    .overlay(build.equipment),
-                stock_exceed: build.stock_exceed,
-                ..player.clone()
-            };
-            &switched
-        } else {
-            player
-        }
-    } else {
-        player
-    };
     let mut equipment = race_loadout(resolved, args, &kart, player, per_race)?;
     if strict
         && args.kart.is_some()

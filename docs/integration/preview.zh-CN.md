@@ -33,8 +33,22 @@ $env:OPENKART_GHOST_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 1. 检查离线查询返回的 `preview.schema` 是否为 `openkart.preview/1`，再检查 `preview.backends`。候选后端表示构建具备适配代码，成功收到首帧才算运行时可用。macOS 对应 `metalIOSurface`，Windows 对应 `dx12SharedHandle`，Linux 对应 `vulkanOpaqueFd`。Windows 预览优先使用 DX12，若只能运行 Vulkan，可单独使用事件管道。无头模式不接受预览选项。
 2. 每个子进程创建一个私有端点，执行 `openkart session --preview-v1 ENDPOINT [比赛参数]`。可同时指定 `--events-v1 PIPE` 和事件范围，必须使用不同端点。关闭交互输入，并发消费重定向的标准流。管道传比赛事件，预览端点只传帧通知和归还消息。不要在 JSON 中传像素。
 3. 只接受该子进程的消息。先验证长度、版本、来源、槽号、尺寸和格式。每次收到新代号时检查设备和尺寸，重建接收端视图。可按进程、代号、槽号缓存导入的纹理。过期帧也要归还，禁止重新显示。模拟时间和重试轮次用于和事件对齐，帧序号独立于事件序号。
-4. 导入并采样纹理。按左上角原点、物理像素、8 位 UNORM 显示，保持宽高比，忽略 alpha，避免额外翻转或重复色彩变换。接收端 GPU 完成读取后才发送归还消息。需要长时间保留时先复制到自有纹理，复制完成后归还。接收端不得向共享输出写入。
+4. 导入并采样纹理。按左上角原点、物理像素、8 位 UNORM 显示，保持宽高比，比赛画面忽略 Alpha，避免额外翻转或重复色彩变换。接收端 GPU 完成读取后才发送归还消息。需要长时间保留时先复制到自有纹理，复制完成后归还。接收端不得向共享输出写入。
 5. 游戏最多保留三个槽。全部被占用时跳过预览，连续占满超过五秒且仍在绘制时停止本场预览。无效端点会在开赛前报错。运行中发生断连、导出失败或超时时游戏继续，若启用了事件管道可收到 `previewUnavailable`。不要依赖收到最后一帧或专门的关闭消息。子进程退出时释放所有导入对象和端点。重新连接需要启动新会话。
+
+### 展厅透明合成
+
+运行 `openkart schema --command session --json`，读取 `preview.hosted.showroomAlpha`。
+`premultiplied` 表示托管 `--showroom` 已输出透明背景，无需额外开关。字段缺失或为
+`unspecified` 时，先验证接收端导入的实际像素，不能仅凭 BGRA 或 RGBA 格式判断。
+
+在 macOS Metal 上将展厅帧叠加到宿主背景时，
+使用预乘 Alpha 混合，源因子为 `One`，目标因子为 `OneMinusSourceAlpha`。
+颜色计算为 `src.rgb + dst.rgb * (1 - src.a)`。再次乘以源 Alpha 会使半透明边缘变暗。
+需要纯色背景时先绘制底色，再叠加展厅帧。直接复制纹理到不透明窗口会覆盖底色。
+
+[Metal 接收端测试](viewers.zh-CN.md)检查导入的首帧。Windows 和 Linux 尚未验证透明合成，
+`openkart.preview/1` 不保证所有后端或模式都提供有效的 Alpha。
 
 ## 二进制约定
 

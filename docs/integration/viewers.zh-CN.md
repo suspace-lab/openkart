@@ -27,7 +27,7 @@ openkart session --host hosted --render-size 960x640 --render-fps 60 \
   --input-v1 "$INPUT" --config "$CONFIG" --records off
 ```
 
-宿主创建并发消费的独立端点，指定固定物理尺寸和 15–120 fps。游戏不建窗口，
+宿主创建并发消费的独立端点，指定固定物理尺寸和 15–360 fps。游戏不建窗口，
 将画面与 HUD 直接合成到共享槽位。遵循[各平台的导入和归还规则](preview.zh-CN.md)。
 每一代先导入首帧，消费端 GPU 读完后归还，作为就绪确认。未确认或持续占满槽位
 超过五秒会超时。从控制端 hello 开始每 250 毫秒发送一次心跳。所有者断开或一秒
@@ -49,6 +49,38 @@ python3 examples/session_control.py "$OPENKART" --client "$PACK" --region "$REGI
 python3 examples/session_control.py "$OPENKART" --client "$PACK" --replay "$KSV"
 ```
 
+在上述展厅示例的 `--showroom` 后加 `--check-showroom-alpha`，可检查 Metal 接收端导入的首帧。
+选择有不透明车身且周围留有空白的车型。没有收到帧、缺少透明黑色背景或缺少不透明像素时测试失败。
+仅此检查会读回像素。详见[展厅透明合成](preview.zh-CN.md#展厅透明合成)。
+
+在可执行文件路径后紧跟 `--bench` 可测试 Metal 赛中性能。默认渲染尺寸为
+2560×1440 物理像素，目标为 360 fps。可用 `--render-size`、`--render-fps` 覆盖。
+示例持续给油，默认统计起跑后 0.5 至 5.5 秒内成功导入的纹理和帧间隔（含接收端抖动）。
+可加上 `--sample-seconds 20` 延长采样。`intervalsOver120HzPeriod` 统计超过 1/120 秒
+的导入间隔数量，相当于在 180 fps 下超过 1.5 个帧周期。
+
+加上 `--import-times` 后，JSON 结果中的 `importTimesNs` 会按顺序记录每次导入相对
+首次采样的时间，单位为纳秒。可以用它检查长帧是否周期性出现。
+
+macOS 14 及以上可按上文重新编译 Metal 桥接库，然后加上 `--display` 打开覆盖屏幕的
+基准窗口。关闭窗口即可取消。接收端导入每一张纹理，每次屏幕刷新通知后只把第一张
+新纹理复制到显示缓冲，其他纹理立即释放，避免低刷新率屏幕让渲染端逐帧等待。
+
+例如，在 60 Hz 屏幕上使用 `--bench --display --render-fps 180`。
+`importFps` 统计纹理导入帧率。`observedPresentFps` 和 `maxObservedPresentIntervalMs`
+根据接收端读到的最新非零 Metal 呈现时间戳统计。接收端停顿时可能漏掉时间戳。
+默认基准仍然无窗口运行。
+
+`estimatedFreshRefreshPct` 估算 180 Hz 和 300 Hz 下能显示新画面的刷新占比。
+假设按固定间隔刷新，初始相位随机，每次取最新到达的纹理。每个导入间隔最多
+计入一个刷新周期，再将总和除以采样时长。估算未经过桌面合成器，也不含窗口
+可绘制表面的等待时间，不能替代高刷屏实测。
+
+```sh
+python3 examples/session_control.py "$OPENKART" --bench --client "$PACK" \
+  --track "$TRACK" --kart "$KART" --character "$CHARACTER"
+```
+
 ## 展厅与复盘
 
 保留上述选项到 `--preview-v1` 为止，用以下任一组替换驾驶、配置与比赛选项。
@@ -61,12 +93,17 @@ python3 examples/session_control.py "$OPENKART" --client "$PACK" --replay "$KSV"
 
 | 模式 | 操作 | `args` 字段 |
 |---|---|---|
-| 展厅 | `setDisplay` | 完整替换，必填 `kart`、`character`，可选数字 `color`、`uniformId`、`plateId`、`decalId` |
+| 展厅 | `setDisplay` | 完整替换，必填 `kart`、`character`，可选数字 `color`、`uniformId`、`plateId`、`decalId`、`petId`、`flyingPetId`、`balloonId`、`headBandId`、`goggleId`、`handGearLId`、`headPhoneId`、`auraId`，可选部件选择器字符串 `wrapId`、`tailLightId`、`exhaustId`，以及可选布尔值 `transformPreview` |
 | 展厅 | `orbit` | 归一化拖动位置 `x`、`y` 各 0–1，缩放 `zoom` 为 0.5–2 |
 | 复盘 | `pause`、`resume` | 无 |
 | 复盘 | `seek` | 录像时长内的 `positionMs` |
 | 复盘 | `setRate` | `rate` 为 0.1–8 |
 | 复盘 | `selectRider` | 从 0 开始的 `rider` |
+
+扩展装备字段需要 `--client`。部件选择器可用字符串形式的编号或带类别的编号，例如
+`"partsCoating12:3"`、`"partsTailLamp:5"` 和 `"partsBoosterEffect12:2"`。
+`transformPreview: true` 启用变形和加速特效。缺失或冲突的角色饰品可能被跳过，
+此时 `applied` 仅表示场景已切换。
 
 拖动时宿主只保留最新目标，松手后发送精确定位。定位、切车手和展厅操作会递增
 `revision`。用回执中的 `generation` 和 `firstSequence` 过滤已排队的旧帧，

@@ -218,6 +218,25 @@ mod tests {
     }
 
     #[test]
+    fn multiplayer_direction_switch_includes_exact_threshold() {
+        let half = [1.; 2];
+        let mut a = body(half);
+        let mut b = body(half);
+        b.position.x = 0.5;
+        // 1.5² + 2² = 6.25 exactly. Crossing this boundary changes the
+        // angular response, while the closing speed stays at 1.5.
+        for side in [2_f32.next_down(), 2., 2_f32.next_up()] {
+            a.velocity = V::new(1.5, side.into(), 0.);
+            let (linear, spin, _) = p3563_pair_response(&a, &b, half, half).unwrap();
+            assert_eq!(linear, V::new(f(-1.05), 0., 0.));
+            assert_eq!(spin.z < 0., side >= 2.);
+            if side < 2. {
+                assert_eq!(spin, V::default());
+            }
+        }
+    }
+
+    #[test]
     fn ex_inflates_only_the_remote_horizontal_overlap_test() {
         let mut a = body([0.5; 2]);
         let mut b = body([1.; 2]);

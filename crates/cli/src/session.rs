@@ -57,7 +57,7 @@ pub struct Channels {
     /// Read-only playback of one local KSV.
     #[arg(long,conflicts_with_all=["showroom","input_v1","headless","record","records","ghost","events_extra","nickname"])]
     pub replay: Option<std::path::PathBuf>,
-    /// Hosted rotating garage with an exact kart and character.
+    /// Hosted kart and character preview. For transparent compositing, check preview.hosted.showroomAlpha in the session schema.
     #[arg(long,requires_all=["kart","character","control_v1","preview_v1"],conflicts_with_all=["input_v1","headless","record","records","ghost","events_extra","nickname"])]
     pub showroom: bool,
     /// Playback position in milliseconds.
@@ -75,8 +75,8 @@ pub struct Channels {
     /// Fixed physical extent for hosted sessions.
     #[arg(long,value_parser=size,value_name="WxH", conflicts_with_all=["width","height","windowed","fullscreen","headless","vsync"])]
     render_size: Option<[u32; 2]>,
-    /// Hosted rendering rate in frames per second (15 to 120).
-    #[arg(long,value_parser=clap::value_parser!(u32).range(15..=120))]
+    /// Hosted rendering rate in frames per second (15 to 360).
+    #[arg(long,value_parser=clap::value_parser!(u32).range(15..=360))]
     render_fps: Option<u32>,
     /// Subscribe independently of drive. Repeat for additional topics.
     #[arg(long, value_enum, requires = "events_v1")]
@@ -174,8 +174,14 @@ pub(super) fn preview_contract() -> Value {
         &[]
     };
     let mut preview = json!({"schema":"openkart.preview/1","flag":"--preview-v1","backends":backends,
-           "desktopOnly":false,"hosted":{"ready":"firstRelease","maxDimension":4096,"fps":[15,120],"releaseTimeoutMs":5000},"slots":3,"frameBytes":64,"releaseBytes":24,
+           "desktopOnly":false,"hosted":{"ready":"firstRelease","maxDimension":4096,"fps":[15,360],"releaseTimeoutMs":5000},"slots":3,"frameBytes":64,"releaseBytes":24,
            "origin":"topLeft","hud":true,"formats":["bgra8unorm","rgba8unorm"]});
+    // A four-channel format alone does not specify the compositing convention.
+    preview["hosted"]["showroomAlpha"] = if cfg!(target_os = "macos") {
+        json!("premultiplied")
+    } else {
+        json!("unspecified")
+    };
     if cfg!(target_os = "linux") {
         preview["transport"] = json!("unixSeqpacket");
         preview["packetBytes"] = json!(112);
@@ -192,7 +198,7 @@ pub(super) fn protocol(name: &str) -> Option<Value> {
             "errorCodes":["invalid","busy","idConflict","expiredId","staleEpisode","resultsNotReady","invalidState"],
             "replayOperations":["heartbeat","pause","resume","exit","leave","seek","setRate","selectRider"],
             "showroomOperations":["heartbeat","exit","leave","orbit","setDisplay"],
-            "args":{"seek":["positionMs"],"setRate":["rate"],"selectRider":["rider"],"orbit":["x","y","zoom"],"setDisplay":["kart","character","color?","plateId?","decalId?","uniformId?"]},
+            "args":{"seek":["positionMs"],"setRate":["rate"],"selectRider":["rider"],"orbit":["x","y","zoom"],"setDisplay":["kart","character","color?","plateId?","decalId?","uniformId?","petId?","flyingPetId?","balloonId?","headBandId?","goggleId?","handGearLId?","headPhoneId?","auraId?","wrapId?","tailLightId?","exhaustId?","transformPreview?"]},
             "viewerResponseFields":["revision","firstSequence"],"orbit":{"x":[0,1],"y":[0,1],"zoom":[0.5,2]},"rate":[0.1,8],
             "operations":["heartbeat","pause","resume","retry","reset","leave","dismiss","exit"],
             "states":["loading","running","paused","settling","results"],"resultCache":64,"heartbeatMs":250,"timeoutMs":1000,

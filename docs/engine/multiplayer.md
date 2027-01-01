@@ -377,7 +377,12 @@ kart use full-grid baselines because local inputs cannot reconstruct other
 cars' trails. Native windows request full ordered frames even in a default
 room. Use matching builds for native windows and for optional rules. In these
 cases drivers and spectators receive full ordered display baselines on the
-first step, every third step, on admission and at settlement. They include
+first step, every third step, on admission and at settlement. A pair that
+produces a contact event after a step without one also triggers a baseline.
+All pairs share a single publication after the step's events. Regular updates
+stay on schedule. The native view skips interpolation across an impact for
+the involved karts and clears the local correction offset when hit. The event
+itself never applies another impulse. Baselines include
 DNF flags, ranks, scores, contacts, inventories, cooldowns, protection, live item stages, flight transforms
 and recent sounds. Drivers also get input acknowledgments, their own held
 controls and route samples. Drivers using grid prediction can receive the

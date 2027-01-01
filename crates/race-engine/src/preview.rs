@@ -170,6 +170,25 @@ mod pool {
             Ok(false)
         }
 
+        /// During a continuous Metal race, let the next queue submission
+        /// drive completion callbacks at a single point in each frame.
+        /// Poll explicitly at startup and whenever no slot is available.
+        #[cfg(target_os = "macos")]
+        pub fn can_submit_race(&mut self, renderer: &BevyRenderer) -> Result<bool, String> {
+            if self.confirmed()
+                && !self.unavailable()
+                && self
+                    .slots
+                    .iter()
+                    .any(|s| s.as_ref().is_none_or(|s| !s.leased))
+            {
+                // reserve() reclaims releases before acquiring the next slot.
+                self.stalled = None;
+                return Ok(true);
+            }
+            self.can_present(renderer)
+        }
+
         fn reserve(
             &mut self,
             renderer: &mut BevyRenderer,
@@ -296,11 +315,18 @@ mod pool {
                 slot.publication.clone(),
                 self.failed.clone(),
             );
+            #[cfg(feature = "perf-timing")]
+            crate::perf_timing::event(format_args!(
+                "queued seq={} sim={}",
+                frame.sequence, frame.sim_ms
+            ));
             // wgpu may invoke this during a later submission. Never wait for the
             // external GPU or reader. No CPU map, polling loop or second submit.
             world
                 .resource::<RenderQueue>()
                 .on_submitted_work_done(move || {
+                    #[cfg(feature = "perf-timing")]
+                    crate::perf_timing::event(format_args!("callback seq={}", frame.sequence));
                     if !failed.load(Ordering::Acquire) && publish(&publication) {
                         if !endpoint.send(&export, frame) {
                             failed.store(true, Ordering::Release);

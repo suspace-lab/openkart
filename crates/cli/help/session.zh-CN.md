@@ -18,8 +18,9 @@
 只读订阅不影响桌面比赛的个人纪录。要禁用纪录读写，请用 --records off。
 --ghost off 只关闭回放。--records-dir 优先于 OPENKART_GHOST_DIR。
 
---host hosted 需要物理尺寸 --render-size WxH、--render-fps 15..120、事件、预览和控制端点。
-托管比赛还需驾驶端点。--showroom 需托管模式、--client、--kart 和 --character。
+--host hosted 需要物理尺寸 --render-size WxH、--render-fps 15..360、事件、预览和控制端点。
+托管比赛还需驾驶端点。--showroom 需托管模式、--kart、--character 和资源目录（--client 或 --content）。
+展厅透明合成请查会话 schema 的 preview.hosted.showroomAlpha。premultiplied 表示按预乘 Alpha 混合，unspecified 表示未约定。
 复盘用 replay play FILE 或 session --replay FILE，指定 --client DIR 或 --content DIR，可选 --at-ms 和 --rate。
 默认 --view chase 以 3D 追尾视角跟拍所选车手，--view overview 切换为赛道俯视图。
 展厅与复盘不接受驾驶输入。比赛 --record FILE 独立另存首个完整结束轮，不覆盖。详见 docs/integration/viewers.zh-CN.md。

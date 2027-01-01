@@ -326,8 +326,29 @@ fn create(path: PathBuf, field: &'static str, options: CreateOptions) -> Result<
     .finish(options.dry_run)
 }
 
-/// Use the same locked replacement and conflict checks as interactive profile edits.
+// Progress owns only the player file. Preserve any inline legacy build until
+// the menu or an actual vehicle edit migrates it.
 pub(crate) fn update_progress<T>(
+    path: &Path,
+    change: impl FnOnce(&mut crate::Profile) -> std::result::Result<T, String>,
+) -> std::result::Result<T, String> {
+    let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let before = input(&path, PROFILE, None).map_err(|e| e.message)?;
+    let mut player = documents::profile(&before, PROFILE).map_err(|e| e.message)?;
+    let result = change(&mut player)?;
+    FileChange {
+        path: &path,
+        field: PROFILE,
+        before: Some(before),
+        after: player.bytes(),
+        changes: vec![],
+    }
+    .finish(false)
+    .map_err(|e| e.message)?;
+    Ok(result)
+}
+
+pub(crate) fn migrate_player<T>(
     path: &Path,
     change: impl FnOnce(&mut crate::Profile) -> std::result::Result<T, String>,
 ) -> std::result::Result<T, String> {
@@ -347,14 +368,13 @@ pub(crate) fn update_progress<T>(
 pub(super) enum Edit {
     Settings(PathBuf),
     SettingsInline(Vec<u8>),
-    Inline(Vec<u8>),
     Patch(PathBuf),
     SetProfile(Option<PathBuf>),
 }
 
 pub(super) fn update(path: PathBuf, edit: Edit, options: Update) -> Result<Value> {
     let field = match edit {
-        Edit::Patch(_) | Edit::Inline(_) => PROFILE,
+        Edit::Patch(_) => PROFILE,
         Edit::SettingsInline(_) | Edit::Settings(_) | Edit::SetProfile(_) => CONFIG,
     };
     if !path.is_absolute() {
@@ -381,22 +401,20 @@ pub(super) fn update(path: PathBuf, edit: Edit, options: Update) -> Result<Value
             INPUT,
         )?,
         Edit::SettingsInline(bytes) => super::settings::apply(&before, &bytes, &path, "--set")?,
-        Edit::Patch(_) | Edit::Inline(_) => {
-            let garage = garage.unwrap();
+        Edit::Patch(source) => {
+            let mut garage = garage.unwrap();
             let original = garage.resolve(documents::profile(&before, PROFILE)?)?;
-            let bytes = match edit {
-                Edit::Patch(source) => input(&source, INPUT, Some(&target))?,
-                Edit::Inline(bytes) if bytes.len() <= LIMIT => bytes,
-                _ => return Err(documents::invalid(INPUT)),
-            };
-            let (new, changes) = documents::apply_selected(&original, &bytes, Some(&garage))?;
+            let bytes = input(&source, INPUT, Some(&target))?;
+            let (new, changes) = documents::replay(original, &bytes, &mut garage)?;
             drop(target);
             return garage.save(&path, Some(before), &new, changes, options.dry_run);
         }
         Edit::SetProfile(profile) => {
             let reference = profile
                 .map(|file| {
-                    documents::profile(&input(&file, PROFILE, Some(&target))?, PROFILE)?;
+                    let player =
+                        documents::profile(&input(&file, PROFILE, Some(&target))?, PROFILE)?;
+                    cars::Snapshot::open(&file)?.resolve(player)?;
                     std::path::absolute(file).map_err(io_error(PROFILE))
                 })
                 .transpose()?;
@@ -457,7 +475,7 @@ pub(super) fn execute(command: Api) -> Result<Value> {
             } => update(config_path, Edit::SetProfile(profile), options),
         },
         Api::Profile { command } => match command {
-            ProfileApi::Read { profile } => read(&profile, PROFILE),
+            ProfileApi::Read { source } => read(&source.resolve()?, PROFILE),
             ProfileApi::Create { profile, options } => create(profile, PROFILE, options),
             ProfileApi::Patch {
                 profile,

@@ -139,6 +139,8 @@ fn validate(p: &mut Profile, field: &'static str) -> Result<(), Failure> {
 #[serde(deny_unknown_fields)]
 struct ProfilePatch {
     schema: String,
+    #[serde(default, rename = "kartBindings")]
+    bindings: BTreeMap<String, String>,
     set: BTreeMap<String, Value>,
     unset: Vec<String>,
 }
@@ -169,6 +171,28 @@ pub(super) fn apply_selected(
     garage: Option<&super::cars::Snapshot>,
 ) -> Result<(Profile, Vec<Value>), Failure> {
     let patch: ProfilePatch = strict_json(bytes, "--input")?;
+    apply_patch(before, patch, garage)
+}
+
+pub(super) fn replay(
+    mut before: Profile,
+    bytes: &[u8],
+    garage: &mut super::cars::Snapshot,
+) -> Result<(Profile, Vec<Value>), Failure> {
+    let patch: ProfilePatch = strict_json(bytes, "--input")?;
+    garage.replay_bindings(
+        &mut before,
+        patch.set.get("kart").and_then(Value::as_str),
+        &patch.bindings,
+    )?;
+    apply_patch(&before, patch, Some(garage))
+}
+
+fn apply_patch(
+    before: &Profile,
+    patch: ProfilePatch,
+    garage: Option<&super::cars::Snapshot>,
+) -> Result<(Profile, Vec<Value>), Failure> {
     let bad = || invalid("--input");
     if patch.schema != "openkart.profile-patch/1"
         || (patch.set.is_empty() && patch.unset.is_empty())
@@ -178,6 +202,7 @@ pub(super) fn apply_selected(
     }
     let mut keys = BTreeSet::new();
     let mut doc = json!(before);
+    let mut baseline = None;
     if let Some(garage) = garage {
         let model = patch
             .set
@@ -199,6 +224,11 @@ pub(super) fn apply_selected(
             || model.is_none() && row.is_some() && row != before.equipment.kart_item_id
         {
             doc = json!(garage.select(before, model, row)?);
+            // Report edits against the parked build, but show the actual selector switch.
+            let mut destination = doc.clone();
+            destination["kart"] = json!(before.kart);
+            destination["equipment"]["kartItemId"] = json!(before.equipment.kart_item_id);
+            baseline = Some(destination);
         }
     }
     for (key, value) in patch
@@ -256,7 +286,7 @@ pub(super) fn apply_selected(
             return Err(bad());
         }
     }
-    let (mut old, mut new) = (json!(before), json!(after));
+    let (mut old, mut new) = (baseline.unwrap_or_else(|| json!(before)), json!(after));
     let mut changes = Vec::new();
     for key in keys {
         let from = slot(&mut old, key)?;

@@ -6,6 +6,28 @@
 #include <servers/bootstrap.h>
 #include "openkart_preview.h"
 
+#ifdef HOSTED
+#import <QuartzCore/QuartzCore.h>
+#include <stdatomic.h>
+
+// Only the opt-in benchmark shows a window. AppKit and the Mach receiver
+// run on the main thread. The Metal presentation handler runs separately.
+static NSWindow *window;
+static CAMetalLayer *displayLayer;
+static bool displayDue;
+static atomic_uint_fast64_t presentedNs;
+
+@interface PreviewRefresh : NSObject
+@end
+@implementation PreviewRefresh
+- (void)tick:(id)sender { displayDue = true; }
+@end
+
+uint64_t host_presented_ns(void) {
+    return atomic_load(&presentedNs);
+}
+#endif
+
 static void releaseFrame(mach_port_t reply, OKFrame frame) {
     OKReleaseMessage msg = {0};
     msg.header.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND, 0);
@@ -17,6 +39,31 @@ static void releaseFrame(mach_port_t reply, OKFrame frame) {
         mach_port_deallocate(mach_task_self(), reply);
 }
 
+#ifdef HOSTED
+// Opt-in test only. Check the imported IOSurface before returning its slot.
+static int alphaStatus;
+void host_check_showroom_alpha(void) { alphaStatus = -1; }
+int host_showroom_alpha_passed(void) { return alphaStatus == 1; }
+
+static bool showroomAlpha(id<MTLTexture> texture) {
+    NSUInteger w = texture.width, h = texture.height;
+    NSMutableData *pixels = [NSMutableData dataWithLength:w * h * 4];
+    if (!pixels) return false;
+    [texture getBytes:pixels.mutableBytes bytesPerRow:w * 4
+           fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
+    const uint8_t *bgra = pixels.bytes;
+    NSUInteger clear = 0, opaque = 0;
+    for (NSUInteger i = 0; i < w * h; ++i) {
+        const uint8_t *p = bgra + 4 * i;
+        if (p[3] == 0 && !(p[0] | p[1] | p[2])) ++clear;
+        if (p[3] == 255) ++opaque;
+    }
+    fprintf(stderr, "Showroom pixels: %lu transparent black, %lu opaque\n",
+            (unsigned long)clear, (unsigned long)opaque);
+    return clear > 0 && opaque > 0;
+}
+#endif
+
 // Validate the kernel-provided sender identity before mapping a surface.
 static bool receiveFrame(mach_port_t port, pid_t pid, id<MTLCommandQueue> queue,
                          CAMetalLayer *layer, uint64_t *last) {
@@ -25,7 +72,14 @@ static bool receiveFrame(mach_port_t port, pid_t pid, id<MTLCommandQueue> queue,
     mach_msg_option_t options = MACH_RCV_MSG | MACH_RCV_TIMEOUT |
         MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
         MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT);
-    if (mach_msg(header, options, 0, sizeof(data), port, 0, MACH_PORT_NULL) != KERN_SUCCESS)
+    // Bound hosted waits to 1 ms so the owner can drain its control pipes.
+#ifdef HOSTED
+    const mach_msg_timeout_t timeout = 1;
+#else
+    // The standalone viewer receives notifications on the AppKit event loop.
+    const mach_msg_timeout_t timeout = 0;
+#endif
+    if (mach_msg(header, options, 0, sizeof(data), port, timeout, MACH_PORT_NULL) != KERN_SUCCESS)
         return false;
     mach_msg_audit_trailer_t *trailer = (void *)((char *)header + sizeof(OKFrameMessage));
     OKFrame f = data.msg.frame;
@@ -61,6 +115,9 @@ static bool receiveFrame(mach_port_t port, pid_t pid, id<MTLCommandQueue> queue,
     if (!texture) { releaseFrame(reply, f); return false; }
 
     if (!layer) {
+#ifdef HOSTED
+        if (alphaStatus == -1) alphaStatus = showroomAlpha(texture) ? 1 : 0;
+#endif
         // Import and validate only. A displaying owner defers release to GPU completion.
         releaseFrame(reply, f);
         return true;
@@ -73,6 +130,11 @@ static bool receiveFrame(mach_port_t port, pid_t pid, id<MTLCommandQueue> queue,
     id<MTLBlitCommandEncoder> copy = [work blitCommandEncoder];
     [copy copyFromTexture:texture toTexture:drawable.texture];
     [copy endEncoding];
+#ifdef HOSTED
+    [drawable addPresentedHandler:^(id<MTLDrawable> d) {
+        if (d.presentedTime > 0) atomic_store(&presentedNs, (uint64_t)(d.presentedTime * 1e9));
+    }];
+#endif
     [work presentDrawable:drawable];
     [work addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
         if (buffer.status == MTLCommandBufferStatusError)
@@ -100,7 +162,7 @@ static mach_port_t listenForFrames(NSString *endpoint) {
 }
 
 #ifdef HOSTED
-// A single consumer for the Python smoke test. No NSApplication or window.
+// The default smoke test has no NSApplication or window.
 static id<MTLCommandQueue> hostQueue;
 unsigned host_open(const char *name) {
     @autoreleasepool {
@@ -108,10 +170,59 @@ unsigned host_open(const char *name) {
         return hostQueue ? listenForFrames([NSString stringWithUTF8String:name]) : 0;
     }
 }
+int host_start_display(void) {
+    if (@available(macOS 14.0, *)) {
+        @autoreleasepool {
+            [NSApplication sharedApplication];
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            [NSApp finishLaunching];
+            NSScreen *screen = NSScreen.mainScreen;
+            if (!screen || !hostQueue) return 0;
+            window = [[NSWindow alloc] initWithContentRect:screen.frame
+                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskFullSizeContentView
+                backing:NSBackingStoreBuffered defer:NO];
+            window.title = @"OpenKart Metal benchmark";
+            window.titlebarAppearsTransparent = YES;
+            window.releasedWhenClosed = NO;
+            window.backgroundColor = NSColor.blackColor;
+            window.opaque = YES;
+            window.hasShadow = NO;
+            displayLayer = [CAMetalLayer layer];
+            displayLayer.device = hostQueue.device;
+            displayLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+            displayLayer.framebufferOnly = NO;
+            displayLayer.opaque = YES;
+            displayLayer.contentsGravity = kCAGravityResizeAspect;
+            window.contentView.wantsLayer = YES;
+            window.contentView.layer = displayLayer;
+            [window orderFrontRegardless];
+            CADisplayLink *link = [window displayLinkWithTarget:[PreviewRefresh new]
+                                                      selector:@selector(tick:)];
+            [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+            return link != nil;
+        }
+    }
+    return 0;
+}
+
 int host_receive(unsigned port, int pid) {
     static uint64_t last;
     @autoreleasepool {
-        return receiveFrame(port, pid, hostQueue, nil, &last);
+        if (!window) return receiveFrame(port, pid, hostQueue, nil, &last);
+        NSEvent *event;
+        while ((event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantPast
+                                              inMode:NSDefaultRunLoopMode dequeue:YES])) {
+            [NSApp sendEvent:event];
+            if (!window.visible) return -1;
+        }
+        // Import every frame. Only acquire a drawable once per refresh.
+        bool show = displayDue;
+        bool imported = receiveFrame(port, pid, hostQueue, show ? displayLayer : nil, &last);
+        if (show && imported) {
+            displayDue = false;
+            [CATransaction flush];
+        }
+        return imported;
     }
 }
 #else

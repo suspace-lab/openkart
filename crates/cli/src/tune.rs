@@ -22,6 +22,14 @@ pub struct TuneArgs {
         value_name = "REGION"
     )]
     region: Option<Region>,
+    /// Use this profile and its garage instead of the configured profile.
+    #[arg(
+        id = "tune_profile",
+        long = "profile",
+        global = true,
+        value_name = "FILE"
+    )]
+    profile: Option<PathBuf>,
     /// Kart model to inspect.
     #[arg(id = "tune_kart", long = "kart", global = true, value_name = "KART")]
     kart: Option<String>,
@@ -87,8 +95,11 @@ pub(super) fn compile_progression(
     ))
 }
 
-fn print_summary(kart: &str, t: &Tuning) {
-    println!("{kart}  (kartItemId {})", t.kart_item_id);
+fn print_summary(kart: &str, row: u16, t: &Tuning) {
+    println!("{kart}  (kartItemId {row})");
+    if row != t.kart_item_id {
+        println!("effectiveKartItemId {}", t.kart_item_id);
+    }
     if let Some(fixed) = &t.fixed {
         println!("Fixed factory abilities: {fixed}");
     } else if t.tunes.is_empty() {
@@ -143,11 +154,11 @@ fn print_summary(kart: &str, t: &Tuning) {
 
 pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
     // Fully specified inspection has no dependencies on ambient player settings.
-    // When a file is explicitly requested, still read and validate it.
-    let cfg = if config.is_none()
-        && args.client.is_some()
+    // An explicit profile provides the selector independently of YAML.
+    let cfg = if args.client.is_some()
         && args.region.is_some()
-        && (args.kart.is_some() || args.kart_item_id.is_some())
+        && (args.profile.is_some()
+            || (config.is_none() && (args.kart.is_some() || args.kart_item_id.is_some())))
     {
         ResolvedConfig::from_file(Path::new(""), None)?
     } else {
@@ -156,18 +167,19 @@ pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
     let client = args.client.or(cfg.client).ok_or_else(no_client_error)?;
     let region = args.region.unwrap_or(cfg.region);
     let (mut pack, catalog) = RacePack::discover(&client, region, &mut |_| {})?;
-    let p = if args.kart.is_none() && args.kart_item_id.is_none() {
-        cfg.profile
-            .as_deref()
-            .map(Profile::load)
-            .transpose()?
-            .unwrap_or_default()
+    let path = args.profile.as_deref().or(cfg.profile.as_deref());
+    let p = if args.kart_item_id.is_none() || args.profile.is_some() {
+        path.map(Profile::load).transpose()?.unwrap_or_default()
     } else {
         Profile::default()
     };
     let row = args.kart_item_id.or(p.equipment.kart_item_id);
-    let kart = if let Some(query) = args.kart.or(p.kart) {
-        catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Name(query))?
+    let query = args
+        .kart
+        .as_ref()
+        .or_else(|| p.kart.as_ref().filter(|_| args.kart_item_id.is_none()));
+    let kart = if let Some(query) = query {
+        catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Name(query.clone()))?
     } else if let Some(id) = row {
         catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Id(id))?
     } else {
@@ -178,6 +190,13 @@ pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
                 .ok_or("provide --kart or --kart-item-id")?,
         )?
     };
+    let row = if args.kart_item_id.is_none() {
+        machine::cars::race_player(&p, path, &catalog, &kart, args.kart.is_some())?
+            .equipment
+            .kart_item_id
+    } else {
+        row
+    };
     let id = match row {
         Some(id) => id,
         None => kart_row(&mut pack, &kart)?,
@@ -186,12 +205,15 @@ pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
     match args.command {
         TuneCommand::Show { json, section } => {
             if !json && section.is_none() {
-                print_summary(&kart, &info);
+                print_summary(&kart, id, &info);
                 println!("Appearance: use --section appearance for items by engine grade. Profile edits validate slot locks.");
                 return Ok(());
             }
             let mut view = json!(info);
             view["kart"] = kart.into();
+            // Tuning tables can be shared by multiple distinct inventory rows.
+            view["kartItemId"] = id.into();
+            view["effectiveKartItemId"] = info.kart_item_id.into();
             if !info.exceed_types.is_empty() {
                 view["exceedChange"] = json!(
                     "Requires complete explicit fields. The type table alone is insufficient."
@@ -202,13 +224,15 @@ pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
             }
             if let Some(section) = section {
                 view.as_object_mut().unwrap().retain(|k, _| {
-                    matches!(k.as_str(), "kart" | "kartItemId" | "grade")
-                        || match section.as_str() {
-                            "skills" => matches!(k.as_str(), "skills" | "budgets"),
-                            "tunes" => matches!(k.as_str(), "tunes" | "fixed" | "sockets"),
-                            "exceed" => k.to_lowercase().contains("exceed"),
-                            _ => k == &section,
-                        }
+                    matches!(
+                        k.as_str(),
+                        "kart" | "kartItemId" | "effectiveKartItemId" | "grade"
+                    ) || match section.as_str() {
+                        "skills" => matches!(k.as_str(), "skills" | "budgets"),
+                        "tunes" => matches!(k.as_str(), "tunes" | "fixed" | "sockets"),
+                        "exceed" => k.to_lowercase().contains("exceed"),
+                        _ => k == &section,
+                    }
                 });
             }
             if json {

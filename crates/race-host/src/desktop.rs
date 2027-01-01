@@ -60,6 +60,7 @@ mod room_pets;
 use crate::host::{action, TimedInputEdge};
 use crate::session::live::{self, manual_reset_allowed, race_pause, DrivingInput as DesktopInput};
 use crate::session::remote::{Focus, Remote};
+pub(crate) use pacing::hosted_deadline;
 use pacing::FramePacing;
 
 pub(super) const MAX_BACKBUFFER_DIM: u32 = 4096;
@@ -888,45 +889,45 @@ impl Desktop {
                     RaceDisplayAction::LoadResources { attempt } => self.open_candidate(attempt),
                     RaceDisplayAction::Exit => return Ok(self.build_summary(Outcome::Finished)),
                     _ => {
-                        let session = self.session.as_ref().ok_or("missing hosted session")?;
+                        let session = self.session.as_mut().ok_or("missing hosted session")?;
                         let preview = self.preview.as_mut().ok_or("shared preview unavailable")?;
-                        if session.engine.gpu_lost() || preview.can_present(&session.engine)? {
+                        #[cfg(target_os = "macos")]
+                        let ready = session.engine.gpu_lost()
+                            || preview.can_submit_race(&session.engine)?;
+                        #[cfg(not(target_os = "macos"))]
+                        let ready =
+                            session.engine.gpu_lost() || preview.can_present(&session.engine)?;
+                        if ready {
+                            #[cfg(all(feature = "perf-timing", feature = "capture-placement"))]
+                            session.engine.diagnostics_enable(true);
+                            drew = true;
+                            next = pacing::hosted_deadline(next, Instant::now(), interval);
                             if let Some(outcome) = self.draw()? {
                                 return Ok(self.build_summary(outcome));
                             }
-                            drew = true;
-                            // Advance on a monotonic deadline so the polling/sleep overhead is not
-                            // added to every frame interval (previously 120 fps capped near 105 fps).
-                            // Resync instead of bursting catch-up frames when rendering overruns.
-                            let now = Instant::now();
-                            next += interval;
-                            if next <= now {
-                                next = now + interval;
-                            }
                         } else {
-                            // No free preview slot yet; retry shortly without accumulating deadline debt.
                             self.pacing = FramePacing::new(Instant::now());
-                            next = Instant::now() + Duration::from_millis(2);
+                        }
+                        #[cfg(all(feature = "perf-timing", feature = "capture-placement"))]
+                        if drew {
+                            if let Some(session) = &self.session {
+                                crate::perf_timing::event(format_args!(
+                                    "stages {:?}",
+                                    session.engine.diagnostics_read()
+                                ));
+                            }
                         }
                     }
                 }
             }
-            // Keep control/input/event polling responsive, but tighten the last fraction of a
-            // millisecond before the frame deadline; the fixed 2 ms tail sleep used to overshoot
-            // an 8.33 ms (120 fps) interval by 1-2 ms on almost every frame.
-            let wait = if self.race.is_some() && (drew || Instant::now() < next) {
-                next.saturating_duration_since(Instant::now())
-            } else {
-                Duration::from_millis(2)
-            };
-            if wait > Duration::from_millis(2) {
-                thread::sleep(Duration::from_millis(2));
-            } else if wait > Duration::from_micros(300) {
-                thread::sleep(wait - Duration::from_micros(300));
-            } else if wait > Duration::ZERO {
-                std::hint::spin_loop();
-            } else {
-                thread::yield_now();
+            // Keep polling control and preview release messages during loading
+            // and backpressure, but never sleep a full poll past a future draw.
+            let poll = Duration::from_millis(2);
+            let now = Instant::now();
+            if next > now {
+                thread::sleep(poll.min(next - now));
+            } else if !drew {
+                thread::sleep(poll);
             }
         }
     }

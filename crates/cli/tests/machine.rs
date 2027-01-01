@@ -126,10 +126,16 @@ fn offline_index_and_implemented_leaf_schemas_only() {
             assert_eq!(leaf["needsPack"], false);
             assert_eq!(leaf["effects"]["writes"], json!([]));
             let flags = leaf["flags"].as_array().unwrap();
+            assert!(flags.iter().any(|f| f["name"] == "--profile"
+                && f["required"] == false
+                && f["type"] == "path"));
             assert!(flags
                 .iter()
-                .any(|f| f["name"] == "--profile" && f["required"] == true && f["type"] == "path"));
-            assert!(!flags.iter().any(|f| f["name"] == "--config"));
+                .any(|f| f["name"] == "--config" && f["required"] == false));
+            assert_eq!(
+                leaf["conditionalReads"]["config"],
+                "when --profile is omitted"
+            );
         }
     }
     assert_eq!(fs::read_dir(root).unwrap().count(), 1);
@@ -180,14 +186,16 @@ fn errors_are_structured_even_before_dispatch() {
     for args in [
         &["--era", "modern", "schema", "--json"][..],
         &["schema", "--command", "--json"][..],
-        &["api", "profile", "read"],
+        &["api", "profile", "patch", "--input", "-"],
         &["api", "profile", "read", "--typo", "private-placeholder"],
         &[
             "api",
             "profile",
-            "read",
+            "create",
             "--profile",
             "bad",
+            "--input",
+            "-",
             "--config",
             "unused",
         ],
@@ -383,10 +391,15 @@ fn file_leaf_flags_effects_and_bilingual_help_match_the_parser() {
         (
             "config.set-profile",
             "--config --profile --clear --if-revision --dry-run",
-            "config profile",
+            "config profile garage",
             "config",
         ),
-        ("profile.read", "--profile", "profile garage", ""),
+        (
+            "profile.read",
+            "--profile --config",
+            "profile garage config",
+            "",
+        ),
         (
             "profile.create",
             "--profile --input --dry-run",
@@ -476,7 +489,10 @@ fn catalog_contract_and_bounds_are_offline() {
             "catalog.tuning",
             "--client --content --region --kart-id --kart-item-id --section",
         ),
-        ("tune.compile", "--client --content --region --input"),
+        (
+            "tune.compile",
+            "--client --content --region --input --profile --config",
+        ),
     ] {
         let path = format!("api.{name}");
         let leaf = invoke(root, &["schema", "--command", &path], 0);
@@ -928,7 +944,7 @@ fn viewer_commands_are_discoverable_and_reject_driving() {
     for args in [
         "session --client pack --replay file --events-v1 3 --control-v1 4 --input-v1 5",
         "session --showroom --client pack --kart k --character c --events-v1 3 --control-v1 4 --input-v1 5 --preview-v1 6",
-        "session --host hosted --render-fps 121 --events-v1 3",
+        "session --host hosted --render-fps 361 --events-v1 3",
         "session --host hosted --render-size 4097x1 --events-v1 3",
         "run --record output --headless",
         "replay play file --client dir --rate NaN",
@@ -946,6 +962,8 @@ fn viewer_commands_are_discoverable_and_reject_driving() {
         "replay play file --content dir --view chase",
         "session --replay file --content dir --view overview",
         "session --showroom --content dir --kart k --character c --events-v1 3 --control-v1 4 --preview-v1 6",
+        "session --host hosted --render-fps 300 --render-size 1280x720 --client pack --events-v1 3 --control-v1 4 --input-v1 5 --preview-v1 6",
+        "session --host hosted --render-fps 360 --render-size 1280x720 --client pack --events-v1 3 --control-v1 4 --input-v1 5 --preview-v1 6",
         "replay play file --client dir --view overview",
         "replay play file --client dir --view chase",
         "session --replay file --client dir --view overview",

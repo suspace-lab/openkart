@@ -234,7 +234,14 @@ impl BevyRenderer {
                 .surface
                 .as_ref()
                 .ok_or_else(|| RuntimeError::message("Surface retired"))?;
+            #[cfg(feature = "perf-timing")]
+            let acquire_start = std::time::Instant::now();
             let result = surface.get_current_texture();
+            #[cfg(feature = "perf-timing")]
+            crate::perf_timing::event(format_args!(
+                "surface_acquire elapsed_us={}",
+                acquire_start.elapsed().as_micros()
+            ));
             if matches!(
                 result,
                 Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated)
@@ -316,7 +323,14 @@ impl BevyRenderer {
         let frames = state.frames.load(Ordering::Relaxed);
         drop(state);
         if let Some(output) = output {
+            #[cfg(feature = "perf-timing")]
+            let present_start = std::time::Instant::now();
             output.present();
+            #[cfg(feature = "perf-timing")]
+            crate::perf_timing::event(format_args!(
+                "surface_present elapsed_us={}",
+                present_start.elapsed().as_micros()
+            ));
         }
         self.health
             .check_frame("native Bevy presentation before ACK", sync_gl)?;
