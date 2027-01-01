@@ -71,7 +71,9 @@ openkart run --headless --ticks 300
 桌面端默认开启垂直同步。可用 `openkart run --vsync off` 请求关闭，画面可能撕裂。
 终端会显示实际选择的呈现模式和回退情况。省略参数或传入 `--vsync on` 即可恢复默认。
 
-用 `openkart run --fps-limit 120` 将原生窗口限制在 120 FPS 以内。要在 60 Hz 屏幕上尝试更高的渲染帧率，可加 `--vsync off`。屏幕刷新率不会改变。省略上限或传入 `--fps-limit unlimited` 即可取消软件限帧。开启垂直同步时，如果限帧值高于屏幕刷新率或未限帧，启动时会在终端提示。
+用 `openkart run --fps-limit 120` 将原生窗口限制在 120 FPS 以内。省略上限或传入 `--fps-limit unlimited` 即可取消软件限帧。开启垂直同步时，如果限帧值高于屏幕刷新率或未限帧，启动时会在终端提示。
+
+**想在 60 Hz 屏幕上降低操作延迟**，可以试试 `openkart run --vsync off --fps-limit 120`。如果设备能稳定渲染 120 FPS，屏幕每次刷新时就有机会显示更新的画面，转向、漂移等操作可能更快得到反馈。屏幕刷新率仍是 60 Hz。相比不限帧，锁到 120 FPS 可以减少多余的 GPU 工作。如果画面撕裂影响体验，可切回 `--vsync on`。
 
 ## 驾驶时代
 

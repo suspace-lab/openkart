@@ -787,6 +787,13 @@ Use it with desktop `run`, `session` or `replay play`. Hosted sessions use
 `--render-fps` instead. Headless runs, strict plans and share creation
 exclude the cap. Config files and share tokens do not store it.
 
+On a 60 Hz display, try `openkart run --vsync off --fps-limit 120` if input
+latency matters. At a steady 120 FPS, the game can render a new frame about
+every 8.3 ms while the display refreshes every 16.7 ms. A newer frame may
+be ready at refresh time, so steering and drifting may feel more responsive.
+The cap can save GPU work if the game would otherwise exceed 120 FPS.
+Switch back to `--vsync on` if tearing interferes with play.
+
 `--vsync on` keeps FIFO presentation. With `--vsync off`, OpenKart requests
 Immediate, which may tear. If unavailable, it uses Mailbox (newest frame at
 refresh), then FIFO (vertical sync remains on). The selected mode is reported

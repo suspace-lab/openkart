@@ -77,5 +77,7 @@ CLI 会检查第二位车手的加入条件。只说“双人”时，先确认�
 
 原生窗口限帧可选 60、90、120、144、180、240、300、360 或 unlimited。省略或指定 unlimited 都不额外限帧。预检核对 execution.desktop.fpsLimit（数字或 null）和 vsync。只要求锁帧时保留垂直同步设置，默认开启，实际帧率可能更低。垂直同步开启且上限高于屏幕刷新率或未限帧时，启动提示会在 stderr 显示屏幕刷新率。? Hz 表示未检测到，不能将刷新率当作实测 FPS。关闭垂直同步可能撕裂。限帧只对本次启动生效，不能和 --headless、严格计划或托管参数混用。
 
+用户希望在 60 Hz 屏幕上降低操作延迟时，可建议尝试 `openkart run --vsync off --fps-limit 120`。稳定渲染 120 FPS 时，转向和漂移可能更快得到画面反馈，屏幕仍以 60 Hz 刷新。若不限帧时能超过 120 FPS，限帧还可以降低 GPU 负载。不要承诺延迟改善。如果撕裂影响体验，建议切回 `--vsync on`。
+
 核对 execution.desktop 中的画面参数和 controls。全屏把 --windowed 换成 --fullscreen。内置按键可用 default 或 wasd。永久改键按 [存档](profile.md) 预览 controls.profiles 的改动。
 切换操控时代加 --era，默认 auto。用 `openkart schema --command run` 查可选值，核对 effectiveEra。包不支持就停。预检不验证实际画面或键盘。
