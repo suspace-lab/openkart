@@ -28,6 +28,51 @@ pub fn multiply(a: M, b: M) -> M {
     out
 }
 
+// Ordinary nodes need two different parents but share the same local matrix.
+// Compute four rows at a time without contracting the ordered products to FMAs.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+pub(super) fn transform_pair(client: &M, graphics: &M, local: &M) -> (M, M) {
+    use std::arch::x86_64::*;
+    let load = |m: &M| {
+        std::array::from_fn::<_, 4, _>(|i| {
+            // SAFETY: column i is four contiguous f64s in a 16-word array.
+            unsafe { _mm256_loadu_pd(m.as_ptr().add(i * 4)) }
+        })
+    };
+    let a = load(client);
+    let b = load(graphics);
+    let mut left = [0.; 16];
+    let mut right = [0.; 16];
+    let mut nan = _mm256_setzero_pd();
+    for ((col, dst_a), dst_b) in local
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(left.as_chunks_mut::<4>().0)
+        .zip(right.as_chunks_mut::<4>().0)
+    {
+        let [x, y, z, w] = col.map(|v| _mm256_set1_pd(v));
+        let product = |m: [__m256d; 4]| {
+            let xy = _mm256_add_pd(_mm256_mul_pd(m[0], x), _mm256_mul_pd(m[1], y));
+            let xyz = _mm256_add_pd(xy, _mm256_mul_pd(m[2], z));
+            _mm256_add_pd(xyz, _mm256_mul_pd(m[3], w))
+        };
+        let l = product(a);
+        let r = product(b);
+        nan = _mm256_or_pd(nan, _mm256_cmp_pd::<_CMP_UNORD_Q>(l, r));
+        // SAFETY: both destinations are disjoint, complete four-word columns.
+        unsafe {
+            _mm256_storeu_pd(dst_a.as_mut_ptr(), l);
+            _mm256_storeu_pd(dst_b.as_mut_ptr(), r);
+        }
+    }
+    if _mm256_movemask_pd(nan) != 0 {
+        return (multiply(*client, *local), multiply(*graphics, *local));
+    }
+    (left, right)
+}
+
 #[cold]
 fn scalar_product(a: M, b: M) -> M {
     std::array::from_fn(|i| {
@@ -518,6 +563,47 @@ mod tests {
             normal_matrix(scaled).map(f64::to_bits),
             expected.map(f64::to_bits)
         );
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn paired_products_match_independent_products_bit_for_bit() {
+        if !std::is_x86_feature_detected!("avx") {
+            return;
+        }
+        let check = |a: M, b: M, local: M| {
+            // SAFETY: AVX support was checked above.
+            let (left, right) = unsafe { transform_pair(&a, &b, &local) };
+            for (result, parent) in [(left, a), (right, b)] {
+                assert_eq!(
+                    result.map(f64::to_bits),
+                    multiply(parent, local).map(f64::to_bits)
+                );
+            }
+        };
+        let mut seed = 17u64;
+        let mut matrix = || {
+            std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (seed as i64) as f64 / 1e18
+            })
+        };
+        for _ in 0..512 {
+            check(matrix(), matrix(), matrix());
+        }
+        for x in [
+            -0.,
+            f64::from_bits(1),
+            f64::MAX,
+            f64::INFINITY,
+            f64::from_bits(0x7ff8000000000010),
+        ] {
+            let mut parent = IDENTITY;
+            parent[9] = x;
+            check(parent, [-0.; 16], IDENTITY);
+            check(IDENTITY, parent, matrix());
+            check(matrix(), IDENTITY, parent);
+        }
     }
 
     #[test]

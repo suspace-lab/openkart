@@ -653,11 +653,18 @@ impl Scene {
             }
         }
         let parent = self.parent_matrix(id, true);
-        // Deferred optimization (scene-temporal-math-memo): caching exact
-        // operands/results regressed full-frame CPU latency in a bounded probe;
-        // direct f64 math is kept. Operand-key/storage costs and drift prevent
-        // inferring a kernel speedup. Version-based reuse/SIMD remain unmeasured;
-        // require alias/IEEE/phase/pixels and independent CPU/GPU A/B again.
+        #[cfg(target_arch = "x86_64")]
+        if self.m(id, 9) == 0
+            && self.flags[self.n * 7 + id] == 0
+            && std::is_x86_feature_detected!("avx")
+        {
+            let graphics_parent = self.parent_matrix(id, false);
+            // SAFETY: feature detection checks both hardware and OS AVX support.
+            let (world, graphics) =
+                unsafe { math::transform_pair(&parent, &graphics_parent, &local) };
+            self.publish_transforms(id, local, world, graphics_parent, graphics);
+            return Ok(true);
+        }
         let mut world = math::multiply(parent, local);
         let billboard = self.input[id * 32 + 23];
         if self.m(id, 9) != 0 {
@@ -683,21 +690,26 @@ impl Scene {
         Ok(true)
     }
     fn publish_node(&mut self, id: usize, local: M, world: M) {
-        self.local[id * 16..id * 16 + 16].copy_from_slice(&local);
-        self.client[id * 16..id * 16 + 16].copy_from_slice(&world);
         if self.flags[self.n * 7 + id] != 0 {
             self.inverse[id * 16..id * 16 + 16].copy_from_slice(&math::inverse(world));
         }
         let parent_world = self.parent_matrix(id, false);
-        self.culling[id * 16..id * 16 + 16].copy_from_slice(&parent_world);
-        // Deferred optimization (scene-graphics-product-reuse): a bit-keyed ordinary
-        // product-reuse prototype covered too few publications; full-frame benefit
-        // is not yet measured. Keep the direct multiply rather than testing finite
-        // products/parent equality for every publication. Revisit with broader
-        // parent-equivalence evidence and independent matrices/pixels/CPU/GPU A/B;
-        // billboard reconstruction and nonfinite products must retain their
-        // publication math.
-        self.graphics[id * 16..id * 16 + 16].copy_from_slice(&math::multiply(parent_world, local));
+        self.publish_transforms(
+            id,
+            local,
+            world,
+            parent_world,
+            math::multiply(parent_world, local),
+        );
+    }
+
+    #[inline]
+    fn publish_transforms(&mut self, id: usize, local: M, world: M, parent_world: M, graphics: M) {
+        let range = id * 16..id * 16 + 16;
+        self.local[range.clone()].copy_from_slice(&local);
+        self.client[range.clone()].copy_from_slice(&world);
+        self.culling[range.clone()].copy_from_slice(&parent_world);
+        self.graphics[range].copy_from_slice(&graphics);
         #[cfg(feature = "app-world")]
         {
             self.leaf_bounds_current[id] = false;
