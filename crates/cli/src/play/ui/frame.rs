@@ -435,7 +435,8 @@ pub(super) fn layout(
             let key = part.trim_end();
             let normal = matches!(
                 key,
-                "F2" | "↑↓"
+                "Ctrl+G"
+                    | "↑↓"
                     | "←→"
                     | "Tab"
                     | "Esc"

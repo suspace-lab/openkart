@@ -25,7 +25,7 @@ pack 一次读取能力和数量。list 默认 20 项，最多 100 项。export 
 尾焰可用 --category partsBoosterEffect12 --search 加速器特效 查询。
 equipment 需指定单个 --category。tuning 用 --kart-id、--kart-item-id 和 --section 读取分节。
 compile 用 --input FILE 或 --input - 接收具体选择，只输出补丁。换车或档案未选车时读取启用档案的车库，--profile FILE 优先。输入的 profile 必须与 api profile read 返回的对象一致。同车且未指定档案或配置时可独立编译。未选车且没有启用档案时可新建改装。提交补丁时使用读档时的 revision。
-默认车型、显式车型和行号按同一车型读取改装。换行号保留该车型的配件，未指定的研究和技能沿用目标车设置。--one-shot 仍读取明确指定的 --profile 及其车库。--kart、--kart-item-id 和装备对象的 kartItemId 遵循相同规则。
+默认车型、显式车型和行号按同一车型读取改装。换行号保留该车型的配件，未指定的研究和性能加点沿用目标车设置。--one-shot 仍读取明确指定的 --profile 及其车库。--kart、--kart-item-id 和装备对象的 kartItemId 遵循相同规则。
 tune show 默认查看当前车辆，可用 --profile FILE 指定其他档案。kartItemId 是选中的车辆行号，effectiveKartItemId 是实际使用的调校表行号。保存时用 kartItemId。
 profile edit 用 --profile FILE 或 --default-profile 选择已有档案。用 --set PATH=JSON 和 --unset PATH 离线改档。
 用 --nickname NAME 保存显示昵称，传空字符串可清除。机器补丁的对应字段是 nickname。
@@ -37,7 +37,7 @@ config set 支持重复 --set PATH=JSON 和 --unset PATH。api config patch 使�
 api race plan 要求精确的赛道、车辆、角色 ID 和显式区服。重名车辆须提供 kartItemId。
 simulate 和 capture 接收完整计划，重新验证后执行，不访问个人纪录。截图仅新建一个绝对路径文件。
 api share encode 从计划生成分享码，decode 返回待本地验证的比赛规格。合法的旧版 openkart.share/1 码仍可解码。
-部件、成长和每个技能须用具名对象，skills 仍是数组。run --dry-run 的 officialPb 表示规则资格，records=off 表示不读写纪录。
+部件、成长和每项性能加点须用具名对象，skills 仍是数组。run --dry-run 的 officialPb 表示规则资格，records=off 表示不读写纪录。
 api replay inspect 和 sample 离线读取 KSV。车手从 0 编号，采样时间单位为毫秒。
 
 api render preview 通过 (--client DIR | --content DIR) --region REGION --kind kart|character|track --id ID

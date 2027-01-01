@@ -93,9 +93,7 @@ impl Menu<'_> {
                 if !guest_trial || self.profile.is_some() {
                     let mut rider = Race::from_player(self.player()?, None);
                     rider.kart = Some(id.clone());
-                    if !self.save_selection(&rider.preview(self)?)? {
-                        return Ok(false);
-                    }
+                    self.save_selection(&rider.preview(self)?)?;
                 }
                 race.kart = Some(id);
             }

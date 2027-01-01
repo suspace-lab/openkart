@@ -17,7 +17,25 @@ struct Catalog {
     kart_item_id: u16,
     parts: BTreeMap<String, Slot>,
     budgets: Vec<u16>,
+    skills: Vec<Skill>,
     appearance: BTreeMap<String, Vec<Item>>,
+}
+
+#[derive(Deserialize)]
+struct Skill {
+    id: u16,
+    key: String,
+    title: Option<String>,
+    tiers: BTreeMap<u16, f64>,
+}
+
+fn spent(progression: &Value) -> u64 {
+    progression["skills"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["points"].as_u64())
+        .sum()
 }
 
 #[derive(Deserialize)]
@@ -107,7 +125,7 @@ const LOOKS: &[(&str, &[&str])] = &[
 
 use crate::play::account::{read, Saved};
 
-pub(super) fn confirm(key: &str) -> Result<bool, String> {
+fn confirm(key: &str) -> Result<bool, String> {
     if ui::active() {
         return Ok(ui::menu(
             "garage",
@@ -190,18 +208,7 @@ impl Catalog {
         }
         if !self.budgets.is_empty() {
             let level = eq["xunProgression"]["level"].as_u64().unwrap_or(0);
-            let mut label = format!("{}  {level}", text("garage_level"));
-            if let Some(skills) = eq["xunProgression"]["skills"].as_array() {
-                for skill in skills.iter().filter(|v| v["id"] != 0) {
-                    label.push_str(&format!(
-                        "  {} #{} +{}",
-                        text("garage_skill"),
-                        skill["id"],
-                        skill["points"]
-                    ));
-                }
-            }
-            rows.push(row("2", label));
+            rows.push(row("2", format!("{}  {level}", text("garage_level"))));
         }
         let mut looks = text("garage_looks").to_string();
         for &(key, fields) in LOOKS {
@@ -222,6 +229,24 @@ impl Catalog {
             }
         }
         rows.push(row("3", looks));
+        if !self.skills.is_empty() && !self.budgets.is_empty() {
+            let progression = &eq["xunProgression"];
+            let used = spent(progression);
+            let budget = self.budget(progression);
+            let mut label = format!(
+                "{}  {used}/{budget}   {} {}",
+                text("garage_skills"),
+                text("garage_left"),
+                budget.saturating_sub(used)
+            );
+            for slot in progression["skills"].as_array().into_iter().flatten() {
+                if let Some(skill) = self.skills.iter().find(|s| slot["id"] == s.id) {
+                    let title = skill.title.as_deref().unwrap_or(&skill.key);
+                    label.push_str(&format!("   {title} +{}", slot["points"]));
+                }
+            }
+            rows.push(row("4", label));
+        }
         for field in [
             "factoryAbilities",
             "classicProgression",
@@ -237,6 +262,85 @@ impl Catalog {
         rows.push(row("c", text("check")));
         rows
     }
+    fn budget(&self, progression: &Value) -> u64 {
+        let level = progression["level"].as_u64().unwrap_or(0) as usize;
+        self.budgets.get(level).copied().unwrap_or(0).into()
+    }
+
+    fn skill(&self, progression: &Value) -> Result<Option<Vec<String>>, String> {
+        let slots = progression["skills"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let left = self.budget(progression).saturating_sub(spent(progression));
+        let free = slots.iter().position(|s| s["id"] == 0);
+        let mut rows = Vec::new();
+        for skill in &self.skills {
+            let current = slots.iter().find(|s| s["id"] == skill.id);
+            let points = current.and_then(|s| s["points"].as_u64()).unwrap_or(0);
+            let title = skill.title.as_deref().unwrap_or(&skill.key);
+            let mut entry = row(skill.id, format!("{title}  +{points}"));
+            if current.is_none() {
+                if free.is_none() && !slots.is_empty() {
+                    entry.reason = Some(text("garage_full").into());
+                } else if !skill.tiers.keys().any(|&n| n > 0 && u64::from(n) <= left) {
+                    entry.reason = Some(text("garage_no_points").into());
+                }
+            }
+            rows.push(entry);
+        }
+        let Some(i) = pick_current(&rows, "garage_skills", 0)? else {
+            return Ok(None);
+        };
+        let skill = &self.skills[i];
+        let current = slots.iter().position(|s| s["id"] == skill.id);
+        let Some(index) = current.or(free) else {
+            return Ok(None);
+        };
+        let old = slots[index]["points"].as_u64().unwrap_or(0);
+        let mut choices = Vec::new();
+        if current.is_some() {
+            choices.push(row(0, text("garage_remove_skill")));
+        }
+        for (&points, value) in &skill.tiers {
+            if points > 0 && u64::from(points) <= left + old {
+                choices.push(row(
+                    points,
+                    format!("+{points}   {} {value}", text("garage_value")),
+                ));
+            }
+        }
+        let old_id = old.to_string();
+        let selected = choices.iter().position(|r| r.id == old_id).unwrap_or(0);
+        let Some(i) = pick_current(&choices, "garage_points", selected)? else {
+            return Ok(None);
+        };
+        let points = choices[i].id.parse::<u16>().map_err(|e| e.to_string())?;
+        if points != 0 && u64::from(points) == old {
+            return Ok(None);
+        }
+        // Keep slot order, even when the middle skill is removed.
+        let mut next = progression.clone();
+        let next_slots = next["skills"]
+            .as_array_mut()
+            .ok_or_else(|| text("invalid").to_string())?;
+        let id = if points == 0 { 0 } else { skill.id };
+        next_slots[index] = json!({"id":id, "points":points});
+        let required = crate::tune::required_research(next_slots)?;
+        let research = progression["research"].as_u64().unwrap_or(1);
+        let unlocked = (research.saturating_sub(1) | required) + 1;
+        if unlocked != research {
+            if !confirm("garage_unlock")? {
+                return Ok(None);
+            }
+            next["research"] = json!(unlocked);
+        }
+        Ok(Some(vec![
+            "--set".into(),
+            format!("equipment.xunProgression={next}"),
+        ]))
+    }
+
     fn parts(&self, eq: &Value, direct: Option<&str>) -> Result<Option<Vec<String>>, String> {
         let mut slots = vec![];
         if self.parts.len() == 4
@@ -661,9 +765,6 @@ impl Garage {
             }
         };
         if existing && !is_current {
-            if current.is_some() && !confirm("garage_switch")? {
-                return Ok(false);
-            }
             saved = catalog.edit(menu, &path, &saved, &kart, &[])?;
         }
         race.kart = Some(kart.clone());
@@ -718,7 +819,20 @@ impl Garage {
                         .budgets
                         .iter()
                         .enumerate()
-                        .map(|(level, b)| row(level, format!("{} {b}", text("garage_budget"))))
+                        .map(|(level, b)| {
+                            let mut entry = row(
+                                level,
+                                format!(
+                                    "{} {level}   {} {b}",
+                                    text("garage_level"),
+                                    text("garage_budget")
+                                ),
+                            );
+                            if u64::from(*b) < spent(&eq["xunProgression"]) {
+                                entry.reason = Some(text("garage_lower").into());
+                            }
+                            entry
+                        })
                         .collect::<Vec<_>>();
                     pick_current(
                         &levels,
@@ -728,6 +842,7 @@ impl Garage {
                     .map(|i| vec!["--level".into(), i.to_string()])
                 }
                 "3" => catalog.look(eq)?,
+                "4" if !catalog.skills.is_empty() => catalog.skill(&eq["xunProgression"])?,
                 "0" if confirm("garage_reset")? => Some(switch_car()),
                 "0" => None,
                 "c" => {

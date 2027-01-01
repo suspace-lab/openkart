@@ -107,7 +107,7 @@ openkart profile edit --profile player.json --wrap WRAP --parts top --level max 
 openkart run --profile player.json --ghost off
 ```
 
-两条子命令都支持 `--client`、`--region`、`--kart` 和 `--kart-item-id`。用 `--section tunes|skills|parts|exceed|appearance` 查看详情。粒子与技能可用 ID、效果键、本地名称或唯一子串。单项后加 `=N` 指定档位或点数，默认取最高可用档。`--level max` 只给出预算，不自动分配技能。首次选择时推导研究行，后续修改沿用原研究。`--parts top` 要求四槽全部开放，按品级和档位选择本机有商品且有参数的可用部件。`--exceed stock` 保留原车类型。本机类型表只包含部分驾驶参数，因此不自动换型，仍可使用完整的旧版显式字段。
+两条子命令都支持 `--client`、`--region`、`--kart` 和 `--kart-item-id`。用 `--section tunes|skills|parts|exceed|appearance` 查看详情。粒子与性能加点项目可用 ID、效果键、本地名称或唯一子串。单项后加 `=N` 指定档位或点数，默认取最高可用档。`--level max` 只给出预算，不自动分配性能点。首次选择时推导研究行，后续修改沿用原研究。`--parts top` 要求四槽全部开放，按品级和档位选择本机有商品且有参数的可用部件。`--exceed stock` 保留原车类型。本机类型表只包含部分驾驶参数，因此不自动换型，仍可使用完整的旧版显式字段。
 
 `profile edit` 可加 `--dry-run` 预览，或用 `--reset-performance` 先清除文件中的性能改装及依赖旧代成长的涂装槽，保留独立外观。命令会在关闭幽灵的条件下验证选择，写回本包的装备 ID 与分配结果。正式比赛前请用实际运行参数和 YAML 默认值再次预检。
 

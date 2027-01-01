@@ -945,14 +945,23 @@ fn run_list(
                     }
                 }
             }
-            let groups = pack.menu_filters(asset);
+            let groups = pack.menu_filters_for(asset, &rows);
             let menu: Vec<_> = rows
                 .into_iter()
                 .map(|entry| {
-                    let tags = groups
+                    let mut tags = groups
                         .get(&entry.id.to_ascii_lowercase())
                         .cloned()
                         .unwrap_or_default();
+                    // Even models missing from the item table belong to one
+                    // bucket on each kart filter axis.
+                    if asset == AssetKind::Kart {
+                        for axis in ["mode", "series", "engine"] {
+                            if !tags.iter().any(|(key, _)| *key == axis) {
+                                tags.push((axis, "other".into()));
+                            }
+                        }
+                    }
                     play::ui::Entry {
                         accent: None,
                         subtitle: None,

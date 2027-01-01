@@ -198,7 +198,16 @@ fn groups(rows: &[Entry]) -> Vec<Filter> {
     }
     groups.retain(|g| g.values.len() > 1);
     for group in &mut groups {
-        if group.key == "difficulty" {
+        if group.key == "engine" {
+            group.values.sort_by_key(|value| {
+                openkart_runtime::DisplayOrder::KART_ENGINES
+                    .iter()
+                    .position(|label| label == value)
+                    .unwrap_or(usize::MAX)
+            });
+        } else if matches!(group.key.as_str(), "mode" | "series") {
+            group.values.sort_by_key(|value| value == t("other"));
+        } else if group.key == "difficulty" {
             group
                 .values
                 .sort_by_key(|s| s.parse::<usize>().unwrap_or(usize::MAX));
@@ -275,7 +284,7 @@ impl View<'_> {
             Key::Esc => return Some(Answer::Back),
             Key::Delete if matches!(self.page, Page::Race) => return Some(Answer::Undo),
             Key::Delete if catalog || input => return Some(Answer::Back),
-            Key::F(2) if matches!(self.page, Page::Karts { garage: false, .. }) => {
+            Key::Char('g') if ctrl && matches!(self.page, Page::Karts { garage: false, .. }) => {
                 return self.hits.get(pos.row).copied().map(Answer::Garage)
             }
             Key::Enter if input => return Some(Answer::Text(pos.query.clone())),
@@ -501,7 +510,11 @@ impl Browser {
             }
         }
         for tag in rows.iter_mut().flat_map(|r| &mut r.tags) {
-            if tag.0 == "mode" {
+            if kind == "karts"
+                && matches!(tag.1.as_str(), "other" | "etc" | "其它" | "其他" | "Other")
+            {
+                tag.1 = t("other").into();
+            } else if tag.0 == "mode" {
                 match tag.1.as_str() {
                     "item" => tag.1 = t("item_game").into(),
                     "speed" => tag.1 = t("speed_game").into(),
@@ -666,6 +679,116 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     #[test]
+    fn engine_filters_use_generation_order_and_distinguish_early_karts() {
+        use openkart_runtime::DisplayOrder;
+        let mut rows = Vec::new();
+        for (id, name, grade, expected) in [
+            ("burst1", "爆烈 C1", Some("1"), "C1"),
+            ("panda1", "熊猫车 G3", Some("1"), "G3"),
+            ("practiceR4", "", Some("1"), "R4"),
+            ("turtle1", "龟龟车 E2", None, "E2"),
+            ("other", "", Some("1"), "PRO"),
+            ("kart", "", Some("2"), "SR"),
+            ("g3700", "G3700 GT Z7+", Some("3"), "Z7"),
+            ("scooter4", "迅影 HT", Some("4"), "HT"),
+            ("new", "", Some("5"), "New"),
+            ("nine", "", Some("6"), "9"),
+            ("waveX", "", Some("7"), "X"),
+            ("v1", "", Some("8"), "V1"),
+            ("xun", "", Some("9"), "迅"),
+        ] {
+            let entry = AssetEntry {
+                id: id.into(),
+                name: Some(name.into()),
+                aliases: vec![],
+            };
+            let label = DisplayOrder::kart_engine(&entry, grade).unwrap();
+            assert_eq!(label, expected);
+            let mut row = Entry::action(id, "karts");
+            row.tags.push(("engine".into(), label.into()));
+            rows.push(row);
+        }
+        let axes = groups(&rows);
+        assert_eq!(
+            axes[0].values,
+            ["迅", "V1", "X", "9", "New", "HT", "Z7", "SR", "PRO", "R4", "G3", "E2", "C1"]
+        );
+        let mut unknown = AssetEntry {
+            id: "saber4".into(),
+            name: None,
+            aliases: vec![],
+        };
+        for name in ["G3700", "棉花糖SRX-9", "MINI COOPER-X"] {
+            unknown.name = Some(name.into());
+            assert_eq!(DisplayOrder::kart_engine(&unknown, None), None);
+        }
+    }
+
+    #[test]
+    fn kart_filters_also_load_without_an_interactive_terminal() {
+        let _session = Session(LANGUAGE.replace(None));
+        let mut rows = vec![Entry::action("a", "garage"), Entry::action("b", "garage")];
+        rows[0].tags = vec![
+            ("mode".into(), "speed".into()),
+            ("engine".into(), "other".into()),
+        ];
+        rows[1].tags = vec![
+            ("mode".into(), "item".into()),
+            ("engine".into(), "X".into()),
+        ];
+        let browser = Browser::load("karts", rows);
+        let axes = groups(&browser.rows);
+        assert_eq!(axes[1].values, ["X", "其他 / Other"]);
+    }
+
+    #[test]
+    fn kart_filter_buckets_partition_all_rows_including_other() {
+        let _session = Session(LANGUAGE.replace(Some(0)));
+        let mut rows = Vec::new();
+        for (id, mode, series, engine) in [
+            ("a", "other", "other", "other"),
+            ("b", "item", "其它", "V1"),
+            ("c", "speed", "etc", "迅"),
+            ("d", "speed", "棉花糖", "C1"),
+        ] {
+            let mut row = Entry::action(id, "karts");
+            row.tags = [("mode", mode), ("series", series), ("engine", engine)]
+                .map(|(k, v)| (k.into(), v.into()))
+                .into();
+            rows.push(row);
+        }
+        let browser = Browser::load("karts", rows);
+        let mut view = View {
+            heading: "",
+            details: "",
+            rows: &browser.rows,
+            page: Page::Catalog(None),
+            axes: groups(&browser.rows),
+            hits: vec![],
+            warning: String::new(),
+        };
+        assert_eq!(view.axes.len(), 3);
+        assert_eq!(view.axes[1].values, ["棉花糖", "其他"]);
+        for axis in 0..view.axes.len() {
+            let mut pos = Position {
+                filters: vec![None; view.axes.len()],
+                group: axis,
+                ..Default::default()
+            };
+            view.update(&mut pos);
+            let all = view.hits.clone();
+            let mut hits = Vec::new();
+            for _ in 0..view.axes[axis].values.len() {
+                view.handle(&mut pos, Key::Right, false, 5);
+                hits.extend_from_slice(&view.hits);
+            }
+            assert_eq!(pos.filters[axis].as_deref(), Some("其他"));
+            hits.sort_unstable();
+            assert_eq!(hits, all);
+        }
+    }
+
+    #[test]
     fn garage_focus_preserves_race_search_and_uses_the_equipped_variant() {
         let _session = Session(LANGUAGE.replace(Some(0)));
         let mut rows = vec![Entry::action("a", "tracks"), Entry::action("b", "karts")];
@@ -696,12 +819,14 @@ mod tests {
         let line = lines.iter().find(|s| s.contains("›")).unwrap();
         assert!(line.contains(t("modified")));
         assert!(matches!(
-            view.handle(&mut pos, Key::F(2), false, 5),
+            view.handle(&mut pos, Key::Char('g'), true, 5),
             Some(Answer::Garage(1))
         ));
         assert!(
             line.contains("\x1b[38;2;118;240;233m[") && line.contains("\x1b[38;2;118;240;233m]")
         );
+        assert!(view.handle(&mut pos, Key::Char('g'), false, 5).is_none());
+        assert_eq!(pos.query, "g");
         assert_eq!(Rarity::Part(2).rgb(), Some([238, 195, 15]));
         assert_eq!(Rarity::Part(0).rgb(), None);
         assert_eq!(Rarity::Kart(8).rgb(), None);

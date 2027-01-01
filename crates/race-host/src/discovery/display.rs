@@ -51,6 +51,59 @@ impl RacePack {
 }
 
 impl DisplayOrder {
+    /// Newest first. The first nine entries correspond to engineGrade 9 through 1.
+    pub const KART_ENGINES: [&'static str; 13] = [
+        "迅", "V1", "X", "9", "New", "HT", "Z7", "SR", "PRO", "R4", "G3", "E2", "C1",
+    ];
+
+    fn grade_label(grade: Option<&str>) -> Option<&'static str> {
+        let n = grade?.trim().parse::<usize>().ok()?;
+        (1..=9).contains(&n).then(|| Self::KART_ENGINES[9 - n])
+    }
+
+    /// Some packs group the early generations with PRO or omit engineGrade.
+    /// Prefer explicit generation tokens over guesses from model serial numbers.
+    pub fn kart_engine(entry: &AssetEntry, grade: Option<&str>) -> Option<&'static str> {
+        let engines = Self::KART_ENGINES;
+        let label = Self::grade_label(grade);
+        let candidates = match label {
+            Some("PRO") => &engines[8..],
+            None => &engines[..],
+            _ => return label,
+        };
+        for name in entry.names() {
+            for word in name.rsplit(|c: char| !c.is_ascii_alphanumeric()) {
+                // A hyphenated model name like SRX-9 or COOPER-X is not a generation.
+                if word.len() == 1
+                    && !name
+                        .strip_suffix(word)
+                        .is_some_and(|s| s.ends_with(char::is_whitespace))
+                {
+                    continue;
+                }
+                if let Some(label) = candidates.iter().find(|s| word.eq_ignore_ascii_case(s)) {
+                    return Some(label);
+                }
+            }
+            if grade.is_none() && name.ends_with('迅') {
+                return Some("迅");
+            }
+        }
+        // A model can have no localized name, e.g. practiceR4. Match an
+        // explicit uppercase suffix, never the trailing digit of an ID.
+        let model = entry.id.split('_').next().unwrap_or_default();
+        if let Some(label) = candidates
+            .iter()
+            .find(|s| s.len() > 1 && model.ends_with(**s))
+        {
+            return Some(label);
+        }
+        if grade.is_none() && model.ends_with("XUN") {
+            return Some("迅");
+        }
+        label
+    }
+
     pub(crate) fn items(client: &mut Client<'_>) -> Self {
         let mut order = Self::default();
         let locales = region_order(client.region(), client.region_override().is_some());
@@ -154,6 +207,15 @@ impl RacePack {
         &mut self,
         kind: AssetKind,
     ) -> HashMap<String, Vec<(&'static str, String)>> {
+        self.menu_filters_for(kind, &[])
+    }
+
+    /// Include localized model names when a pack has only coarse engine grades.
+    pub fn menu_filters_for(
+        &mut self,
+        kind: AssetKind,
+        entries: &[AssetEntry],
+    ) -> HashMap<String, Vec<(&'static str, String)>> {
         let mut result = HashMap::new();
         let Some(client) = self.prepared.as_mut() else {
             return result;
@@ -225,6 +287,10 @@ impl RacePack {
                 }
             }
         } else if kind == AssetKind::Kart {
+            let mut models: HashMap<_, _> = entries
+                .iter()
+                .map(|entry| (entry.id.to_ascii_lowercase(), entry))
+                .collect();
             let Ok(items) = self.equipment_catalog() else {
                 return result;
             };
@@ -260,18 +326,24 @@ impl RacePack {
                         words.get(*key).cloned().unwrap_or_else(|| key.to_string()),
                     ));
                 }
-                if let Some(grade) = row.row.attr("engineGrade") {
-                    tags.push((
-                        "engine",
-                        match grade {
-                            "7" => "X",
-                            "8" => "V1",
-                            s => s,
-                        }
-                        .into(),
-                    ));
+                let key = id.to_ascii_lowercase();
+                if result.contains_key(&key) {
+                    continue;
                 }
-                result.entry(id.to_ascii_lowercase()).or_insert(tags);
+                let grade = row.row.attr("engineGrade");
+                let label = match models.remove(&key) {
+                    Some(entry) => DisplayOrder::kart_engine(entry, grade),
+                    None => DisplayOrder::grade_label(grade),
+                };
+                if let Some(label) = label {
+                    tags.push(("engine", label.to_owned()));
+                }
+                result.insert(key, tags);
+            }
+            for (key, entry) in models {
+                if let Some(label) = DisplayOrder::kart_engine(entry, None) {
+                    result.insert(key, vec![("engine", label.to_owned())]);
+                }
             }
         }
         result

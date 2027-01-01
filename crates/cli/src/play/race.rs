@@ -361,7 +361,7 @@ impl Menu<'_> {
         cache: &crate::cache::Cache,
         previous: &Race,
         next: &Race,
-    ) -> Result<bool, String> {
+    ) -> Result<(), String> {
         let guest = self.profile.is_none();
         if !guest && (previous.kart != next.kart || previous.character != next.character) {
             let mut rider = Race::from_player(self.player()?, None);
@@ -371,21 +371,19 @@ impl Menu<'_> {
             if previous.character != next.character {
                 rider.character.clone_from(&next.character);
             }
-            if !self.save_selection(&rider.preview(self)?)? {
-                return Ok(false);
-            }
+            self.save_selection(&rider.preview(self)?)?;
         }
         let choices = next.trial(guest);
         if previous.trial(guest) != choices {
             cache.save_trial(&choices)?;
         }
-        Ok(true)
+        Ok(())
     }
 
     pub(super) fn save_selection(
         &mut self,
         choice: &crate::progress::Selection,
-    ) -> Result<bool, String> {
+    ) -> Result<(), String> {
         use serde_json::json;
         let gear = choice.gear.selection()?;
         let Some(path) = self.profile.as_deref() else {
@@ -395,7 +393,7 @@ impl Menu<'_> {
                 equipment: gear,
                 ..Default::default()
             })?;
-            return Ok(true);
+            return Ok(());
         };
         let saved = super::account::read(path)?;
         let before: crate::Profile =
@@ -409,7 +407,7 @@ impl Menu<'_> {
         };
         let switching = choice.kart.is_some() && choice.kart != current;
         if !switching && before.character == choice.character && choice.gear.is_empty() {
-            return Ok(true);
+            return Ok(());
         }
         let mut cmd = if switching {
             self.command(&["profile", "edit"])?
@@ -427,11 +425,6 @@ impl Menu<'_> {
             }
         }
         if let Some(id) = choice.kart.as_ref().filter(|_| switching) {
-            if (before.kart.is_some() || equipment.kart_item_id.is_some())
-                && !garage::confirm("garage_switch")?
-            {
-                return Ok(false);
-            }
             cmd.arg("--set").arg(format!("kart={}", json!(id)));
         }
         let mut original = before.equipment;
@@ -443,7 +436,7 @@ impl Menu<'_> {
         }
         cmd.args(equipment_args(&original, &equipment.overlay(gear)));
         call::read(&mut cmd)?;
-        Ok(true)
+        Ok(())
     }
 
     pub(super) fn race(&mut self, resume: bool) -> Result<(), String> {
@@ -489,11 +482,10 @@ impl Menu<'_> {
                         checked = None;
                         status = if let Some(last) = undo.last() {
                             match self.remember_edit(&store.cache, &draft, last) {
-                                Ok(true) => {
+                                Ok(()) => {
                                     draft = undo.pop().unwrap();
                                     text("undo").into()
                                 }
-                                Ok(false) => String::new(),
                                 Err(e) => e,
                             }
                         } else {
@@ -525,7 +517,7 @@ impl Menu<'_> {
                     self.cabin_page(page, &mut draft, guest)?;
                     if self.profile.is_some() {
                         let after = Race::from_player(self.player()?, None);
-                        // F2 or the first equipment edit may have changed the
+                        // Ctrl+G or the first equipment edit may have changed the
                         // active profile even when the picker was cancelled.
                         draft.merge_account(&before, &after);
                         if matches!(page, CabinPage::Equipment) {
@@ -564,11 +556,8 @@ impl Menu<'_> {
                     _ => return Err(text("invalid").into()),
                 }
                 if draft != previous {
-                    if !self.remember_edit(&store.cache, &previous, &draft)? {
-                        draft = previous.clone();
-                    } else {
-                        legacy = None;
-                    }
+                    self.remember_edit(&store.cache, &previous, &draft)?;
+                    legacy = None;
                 }
                 Ok(String::new())
             };

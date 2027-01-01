@@ -57,6 +57,19 @@ enum TuneCommand {
         section: Option<String>,
     },
 }
+pub(crate) fn required_research(skills: &[Value]) -> Result<u64, String> {
+    let mut required = 0;
+    for s in skills {
+        required |= match s["id"].as_u64() {
+            Some(0..=3) => 0,
+            Some(4..=6) => 1,
+            Some(7..=9) => 2,
+            _ => return Err("unsupported skill".into()),
+        }
+    }
+    Ok(required)
+}
+
 pub(super) fn compile_progression(
     info: &Tuning,
     level: usize,
@@ -75,15 +88,7 @@ pub(super) fn compile_progression(
     if spent > u64::from(budget) {
         return Err(format!("skills spend {spent} points, budget {budget}"));
     }
-    let mut required = 0;
-    for s in &skills {
-        required |= match s["id"].as_u64() {
-            Some(0..=3) => 0,
-            Some(4..=6) => 1,
-            Some(7..=9) => 2,
-            _ => return Err("unsupported skill".into()),
-        }
-    }
+    let required = required_research(&skills)?;
     let research = research.unwrap_or(required + 1);
     if !(1..=4).contains(&research) || (research - 1) & required != required {
         return Err("skill row locked, choose --research all or an open row".into());

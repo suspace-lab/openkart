@@ -58,9 +58,15 @@ normal stdout. Never post terminal logs containing private invitation paths.
   vehicle builds and settings intact.
 - Press `6` on the main menu to open **Garage**. The picker focuses the profile kart.
   In **Time trial**, the kart list marks modified karts and shows the selected kart's
-  upgrades. Press F2 to edit it and return to the same search and filters.
-  Press Enter to view installed parts, level and appearance. Each edit saves to
-  the garage immediately. Delete in Time trial leaves garage changes intact.
+  upgrades. Press Enter to switch immediately or Ctrl+G to edit the highlighted
+  kart and return to the same search and filters. The engine filter lists available
+  generations from newest to oldest (迅, V1, X, 9, New, HT, Z7, SR, PRO, R4, G3, E2, C1).
+  Mode, series and engine each put unclassified karts in **Other** so each filter covers the whole list.
+  In Garage, press Enter on a kart to view its parts, level and appearance.
+  On supported Xun karts, press `2` to set the level and `4` to allocate
+  performance points to up to three attributes. Level 5 provides 15 points.
+  Select an attribute again to reduce or refund its points. The menu asks
+  before unlocking required research. Each edit saves to the garage immediately. Delete in Time trial leaves garage changes intact.
   Switching karts restores the selected model's saved upgrades and appearance.
   Unmodified models start at stock. The default profile uses an optional
   `garage.json` beside `config.player.json`. Custom profile filenames append
