@@ -32,6 +32,7 @@ pub fn multiply(a: M, b: M) -> M {
 // Compute four rows at a time without contracting the ordered products to FMAs.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx")]
+#[inline]
 pub(super) fn transform_pair(client: &M, graphics: &M, local: &M) -> (M, M) {
     use std::arch::x86_64::*;
     let load = |m: &M| {
@@ -294,6 +295,69 @@ pub fn transform_bounds(bounds: [f64; 6], matrix: M) -> Bounds {
     if bounds.iter().any(|x| !x.is_finite()) {
         return [4., 0., 0., 0., 0., 0., 0.];
     }
+    #[cfg(target_arch = "x86_64")]
+    if let Some(out) = packed_bounds(bounds, &matrix) {
+        return out;
+    }
+    ordered_bounds(bounds, matrix)
+}
+
+// Evaluate the three axes in parallel without changing the corner order.
+// MINPS/MAXPS select the second operand for ties and unordered inputs, so
+// the accumulated extremum must stay on the right (including signed zero).
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn packed_bounds(bounds: [f64; 6], matrix: &M) -> Option<Bounds> {
+    use std::arch::x86_64::*;
+    // SAFETY: SSE2 is baseline on x86-64. Each load and store covers exactly
+    // two f64s or four f32s within a complete column or local array.
+    unsafe {
+        let col = |i: usize| {
+            let p = matrix.as_ptr().add(4 * i);
+            _mm_movelh_ps(
+                _mm_cvtpd_ps(_mm_loadu_pd(p)),
+                _mm_cvtpd_ps(_mm_loadu_pd(p.add(2))),
+            )
+        };
+        let [x, y, z, t] = [col(0), col(1), col(2), col(3)];
+        let [x0, y0, z0, x1, y1, z1] = bounds.map(|v| _mm_set1_ps(v as f32));
+        let (a, b) = (_mm_mul_ps(x0, x), _mm_mul_ps(x1, x));
+        let (c, d) = (_mm_mul_ps(y0, y), _mm_mul_ps(y1, y));
+        let plane = [
+            _mm_add_ps(a, c),
+            _mm_add_ps(b, c),
+            _mm_add_ps(a, d),
+            _mm_add_ps(b, d),
+        ];
+        let mut lo = _mm_add_ps(_mm_add_ps(plane[0], _mm_mul_ps(z0, z)), t);
+        let mut hi = lo;
+        for depth in [_mm_mul_ps(z0, z), _mm_mul_ps(z1, z)] {
+            for xy in plane {
+                let v = _mm_add_ps(_mm_add_ps(xy, depth), t);
+                lo = _mm_min_ps(v, lo);
+                hi = _mm_max_ps(v, hi);
+            }
+        }
+        if _mm_movemask_ps(_mm_cmpunord_ps(lo, hi)) & 7 != 0 {
+            return None;
+        }
+        let mut l = [0f32; 4];
+        let mut h = [0f32; 4];
+        _mm_storeu_ps(l.as_mut_ptr(), lo);
+        _mm_storeu_ps(h.as_mut_ptr(), hi);
+        Some([
+            1.,
+            l[0] as f64,
+            l[1] as f64,
+            l[2] as f64,
+            h[0] as f64,
+            h[1] as f64,
+            h[2] as f64,
+        ])
+    }
+}
+
+fn ordered_bounds(bounds: [f64; 6], matrix: M) -> Bounds {
     let mut out = [1., 0., 0., 0., 0., 0., 0.];
     // Each input already rounds to f32 before multiplication. Share the six
     // products per axis, retaining corner order for equal and unordered values.
@@ -627,6 +691,32 @@ mod tests {
                     scalar_product(left, right).map(f64::to_bits),
                 );
             }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn packed_corners_preserve_ordered_extrema() {
+        let mut seed = 7921u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed as i32) as f64 / 32768.
+        };
+        for i in 0..4096 {
+            let mut m = std::array::from_fn(|_| next());
+            let mut b = std::array::from_fn(|_| next());
+            match i % 6 {
+                0 => b = [0., -0., 0., -0., 0., -0.],
+                1 => m[i % 16] = f64::INFINITY,
+                2 => m[i % 16] = f64::MAX,
+                3 => m[i % 16] = f64::from_bits(0x7ff8000000000001),
+                4 => m = [-0.; 16],
+                _ => {}
+            }
+            assert_eq!(
+                transform_bounds(b, m).map(f64::to_bits),
+                ordered_bounds(b, m).map(f64::to_bits)
+            );
         }
     }
 

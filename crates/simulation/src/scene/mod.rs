@@ -657,6 +657,22 @@ impl Scene {
         }
     }
 
+    // Forced, fully enabled traversals publish a dense prefix in node order.
+    // No callbacks can observe it mid-walk. On error expose exactly the nodes
+    // completed before the failing controller, as mark_published would.
+    #[cfg(all(feature = "app-world", target_arch = "x86_64"))]
+    fn publish_prefix(&mut self, count: usize) {
+        self.flags[self.n..self.n + count].fill(0);
+        self.flags[2 * self.n..2 * self.n + count].fill(1);
+        for (i, slot) in self.dirty[..count].iter_mut().enumerate() {
+            *slot = i as u32;
+        }
+        for revision in &mut self.graphics_revisions[..count] {
+            *revision = revision.wrapping_add(1);
+        }
+        self.io[io_word::DIRTY_COUNT] = count as f64;
+    }
+
     // A full forced walk visits every node in parent-first order. Keep the
     // paired products in one AVX loop, including children with a constant
     // local pose but moving ancestors. Sample every controller as usual.
@@ -666,18 +682,14 @@ impl Scene {
         let time = self.io[io_word::TIME];
         for i in 0..self.n {
             if self.fixed_chain[i] {
-                self.mark_published(i);
                 continue;
             }
             let controller = self.m(i, 3);
             let at = i * 16;
             if controller >= 0 {
-                let matrix = self.controller_local(
-                    i,
-                    controller as usize,
-                    time,
-                    self.input[i * 32 + 16] != 0.,
-                )?;
+                let matrix = self
+                    .controller_local(i, controller as usize, time, self.input[i * 32 + 16] != 0.)
+                    .inspect_err(|_| self.publish_prefix(i))?;
                 self.local[at..at + 16].copy_from_slice(&matrix);
             } else {
                 if !reuse_locals {
@@ -694,8 +706,8 @@ impl Scene {
             self.culling[at..at + 16].copy_from_slice(&graphics);
             self.graphics[at..at + 16].copy_from_slice(&projected);
             self.leaf_bounds_current[i] = false;
-            self.mark_published(i);
         }
+        self.publish_prefix(self.n);
         self.serialized_locals_ready = true;
         self.published_full = true;
         Ok(0)

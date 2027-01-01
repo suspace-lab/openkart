@@ -64,11 +64,12 @@ impl Port {
 /// presented window pixel-for-pixel.
 fn unpack_presented_rgba(mapped: &[u8], width: usize, padded_bytes_per_row: usize) -> Vec<u8> {
     let row_bytes = width * 4;
-    mapped
-        .chunks_exact(padded_bytes_per_row)
-        .rev()
-        .flat_map(|line| line[..row_bytes].iter().copied())
-        .collect()
+    let rows = mapped.chunks_exact(padded_bytes_per_row);
+    let mut pixels = Vec::with_capacity(rows.len() * row_bytes);
+    for line in rows.rev() {
+        pixels.extend_from_slice(&line[..row_bytes]);
+    }
+    pixels
 }
 
 #[cfg(test)]
