@@ -277,6 +277,65 @@ pub(super) fn evaluate_at_age(
     })
 }
 
+fn compose_euler([x, y, z]: [f64; 3]) -> crate::kart_basis::Basis {
+    crate::kart_basis::basis(multiply(multiply(axis(z, 2), axis(y, 1)), axis(x, 0)))
+}
+
+// Evaluate every controller and clock independently. Only the pure conversion
+// of already sampled angles to a basis can be shared across animated nodes.
+#[cfg(feature = "app-world")]
+fn euler_basis(angles: [f64; 3]) -> crate::kart_basis::Basis {
+    use std::cell::Cell;
+    type Entry = ([u64; 3], crate::kart_basis::Basis);
+    thread_local! {
+        static CACHE: [Cell<Option<Entry>>; 128] = const { [const { Cell::new(None) }; 128] };
+    }
+    if !angles.iter().all(|a| a.abs() <= f32::MAX as f64) {
+        return compose_euler(angles);
+    }
+    let key = angles.map(f64::to_bits);
+    // The hash only chooses a slot. Compare all bits, including signed zeros.
+    let hash = key[0] ^ key[1].rotate_left(11) ^ key[2].rotate_left(22);
+    let slot = hash.wrapping_mul(0x9e3779b97f4a7c15) >> 57;
+    CACHE.with(|cache| {
+        let entry = &cache[slot as usize];
+        if let Some((previous, basis)) = entry.get() {
+            if previous == key {
+                return basis;
+            }
+        }
+        let basis = compose_euler(angles);
+        entry.set(Some((key, basis)));
+        basis
+    })
+}
+
+#[cfg(not(feature = "app-world"))]
+use compose_euler as euler_basis;
+
+#[cfg(all(test, feature = "app-world"))]
+#[test]
+fn repeated_euler_angles_keep_exact_basis_bits_after_eviction() {
+    let check = |angles: [f64; 3]| {
+        let [x, y, z] = angles;
+        let original =
+            crate::kart_basis::basis(multiply(multiply(axis(z, 2), axis(y, 1)), axis(x, 0)));
+        let bits = |basis: crate::kart_basis::Basis| basis.map(|r| r.map(f64::to_bits));
+        for _ in 0..2 {
+            assert_eq!(bits(euler_basis(angles)), bits(original));
+        }
+    };
+    for i in -512..512 {
+        let angle = i as f64 / 37.;
+        check([angle, -angle, 0.]);
+        check([-0., angle, 1.]);
+        check([0., -0., 0.]);
+    }
+    for angle in [f64::from_bits(1), f32::MAX as f64, f64::INFINITY, f64::NAN] {
+        check([angle, 0., 0.]);
+    }
+}
+
 fn evaluate_with_clock(
     prs: &[f64],
     keys: &Keys,
@@ -291,10 +350,10 @@ fn evaluate_with_clock(
     };
     let rotation = if prs[8] >= 0. {
         let t = sample(prs[11], prs[12])?;
-        let q = if prs[8] == 2. {
+        if prs[8] == 2. {
             let (l, r) = pair(keys, prs[9] as usize, prs[10] as usize, t);
             let a = std::array::from_fn(|i| keys.get(l, i + 1));
-            if l == r {
+            let q = if l == r {
                 a
             } else {
                 blend(
@@ -302,14 +361,14 @@ fn evaluate_with_clock(
                     std::array::from_fn(|i| keys.get(r, i + 1)),
                     fraction(keys, l, r, t),
                 )
-            }
+            };
+            crate::kart_basis::basis(q)
         } else {
             let x = scalar(keys, &prs[18..21], t);
             let y = scalar(keys, &prs[21..24], t);
             let z = scalar(keys, &prs[24..27], t);
-            multiply(multiply(axis(z, 2), axis(y, 1)), axis(x, 0))
-        };
-        crate::kart_basis::basis(q)
+            euler_basis([x, y, z])
+        }
     } else {
         std::array::from_fn(|row| std::array::from_fn(|col| fallback[3 + row * 3 + col]))
     };
