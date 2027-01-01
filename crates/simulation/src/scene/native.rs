@@ -81,6 +81,10 @@ impl SceneColumns {
             }
         }
         dst.local.copy_from_slice(&src.local);
+        #[cfg(target_arch = "x86_64")]
+        {
+            dst.serialized_locals_ready = true;
+        }
         dst.client.copy_from_slice(&src.client);
         dst.graphics.copy_from_slice(&src.graphics);
         dst.culling.copy_from_slice(&src.culling);

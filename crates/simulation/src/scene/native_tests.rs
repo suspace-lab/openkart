@@ -811,3 +811,79 @@ fn track_reuse_preserves_controller_epochs_and_rejects_mixed_ping_pong_spans() {
         .unwrap();
     assert!(!other.reuse_track_hierarchy(&source));
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn moving_parent_keeps_serialized_children_exact_across_clock_and_buffer_changes() {
+    if !std::is_x86_feature_detected!("avx") {
+        return;
+    }
+    const N: usize = 128;
+    let mut s = allocate_scene([128, 127, 1, 2, 0], false, |_| true).unwrap();
+    s.meta[0] = -1;
+    s.meta[N + 1..2 * N].fill(127);
+    s.meta[2 * N..3 * N].fill(127);
+    s.meta[3 * N + 1..4 * N].fill(-1);
+    for i in 1..N {
+        s.children[i - 1] = i as i32;
+        s.serialized[i * 16..i * 16 + 16].copy_from_slice(&IDENTITY);
+        s.serialized[i * 16 + 12] = i as f64;
+    }
+    s.flags[..N].fill(1);
+    s.states[3] = 1.;
+    s.prs[..8].copy_from_slice(&[0., 1., 1., 1., 0., 2., 0., 10.]);
+    s.prs[8] = -1.;
+    s.prs[13] = -1.;
+    s.input[3..15].copy_from_slice(&[1., 0., 0., 0., 1., 0., 0., 0., 1., 1., 1., 1.]);
+    s.keys = prs::Keys::Wide(vec![0., 1., 2., 3., 0., 0., 10., 3., 4., 5., 0., 0.]);
+    let mut source = SceneColumns { scene: s };
+    let mut view = source.clone();
+    let mut reference = source.clone();
+    for (step, t) in [1., 3., 9., 10., 12., 21., 2., 2.].into_iter().enumerate() {
+        source
+            .instance()
+            .prepare_frame(N, None, &input(t, false))
+            .unwrap();
+        assert_eq!(source.instance().hierarchy().status, 0);
+        let time = if step == 0 { t } else { t + 1. };
+        let mut frame = input(time, true);
+        if step >= 3 {
+            frame.graphics_parent[12] = 23.;
+        }
+        for target in [&mut view, &mut reference] {
+            if step == 4 {
+                target.instance().serialized(28, 1, Some(&[-0.])).unwrap();
+            }
+            if step == 5 {
+                target.scene.exchange(5, 28, 1, Some(&[999.])).unwrap();
+            }
+            target.copy_controller_states_from(&source).unwrap();
+            target.instance().prepare_frame(N, None, &frame).unwrap();
+        }
+        if step == 0 {
+            assert!(view.reuse_track_hierarchy(&source));
+        } else {
+            assert_eq!(view.instance().hierarchy().status, 0);
+        }
+        assert!(view.scene.serialized_locals_ready);
+        // Force the generic traversal at the identical per-node clock.
+        reference.scene.io[io_word::USE_NODE_TIME] = 1.;
+        for row in reference.scene.input.chunks_exact_mut(32) {
+            row[15] = time;
+        }
+        assert_eq!(reference.instance().hierarchy().status, 0);
+        let (a, b) = (&view.scene, &reference.scene);
+        for (x, y) in [
+            (&a.local, &b.local),
+            (&a.client, &b.client),
+            (&a.graphics, &b.graphics),
+            (&a.culling, &b.culling),
+            (&a.states, &b.states),
+        ] {
+            exact(x, y);
+        }
+        assert_eq!(a.graphics_revisions, b.graphics_revisions);
+        assert_eq!(a.dirty, b.dirty);
+        assert_eq!(a.flags, b.flags);
+    }
+}

@@ -94,6 +94,9 @@ struct Scene {
     template: std::sync::Arc<()>,
     #[cfg(feature = "app-world")]
     published_full: bool,
+    // Controller-free locals stay valid even under an animated parent.
+    #[cfg(all(feature = "app-world", target_arch = "x86_64"))]
+    serialized_locals_ready: bool,
     #[cfg(feature = "app-world")]
     leaf_bounds_current: Vec<bool>,
     culling: Vec<f64>,
@@ -430,6 +433,8 @@ fn allocate_scene(
         template: std::sync::Arc::new(()),
         #[cfg(feature = "app-world")]
         published_full: false,
+        #[cfg(all(feature = "app-world", target_arch = "x86_64"))]
+        serialized_locals_ready: false,
         #[cfg(feature = "app-world")]
         leaf_bounds_current: vec![false; n],
         culling: vec![0.; n * 16],
@@ -608,6 +613,81 @@ impl Scene {
             )
         }
     }
+    #[inline]
+    fn controller_local(
+        &mut self,
+        id: usize,
+        controller: usize,
+        time: f64,
+        independent: bool,
+    ) -> Result<M, i32> {
+        let at = controller * 32;
+        let complete = !independent
+            && self.prs[at + 3] >= 0.
+            && self.prs[at + 8] >= 0.
+            && self.prs[at + 13] >= 0.;
+        if complete && self.cached[controller] {
+            Ok(self.caches[controller])
+        } else {
+            let matrix = prs::evaluate(
+                &self.prs[at..at + 32],
+                &self.keys,
+                &mut self.states[id * 10..id * 10 + 10],
+                prs::word(time),
+                &self.input[id * 32..id * 32 + 15],
+            )?;
+            if complete {
+                self.caches[controller] = matrix;
+                self.cached[controller] = true;
+            }
+            Ok(matrix)
+        }
+    }
+
+    // A full forced walk visits every node in parent-first order. Keep the
+    // paired products in one AVX loop, including children with a constant
+    // local pose but moving ancestors. Sample every controller as usual.
+    #[cfg(all(feature = "app-world", target_arch = "x86_64"))]
+    #[target_feature(enable = "avx")]
+    fn full_transforms(&mut self, reuse_locals: bool) -> Result<i32, i32> {
+        let time = self.io[io_word::TIME];
+        for i in 0..self.n {
+            if self.fixed_chain[i] {
+                self.mark_published(i);
+                continue;
+            }
+            let controller = self.m(i, 3);
+            let at = i * 16;
+            if controller >= 0 {
+                let matrix = self.controller_local(
+                    i,
+                    controller as usize,
+                    time,
+                    self.input[i * 32 + 16] != 0.,
+                )?;
+                self.local[at..at + 16].copy_from_slice(&matrix);
+            } else {
+                if !reuse_locals {
+                    self.local[at..at + 16].copy_from_slice(&self.serialized[at..at + 16]);
+                }
+                let parent = self.m(i, 0);
+                self.fixed_chain[i] = parent < 0 || self.fixed_chain[parent as usize];
+            }
+            let client = self.parent_matrix(i, true);
+            let graphics = self.parent_matrix(i, false);
+            let local = self.local[at..at + 16].try_into().unwrap();
+            let (world, projected) = math::transform_pair(&client, &graphics, local);
+            self.client[at..at + 16].copy_from_slice(&world);
+            self.culling[at..at + 16].copy_from_slice(&graphics);
+            self.graphics[at..at + 16].copy_from_slice(&projected);
+            self.leaf_bounds_current[i] = false;
+            self.mark_published(i);
+        }
+        self.serialized_locals_ready = true;
+        self.published_full = true;
+        Ok(0)
+    }
+
     fn update_node(&mut self, id: usize, time: f64, independent: bool) -> Result<bool, i32> {
         let controller = self.m(id, 3);
         #[cfg(feature = "app-world")]
@@ -624,28 +704,7 @@ impl Scene {
         } else if controller < 0 {
             Self::matrix(&self.serialized, id)
         } else {
-            let controller = controller as usize;
-            let at = controller * 32;
-            let complete = !independent
-                && self.prs[at + 3] >= 0.
-                && self.prs[at + 8] >= 0.
-                && self.prs[at + 13] >= 0.;
-            if complete && self.cached[controller] {
-                self.caches[controller]
-            } else {
-                let matrix = prs::evaluate(
-                    &self.prs[at..at + 32],
-                    &self.keys,
-                    &mut self.states[id * 10..id * 10 + 10],
-                    prs::word(time),
-                    &self.input[id * 32..id * 32 + 15],
-                )?;
-                if complete {
-                    self.caches[controller] = matrix;
-                    self.cached[controller] = true;
-                }
-                matrix
-            }
+            self.controller_local(id, controller as usize, time, independent)?
         };
         #[cfg(feature = "app-world")]
         if let Some((nodes, positions)) = &self.trail_bend {
@@ -754,8 +813,25 @@ impl Scene {
         self.changed.fill(false);
         self.descend.fill(false);
         self.io[io_word::DIRTY_COUNT] = 0.;
-        self.hierarchy_cursor = Some(0);
         self.prepared = None;
+        #[cfg(all(feature = "app-world", target_arch = "x86_64"))]
+        {
+            let ready = std::mem::take(&mut self.serialized_locals_ready);
+            if self.n >= 128
+                && self.io[io_word::FORCE_HIERARCHY] != 0.
+                && self.io[io_word::USE_NODE_TIME] == 0.
+                && self.pose_overrides.is_empty()
+                && self.trail_bend.is_none()
+                && !self.flags[..self.n].contains(&0)
+                && self.flags[7 * self.n..].iter().all(|&v| v == 0)
+                && self.meta[9 * self.n..10 * self.n].iter().all(|&v| v == 0)
+                && std::is_x86_feature_detected!("avx")
+            {
+                // SAFETY: feature detection includes OS AVX support.
+                return unsafe { self.full_transforms(ready) };
+            }
+        }
+        self.hierarchy_cursor = Some(0);
         self.hierarchy_next()
     }
     fn hierarchy_next(&mut self) -> Result<i32, i32> {
@@ -852,6 +928,10 @@ impl Scene {
         Ok(0)
     }
     fn sample(&mut self, id: usize) -> Result<(), i32> {
+        #[cfg(all(feature = "app-world", target_arch = "x86_64"))]
+        {
+            self.serialized_locals_ready = false;
+        }
         #[cfg(feature = "app-world")]
         {
             self.published_full = false;
@@ -1368,6 +1448,10 @@ impl Scene {
     ) -> crate::app_runtime::Result<A::Output> {
         if access.written_range().is_some() {
             self.published_full = false;
+            #[cfg(target_arch = "x86_64")]
+            if matches!(kind, 0 | 4 | 5) {
+                self.serialized_locals_ready = false;
+            }
             if matches!(kind, 0 | 3 | 4 | 13 | 14) {
                 std::sync::Arc::make_mut(&mut self.template);
             }
