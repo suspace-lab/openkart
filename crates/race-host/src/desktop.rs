@@ -2938,9 +2938,9 @@ impl ApplicationHandler for Desktop {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
                 return;
             }
-            let elapsed_ms = self.pacing.elapsed_ms(now);
+            let accumulated_ms = self.clock.accumulator_ms() + self.pacing.elapsed_ms(now);
             if self.screenshot.is_some()
-                || self.clock.accumulator_ms() + elapsed_ms >= SimulationClock::SUBSTEP_MS
+                || accumulated_ms >= SimulationClock::SUBSTEP_MS
                 || self.input.has_pending_edges()
                 || self.audio_reset_pending
                 || self
@@ -2949,6 +2949,18 @@ impl ApplicationHandler for Desktop {
                     .is_some_and(NativeSession::has_pending_cancel)
             {
                 window.request_redraw();
+            } else {
+                #[cfg(target_os = "windows")]
+                if self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| !session.last.finished)
+                {
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(
+                        now + pacing::substep_wait(accumulated_ms),
+                    ));
+                    return;
+                }
             }
             let interval = if self
                 .session

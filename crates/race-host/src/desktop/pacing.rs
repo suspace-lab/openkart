@@ -13,6 +13,15 @@ pub(crate) fn hosted_deadline(due: Instant, now: Instant, interval: Duration) ->
     }
 }
 
+// Wake at the next simulation boundary, rounding up to avoid a premature
+// redraw. This schedules a check only; the clock advances in draw as usual.
+#[cfg(target_os = "windows")]
+pub(super) fn substep_wait(accumulated_ms: f64) -> Duration {
+    let step = SimulationClock::SUBSTEP_MS;
+    let remaining = step - accumulated_ms.clamp(0., step);
+    Duration::from_nanos((remaining * 1e6).ceil() as u64)
+}
+
 /// Gate native redraws without sleeping inside an event handler. Advance only
 /// when starting a draw, so early OS redraws cannot consume another interval.
 pub(crate) struct WindowLimiter {
@@ -171,6 +180,16 @@ impl FramePacing {
 mod tests {
     use super::*;
     use crate::desktop::{Desktop, DesktopOptions, RaceDisplayEvent};
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn substep_wake_only_waits_for_the_remaining_fraction() {
+        assert_eq!(substep_wait(0.), Duration::from_millis(2));
+        assert_eq!(substep_wait(1.25), Duration::from_micros(750));
+        assert_eq!(substep_wait(1.9999999), Duration::from_nanos(1));
+        assert_eq!(substep_wait(2.), Duration::ZERO);
+        assert_eq!(substep_wait(2.5), Duration::ZERO);
+    }
 
     #[test]
     fn window_cap_rejects_early_redraws_and_recovers_after_a_stall() {
