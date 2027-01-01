@@ -23,6 +23,7 @@ pub(super) struct ScenePhaseItem {
     pub(super) render_entity: Entity,
     pub(super) main_entity: MainEntity,
     pub(super) ordinal: usize,
+    pub(super) phase: u8,
     pub(super) draw: super::draw_batches::Item,
     pub(super) draw_function: DrawFunctionId,
     pub(super) batch: Range<u32>,
@@ -62,6 +63,40 @@ impl SortedPhaseItem for ScenePhaseItem {
     }
 }
 
+// Bevy advances by batch.len() after invoking the head. Normal phases
+// always render in full. Drift submits opaque, translucent and display
+// ranges independently and must be able to start and stop on any item.
+pub(super) fn head_batch_len(count: usize, drift: bool) -> u32 {
+    if drift {
+        1
+    } else {
+        u32::try_from(count).unwrap_or(1)
+    }
+}
+
+#[test]
+fn callback_batches_visit_each_draw_once_without_crossing_drift_splits() {
+    let visit = |drift, range: Range<usize>| {
+        let mut draws = Vec::new();
+        let mut start = range.start;
+        while start < range.end {
+            let len = if start == 0 {
+                head_batch_len(7, drift) as usize
+            } else {
+                1
+            };
+            draws.extend(start..start + len);
+            start += len;
+        }
+        draws
+    };
+    assert_eq!(head_batch_len(7, false), 7);
+    assert_eq!(visit(false, 0..7), (0..7).collect::<Vec<_>>());
+    for range in [0..0, 0..2, 2..5, 5..7, 7..7] {
+        assert_eq!(visit(true, range.clone()), range.collect::<Vec<_>>());
+    }
+}
+
 struct DrawSceneBatch;
 impl Draw<ScenePhaseItem> for DrawSceneBatch {
     fn draw<'w>(
@@ -75,7 +110,12 @@ impl Draw<ScenePhaseItem> for DrawSceneBatch {
         let scene = world.get::<super::GpuWorld>(item.render_entity).ok_or(
             DrawError::RenderCommandFailure("P872 prepared scene missing"),
         )?;
-        scene.encode_item(world, pass, &item.draw)
+        let items = &scene.phases[usize::from(item.phase)].items;
+        scene.encode_batch(
+            world,
+            pass,
+            &items[item.ordinal..item.ordinal + item.batch.len()],
+        )
     }
 }
 

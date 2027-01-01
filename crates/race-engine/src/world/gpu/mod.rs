@@ -916,8 +916,12 @@ impl GpuWorld {
                 &mut display,
                 self.drift_ext.is_some(),
                 draw_batches::ordered(self.authored_draws(phase as u32)),
-                |draw| items.push(self.phase_item(items.len(), draw)),
+                |draw| items.push(self.phase_item(phase, items.len(), draw)),
             );
+            let count = items.len();
+            if let Some(head) = items.first_mut() {
+                head.batch.end = phase::head_batch_len(count, self.drift_ext.is_some());
+            }
             self.display_scratch = display;
             self.phase_builds += 1;
             self.phase_items_built += items.len() as u64;
@@ -927,11 +931,12 @@ impl GpuWorld {
             self.prepared_phases |= 1 << phase;
         }
     }
-    fn phase_item(&self, ordinal: usize, draw: draw_batches::Item) -> ScenePhaseItem {
+    fn phase_item(&self, phase: usize, ordinal: usize, draw: draw_batches::Item) -> ScenePhaseItem {
         ScenePhaseItem {
             render_entity: self.render_entity,
             main_entity: self.main_entity.into(),
             ordinal,
+            phase: phase as u8,
             draw,
             draw_function: self.draw_function,
             batch: 0..1,
@@ -1050,74 +1055,96 @@ impl GpuWorld {
             &self.textures[key.texture]
         }
     }
-    fn encode_item<'w>(
+    fn encode_batch<'w>(
         &'w self,
         world: &'w bevy::prelude::World,
         pass: &mut TrackedRenderPass<'w>,
-        item: &draw_batches::Item,
+        items: &[ScenePhaseItem],
     ) -> Result<(), DrawError> {
-        let draw_batches::Key {
-            pipeline,
-            geometry,
-            parameters,
-            ..
-        } = item.key;
-        #[cfg(feature = "perf-timing")]
-        if let Some((key, first)) = &self.pipelines[pipeline].timing {
-            first.call_once(|| {
-                crate::perf_timing::event(format_args!(
-                    "pipeline_bind generation={} key={key:?}",
-                    self.pipelines[pipeline].generation
-                ))
-            });
-        }
-        pass.set_render_pipeline(&self.pipelines[pipeline]);
-        let images = self.draw_images(&item.key);
-        if let (Some(drift), Some(group)) = (&self.drift_ext, item.key.drift_group) {
-            pass.set_bind_group(0, drift.bind_group(group), &[]);
-        } else {
-            pass.set_bind_group(0, images, &[]);
-        }
-        pass.set_bind_group(1, self.parameters.group(), &parameters);
-        let geometry = &self.geometries[geometry];
-        let (indices, base_vertex) = match geometry {
-            GeometryLease::Standard(lease) => {
-                let slices = lease
-                    .bindings(
-                        world.resource::<MeshAllocator>(),
-                        item.first,
-                        item.count,
-                        cfg!(target_os = "windows"),
-                    )
-                    .map_err(DrawError::RenderCommandFailure)?;
-                pass.set_vertex_buffer(0, slices.vertices);
-                let index_offset = slices.indices.offset();
-                pass.set_index_buffer(slices.indices, index_offset, wgpu::IndexFormat::Uint32);
-                pass.set_bind_group(2, &self.identity_skin, &[]);
-                (slices.draw, slices.base_vertex)
-            }
-            GeometryLease::Custom(gpu) => {
-                pass.set_vertex_buffer(0, gpu.vertices.slice(..));
-                if let Some(skin) = &gpu.skin {
-                    pass.set_vertex_buffer(1, skin.rest.slice(..));
-                    pass.set_bind_group(2, &skin.group, &[]);
-                } else {
-                    pass.set_bind_group(2, &self.identity_skin, &[]);
+        // State is local to this callback. Never retain bindings across passes,
+        // viewports or asset replacements. Each draw keeps its uniform offsets.
+        let mut allocator = None;
+        let mut pipeline_bound = None;
+        let mut material = None;
+        let mut standard = false;
+        let mut borrowed = false;
+        let (mut meshes, mut images_used, mut targets) = (0u64, 0u64, 0u64);
+        for entry in items {
+            let item = &entry.draw;
+            let draw_batches::Key {
+                pipeline,
+                geometry,
+                parameters,
+                ..
+            } = item.key;
+            if pipeline_bound != Some(pipeline) {
+                pipeline_bound = Some(pipeline);
+                #[cfg(feature = "perf-timing")]
+                if let Some((key, first)) = &self.pipelines[pipeline].timing {
+                    first.call_once(|| {
+                        crate::perf_timing::event(format_args!(
+                            "pipeline_bind generation={} key={key:?}",
+                            self.pipelines[pipeline].generation
+                        ))
+                    });
                 }
-                pass.set_index_buffer(gpu.indices.slice(..), 0, wgpu::IndexFormat::Uint32);
-                (item.first..item.first + item.count, 0)
+                pass.set_render_pipeline(&self.pipelines[pipeline]);
             }
-        };
-        pass.draw_indexed(indices, base_vertex, 0..1);
-        if matches!(geometry, GeometryLease::Standard(_)) {
-            self.encoded_standard_meshes.fetch_add(1, Ordering::Relaxed);
+            let binding = item.key.image_binding();
+            if material != Some(binding) {
+                material = Some(binding);
+                let images = self.draw_images(&item.key);
+                standard = images.samples_standard(item.key.environment.is_some());
+                borrowed = images.samples_borrowed(item.key.environment.is_some());
+                if let (Some(drift), Some(group)) = (&self.drift_ext, item.key.drift_group) {
+                    pass.set_bind_group(0, drift.bind_group(group), &[]);
+                } else {
+                    pass.set_bind_group(0, images, &[]);
+                }
+            }
+            pass.set_bind_group(1, self.parameters.group(), &parameters);
+            let geometry = &self.geometries[geometry];
+            let (indices, base_vertex) = match geometry {
+                GeometryLease::Standard(lease) => {
+                    let slices = lease
+                        .bindings(
+                            *allocator.get_or_insert_with(|| world.resource::<MeshAllocator>()),
+                            item.first,
+                            item.count,
+                            cfg!(target_os = "windows"),
+                        )
+                        .map_err(DrawError::RenderCommandFailure)?;
+                    pass.set_vertex_buffer(0, slices.vertices);
+                    let index_offset = slices.indices.offset();
+                    pass.set_index_buffer(slices.indices, index_offset, wgpu::IndexFormat::Uint32);
+                    pass.set_bind_group(2, &self.identity_skin, &[]);
+                    (slices.draw, slices.base_vertex)
+                }
+                GeometryLease::Custom(gpu) => {
+                    pass.set_vertex_buffer(0, gpu.vertices.slice(..));
+                    if let Some(skin) = &gpu.skin {
+                        pass.set_vertex_buffer(1, skin.rest.slice(..));
+                        pass.set_bind_group(2, &skin.group, &[]);
+                    } else {
+                        pass.set_bind_group(2, &self.identity_skin, &[]);
+                    }
+                    pass.set_index_buffer(gpu.indices.slice(..), 0, wgpu::IndexFormat::Uint32);
+                    (item.first..item.first + item.count, 0)
+                }
+            };
+            pass.draw_indexed(indices, base_vertex, 0..1);
+            meshes += u64::from(matches!(geometry, GeometryLease::Standard(_)));
+            images_used += u64::from(standard);
+            targets += u64::from(borrowed);
         }
-        if images.samples_standard(item.key.environment.is_some()) {
-            self.encoded_standard_images.fetch_add(1, Ordering::Relaxed);
-        }
-        if images.samples_borrowed(item.key.environment.is_some()) {
-            self.encoded_borrowed_targets
-                .fetch_add(1, Ordering::Relaxed);
+        for (counter, count) in [
+            (&self.encoded_standard_meshes, meshes),
+            (&self.encoded_standard_images, images_used),
+            (&self.encoded_borrowed_targets, targets),
+        ] {
+            if count != 0 {
+                counter.fetch_add(count, Ordering::Relaxed);
+            }
         }
         Ok(())
     }

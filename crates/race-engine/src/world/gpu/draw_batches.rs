@@ -9,6 +9,14 @@ pub(super) struct Key {
     pub drift_group: Option<u32>,
     pub parameters: [u32; 3],
 }
+
+impl Key {
+    // Only group 0. Uniform offsets and geometry are still applied per draw.
+    pub(super) fn image_binding(&self) -> (usize, Option<usize>, Option<u32>) {
+        (self.texture, self.environment, self.drift_group)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Item {
     pub key: Key,
@@ -91,6 +99,36 @@ mod tests {
             drift_translucent: false,
         }
     }
+    #[test]
+    fn image_reuse_is_independent_of_geometry_and_uniform_offsets() {
+        let a = item(0, 3).key;
+        let mut b = a;
+        b.geometry += 1;
+        b.parameters[2] += 256;
+        b.pipeline += 1;
+        assert_eq!(a.image_binding(), b.image_binding());
+        for changed in [
+            Key {
+                texture: a.texture + 1,
+                ..a
+            },
+            Key {
+                environment: None,
+                ..a
+            },
+            Key {
+                environment: Some(6),
+                ..a
+            },
+            Key {
+                drift_group: Some(1),
+                ..a
+            },
+        ] {
+            assert_ne!(a.image_binding(), changed.image_binding());
+        }
+    }
+
     #[test]
     fn adjacent_batches_preserve_the_exact_primitive_index_stream() {
         let input = [item(0, 3), item(3, 6), item(9, 3), item(40, 6), item(46, 3)];
