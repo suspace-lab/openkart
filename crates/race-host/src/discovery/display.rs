@@ -51,9 +51,23 @@ impl RacePack {
 }
 
 impl DisplayOrder {
+    const XUN: &'static str = "\u{8fc5}";
+
     /// Newest first. The first nine entries correspond to engineGrade 9 through 1.
     pub const KART_ENGINES: [&'static str; 13] = [
-        "迅", "V1", "X", "9", "New", "HT", "Z7", "SR", "PRO", "R4", "G3", "E2", "C1",
+        Self::XUN,
+        "V1",
+        "X",
+        "9",
+        "New",
+        "HT",
+        "Z7",
+        "SR",
+        "PRO",
+        "R4",
+        "G3",
+        "E2",
+        "C1",
     ];
 
     fn grade_label(grade: Option<&str>) -> Option<&'static str> {
@@ -85,8 +99,8 @@ impl DisplayOrder {
                     return Some(label);
                 }
             }
-            if grade.is_none() && name.ends_with('迅') {
-                return Some("迅");
+            if grade.is_none() && name.ends_with(Self::XUN) {
+                return Some(Self::XUN);
             }
         }
         // A model can have no localized name, e.g. practiceR4. Match an
@@ -99,7 +113,7 @@ impl DisplayOrder {
             return Some(label);
         }
         if grade.is_none() && model.ends_with("XUN") {
-            return Some("迅");
+            return Some(Self::XUN);
         }
         label
     }

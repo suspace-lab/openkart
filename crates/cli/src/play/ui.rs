@@ -511,7 +511,10 @@ impl Browser {
         }
         for tag in rows.iter_mut().flat_map(|r| &mut r.tags) {
             if kind == "karts"
-                && matches!(tag.1.as_str(), "other" | "etc" | "其它" | "其他" | "Other")
+                && matches!(
+                    tag.1.as_str(),
+                    "other" | "etc" | "\u{5176}\u{5b83}" | "\u{5176}\u{4ed6}" | "Other"
+                )
             {
                 tag.1 = t("other").into();
             } else if tag.0 == "mode" {
