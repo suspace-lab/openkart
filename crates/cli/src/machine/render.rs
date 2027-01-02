@@ -3,7 +3,7 @@ use openkart_runtime::AssetKind;
 
 #[derive(Debug, Subcommand)]
 pub enum Render {
-    /// Render one exact pack asset to a new transparent PNG.
+    /// Render one exact pack asset to a new transparent PNG. For interactive 3D use session --showroom.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
     Preview {
         #[command(flatten)]

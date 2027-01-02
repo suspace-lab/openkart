@@ -3,7 +3,8 @@
 Use the [generated command reference](commands.md) for syntax and flags.
 For the installed version, run `openkart --version` and
 `openkart schema --command run`. Replace `run` with any dotted path from
-`openkart skills get --topic index`.
+`openkart schema --json`. See [launcher integration](../integration/public-api.md#launcher-integration)
+for pack discovery, static previews and interactive 3D views.
 
 ## Terminal menu
 
@@ -325,6 +326,15 @@ and reference pages, preserving any unrelated files.
 
 ## Local catalog and garage
 
+To populate a speed selector, query the selected pack once and read `speeds`
+and `defaultSpeed` from stdout. The first command below describes the output
+without opening a pack. The second returns the actual choices.
+
+```sh
+openkart schema --command api.catalog.pack --json
+openkart api catalog pack --client "/path/to/Data" --region cn --json
+```
+
 Machine catalog commands take one source, `--client` for Data or `--content`
 for a static collection, and one explicit locale from `cn`, `kr`, `tw`, `en`, `zz`. Equipment tables and tuning require Data. Catalog queries skip YAML,
 personal records and saved searches. Success writes a single JSON value and newline to stdout.
@@ -396,6 +406,19 @@ Only entries marked `openkart.cli/1` use the new machine contract. Entries
 marked `legacy` describe the player CLI grammar and retain their original
 streams, including the list array and tuning object. They may have
 additional runtime constraints. Only implemented leaf commands appear.
+
+In `run`, `session` and `share.make`, the `--speed`, `--mode` and `--era` flags
+link to pack-specific choices through `valuesFrom`. For example, the `--speed`
+flag includes this object alongside its cross-pack `enum`.
+
+```json
+{"valuesFrom":{"command":"api.catalog.pack","field":"speeds","defaultField":"defaultSpeed"}}
+```
+
+Resolve `command` as a dotted command path. Read `field` and the optional
+`defaultField` from the returned pack document. On older builds without
+these links, look for `api.catalog.pack` in the index. Validate the selected
+combination with `api race plan` or `run --dry-run` before launch.
 
 Machine commands always run with JSON and without prompts. The
 `--json` and `--non-interactive` switches are optional. Use plain `--help`
@@ -645,7 +668,9 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 
 See [run options](commands.md#openkart-run) for the full syntax. Select one
 source, either a Data folder containing `aaa.pk` or a [static collection](#static-content-v1).
-The pack determines the available speed grades. Modern packs normally use
+Use [`api catalog pack`](#local-catalog-and-garage) to discover speed grades.
+Omitting `--speed` can inherit saved settings. Use `--speed auto` to request
+the pack default explicitly. Modern packs normally use
 `standard` and classic packs use `l1`. Laps come from the track unless overridden.
 
 Use `--nickname NAME` to name the primary local driver for a race, including

@@ -2,6 +2,13 @@
 
 静态包把 `--client DATA` 换成 `--content CONTENT`。使用同一个资源目录和地区。
 
+### 查询速度档位和模式
+
+运行 `openkart api catalog pack --client DATA --region cn`，将 cn 换成实际区服。
+读取 `speeds`、`defaultSpeed` 和 `modes`。自动时代按速度 ID 查询 `eraBySpeed`。
+空档位列表的默认值为 null。不要从无效参数报错或跨版本枚举推断当前包的选项。
+同一次查询的 `counts` 提供资源数量，`counts.equipment` 的键可用于查装备分类。
+
 ### “帮我看看有哪些车”
 
 如果配置显示 region 为 auto 或地区未知，运行 `openkart list karts --client DATA --region auto --json`。
@@ -26,6 +33,5 @@ total 是符合查询条件的总数，items 只含当前页。只问数量就�
 ### 查角色、装备或批量导出
 
 - 查角色用 `openkart list characters --client DATA --region auto --json`。Data 装备按标签查，例如 `openkart list equipment --client DATA --region auto --category plate --json`。
-- 查看资源数量、速度和支持的操控时代用 `openkart api catalog pack --client DATA --region cn`。
 - 批量取目录用 `openkart api catalog export --client DATA --region cn --kind tracks --kind karts`。每类只传一次，可加 --kind characters。装备另需 --category。
   每组 total 是跨批总数。保持条件不变，把 nextCursor 传给 --cursor，直到为 null。按 kind 累计 items 数量与该组 total 核对，勿把各批的 total 相加。输出是 JSON 目录，不含资源文件。只在玩家要求时另存，先确认目标。

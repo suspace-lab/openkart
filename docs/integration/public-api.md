@@ -31,6 +31,37 @@ protocol for structured data; help text, translations and logs are display
 output. An application can fall back to `run` when events are optional. When
 external driving is required, return an error if a required channel is missing.
 
+## Launcher integration
+
+Use `schema` to inspect the installed binary and `api catalog pack` to inspect the selected pack.
+Replace the path and region below. Other regions are `kr`, `tw`, `en` and `zz`.
+For open content, replace `--client DIR` with `--content DIR`.
+
+```sh
+openkart schema --command api.catalog.pack --json
+openkart api catalog pack --client "/path/to/Data" --region cn --json
+```
+
+| Task | Command or fields | How to use the result |
+| --- | --- | --- |
+| Populate a speed selector | `speeds`, `defaultSpeed` | Keep the returned order. An empty list has a null default. Disable the selector in that case. Pass `--speed auto` to request the pack default |
+| Select a mode and era | `modes`, `eras`, `defaultEra`, `eraBySpeed` | For automatic era selection, look up the speed ID in `eraBySpeed`. Validate the combination before launch |
+| Find a kart, character or track | `api catalog list --kind karts`, `characters` or `tracks` | Supply the same source and region. Save `items[].id` and page with `nextOffset` |
+| Find equipment | `counts.equipment` → `api catalog list --kind equipment --category TAG` | Only offer categories present in `counts.equipment`. Pass the selected key as `TAG`. Distinguish kart variants with `kartItemIds` |
+| Generate thumbnails | [`api render preview`](viewers.md) | Use singular `kart`, `character` or `track` for `--kind`. Supply an exact ID, size and a new absolute PNG path |
+| Rotate a kart or change equipment | [`session --host hosted --showroom`](viewers.md) | Inspect `hosted.requires`, `control.args.setDisplay` and `control.args.orbit` in `schema --command session`. Follow the [shared texture rules](preview.md) for composition and release |
+| Validate a race | `api race plan` or `run --dry-run` | Use the former for a structured spec and the latter for player flags and inherited settings |
+
+The `--speed` enum in `schema --command run` spans multiple packs. Follow `valuesFrom.command`
+to `api.catalog.pack`. Read the options from the response key named by `valuesFrom.field`
+and the default from `defaultField` when present. On older builds without `valuesFrom`,
+call `api catalog pack` directly. Avoid parsing errors from invalid speed probes.
+A modern pack might default to `standard` and a classic pack to `l1`.
+
+For transparent showroom overlays, inspect `preview.hosted.showroomAlpha`.
+Use premultiplied blending for `premultiplied`. For a missing field or `unspecified`,
+verify the imported pixels first. Copying to an opaque window overwrites the background.
+
 ## From catalog lookup to a simulation in Python
 
 Run the [Python 3.9+ example](../../examples/catalog_race.py) from the repository root.
@@ -43,7 +74,8 @@ python3 examples/catalog_race.py --binary target/debug/openkart --client "/path/
 ```
 
 The example prints each command and its JSON input to stderr before execution.
-It calls `api catalog list`, `api race plan` and `api race simulate`.
+It reads the default speed and catalog revision with `api catalog pack`. Pass `--speed` to select another available grade.
+It then calls `api catalog list`, `api race plan` and `api race simulate`.
 Read `resolved` and `result` from the single JSON document on stdout.
 The simulation disables records. A `tickLimit` outcome means it reached 300 ticks.
 

@@ -1,3 +1,11 @@
+启动器接入
+
+查询资源包的速度档位、默认档位、模式和时代，无需启动比赛：
+openkart api catalog pack --client DIR --region cn --json
+读取 speeds、defaultSpeed、modes、eras 和 eraBySpeed。区服按实际资源包选择。
+查资源 ID 用 api catalog list，静态 PNG 用 api render preview，实时 3D 展厅用 session --showroom。
+用 openkart schema --command session --json 查询展厅控制指令和共享纹理能力。
+
 单局比赛
 
 run / session / share make 使用 --one-shot，另选 --client DIR 或 --content DIR。

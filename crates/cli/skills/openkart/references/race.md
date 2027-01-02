@@ -14,6 +14,7 @@ run --dry-run 自动输出 JSON，无需也不接受 --json。按设置来源选
 | --- | --- | --- |
 | 赛道、车、角色 | --track、--kart、--character | 直接传名字、关键词或 ID。多项匹配让玩家选，找不到再查 [目录](catalog.md) |
 | 圈数 | --laps | 把玩家说的圈数转成正整数，与模拟步数分开 |
+| 速度档位 | --speed | 先用 [api catalog pack](catalog.md) 查当前包的 speeds 和 defaultSpeed。指定 auto 使用包默认档位，省略时可能继承已有设置 |
 | 现代包普通无限加速 | --speed standard --mode infinite-boost | --speed infinite 是加长加速 |
 | 计时赛 | --mode time-attack | 换模式时保留玩家仍要求的速度 |
 | 同屏双人 | --local-player --mode time-attack | 两人共用车、角色和装备。没有独立 2P 参数。检查 schema 的 localPlayer 和 conflictsWith，不能与无限加速或 --share 组合 |

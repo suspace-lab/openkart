@@ -135,6 +135,18 @@ See [local progress](docs/cli/reference.md#local-course-progress).
   and its archives read-only, discovers asset IDs at runtime, and displays
   localized names when available.
 
+## Launcher integration
+
+Query the pack before populating speed, mode and era controls. Substitute the local path and region.
+
+```sh
+openkart api catalog pack --client "/path/to/Data" --region cn --json
+```
+
+Read the choices from `speeds` and the pack default from `defaultSpeed`.
+See the [launcher guide](docs/integration/public-api.md#launcher-integration)
+for asset lookup, PNG previews, interactive showrooms and race validation.
+
 ## Documentation
 
 | Goal | Start here |

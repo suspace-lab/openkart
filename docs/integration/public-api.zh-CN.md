@@ -26,6 +26,34 @@ openkart schema --protocol openkart.hud/1 --json
 
 查看索引的 `protocol`。标为 `openkart.cli/1` 的命令使用机器协议，成功读 stdout，失败结合退出码和 stderr 的结构化错误。标为 `legacy` 的命令保留各自的输出约定。机器调用应读取结构化协议；帮助文本、翻译和日志属于显示内容，格式可能变化。事件为可选时可回退到普通 `run`。需要外部控制的应用在所需通道不可用时应返回错误，不启动比赛。
 
+## 启动器接入
+
+先用 `schema` 查询已安装版本的接口，再用 `api catalog pack` 读取所选资源包的数据。
+下例使用国服 Data 目录。其他区服可选 `kr`、`tw`、`en` 或 `zz`。开放内容包用 `--content DIR` 替换 `--client DIR`。
+
+```sh
+openkart schema --command api.catalog.pack --json
+openkart api catalog pack --client "/path/to/Data" --region cn --json
+```
+
+| 界面操作 | 调用或字段 | 如何处理结果 |
+| --- | --- | --- |
+| 填充速度下拉框 | `speeds`、`defaultSpeed` | 保留返回顺序。空列表时默认值为 `null`，禁用选择。`--speed auto` 可显式使用包默认值 |
+| 选择模式和时代 | `modes`、`eras`、`defaultEra`、`eraBySpeed` | 选择自动时代时，按速度 ID 查 `eraBySpeed`。启动前再校验具体组合 |
+| 查找车辆、角色、赛道 | `api catalog list --kind karts`、`characters` 或 `tracks` | 传入相同的资源目录和区服。保存 `items[].id`，按 `nextOffset` 翻页 |
+| 查询装备 | `counts.equipment` → `api catalog list --kind equipment --category TAG` | 只显示 `counts.equipment` 中存在的类别，用选中的键作为 `TAG`。多行车型用 `kartItemIds` 区分 |
+| 生成缩略图 | [`api render preview`](viewers.zh-CN.md) | `--kind` 用单数 `kart`、`character` 或 `track`，指定精确 ID、尺寸和新的绝对 PNG 路径 |
+| 实时看车和换装 | [`session --host hosted --showroom`](viewers.zh-CN.md) | 从 `schema --command session` 读取 `hosted.requires`、`control.args.setDisplay` 和 `control.args.orbit`。按[共享纹理约定](preview.zh-CN.md)合成并归还帧 |
+| 校验比赛 | `api race plan` 或 `run --dry-run` | 前者接收结构化比赛配置，后者检查玩家命令及继承设置 |
+
+`schema --command run` 的 `--speed` 枚举覆盖多个版本。构建菜单时按 `valuesFrom.command`
+找到 `api.catalog.pack`，从结果的 `valuesFrom.field` 指定字段读取选项，有 `defaultField` 时读取对应默认值。
+旧版缺少 `valuesFrom` 时也可直接调用 `api catalog pack`。不要传无效档位再解析报错。
+例如，现代包的默认档位可能是 `standard`，经典包可能是 `l1`。
+
+展厅透明叠加前检查 `preview.hosted.showroomAlpha`。值为 `premultiplied` 时使用预乘 Alpha 混合。
+字段缺失或为 `unspecified` 时，先验证导入的像素。直接复制到不透明窗口会覆盖背景。
+
 ## 用 Python 从资源查询跑到比赛模拟
 
 [最小示例](../../examples/catalog_race.py)只用 Python 3.9 以上的标准库。在仓库根目录运行，替换本机 Data 路径。如果资源包中没有示例里的车或赛道，用 `openkart list karts` 和 `openkart list tracks` 查到的完整 ID 替换。
@@ -35,7 +63,7 @@ cargo build --locked -p openkart-cli
 python3 examples/catalog_race.py --binary target/debug/openkart --client "/path/to/Data" --region cn --track village_R01 --kart cotton4 --character 皮蛋
 ```
 
-脚本依次调用 `api catalog list`、`api race plan` 和 `api race simulate`。每次执行前都向 stderr 打印可重放的命令，包括通过管道输入的 JSON。stdout 只有一份 JSON，`resolved` 是实际选择，`result` 是 300 步模拟的结果。`tickLimit` 表示到达步数上限。模拟不会写比赛纪录。
+脚本先用 `api catalog pack` 获取默认速度和目录修订号。可传 `--speed` 选择包内其他档位。然后依次调用 `api catalog list`、`api race plan` 和 `api race simulate`。每次执行前都向 stderr 打印可重放的命令，包括通过管道输入的 JSON。stdout 只有一份 JSON，`resolved` 是实际选择，`result` 是 300 步模拟的结果。`tickLimit` 表示到达步数上限。模拟不会写比赛纪录。
 
 - **按 ID 对接。** 相同资源包和区服下，菜单、`list`、`api catalog list` 的赛道、赛车、角色使用相同的[客户端展示顺序](../cli/reference.md#openkart-list)，搜索时优先显示匹配度高的项。旧菜单编号可能变化。筛选后菜单保留原编号，API 的 `offset` 从匹配结果的第 0 项算起。脚本应保存完整 `id`。同一车型有多个装备行时可用 `--kart-item-id` 指定 `kartItemIds` 中的一项。
 - **按页读取。** 机器接口要求明确的 `--region`。按 `nextOffset` 继续读取，直到找到指定 ID 或值为 `null`。跨页、跨类别或生成计划时如果 `catalogRevision` 变化，重新查询。

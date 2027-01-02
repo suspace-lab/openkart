@@ -317,7 +317,9 @@ fn resolve_speed(
     match raw {
         None => Ok(inherited),
         Some(value) if value.trim().eq_ignore_ascii_case("auto") => Ok(None),
-        Some(value) => SpeedGrade::parse(value).map(Some),
+        Some(value) => SpeedGrade::parse(value).map(Some).map_err(|error| {
+            format!("{error}. Query speeds and defaultSpeed with openkart api catalog pack --client DIR --region REGION")
+        }),
     }
 }
 
@@ -1107,6 +1109,7 @@ mod tests {
         let err = ResolvedConfig::from_file(path, Some(&bad_speed)).unwrap_err();
         assert!(err.contains("bad.yaml"), "{err}");
         assert!(err.contains("defaults.speed"), "{err}");
+        assert!(err.contains("openkart api catalog pack"), "{err}");
         assert!(err.contains("standard"), "{err}");
 
         let bad_mode = ConfigFile::parse("defaults:\n  mode: battle\n", path).unwrap();

@@ -69,7 +69,7 @@ Check every loose file and exact leaf dependency
 
 ## `openkart schema`
 
-Discover implemented commands offline
+Discover commands, flags and JSON contracts offline. Try --command api.catalog.pack or --command session
 
 **Usage:** `openkart schema [OPTIONS]`
 
@@ -83,7 +83,7 @@ Discover implemented commands offline
 
 ## `openkart api render preview`
 
-Render one exact pack asset to a new transparent PNG
+Render one exact pack asset to a new transparent PNG. For interactive 3D use session --showroom
 
 **Usage:** `openkart api render preview [OPTIONS] --region <REGION> --kind <KIND> --id <ID> --size <WxH> --output <OUTPUT>`
 
@@ -216,7 +216,7 @@ Sample a zero-based rider at playback time
 
 ## `openkart api catalog pack`
 
-Inspect locale, capabilities and counts in a single snapshot
+Query this pack's speed grades (speeds, defaultSpeed), modes, eras, eraBySpeed and asset counts
 
 **Usage:** `openkart api catalog pack [OPTIONS] --region <REGION>`
 
@@ -626,7 +626,7 @@ Run a race from the local pack
 * `--bypass-param-confirm` — Skip the final keyword confirmation (ambiguous matches still require a choice)
 * `--rider-color <ID>` — ItemTable color ID for the selected rider's suit and portrait
 * `--laps <N>` — Number of laps (CLI-only override; defaults to the track's authored lap count)
-* `--speed <GRADE>` — Speed grade (standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie). Classic packs use cn-retro or kr-retro by region. Omit to auto-select. For regular infinite boost on modern packs, use --speed standard --mode infinite-boost. Reserve --speed infinite for extra-long boosts
+* `--speed <GRADE>` — Speed grade. Query api catalog pack for speeds and defaultSpeed. Use auto for the pack default. Grades across packs: standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie. Classic packs use cn-retro or kr-retro by region. For regular infinite boost on modern packs, use --speed standard --mode infinite-boost. Reserve --speed infinite for extra-long boosts
 * `--era <ERA>` — Compare handling, camera and stock across eras. Default: auto by speed.
 高级选项，跨时代对照时才需指定。默认 auto 随速度档选择操控、镜头和原装参数。
 
@@ -753,7 +753,7 @@ Preflight and print one plain-text token on stdout. Pass it directly to share de
 * `--bypass-param-confirm` — Skip the final keyword confirmation (ambiguous matches still require a choice)
 * `--rider-color <ID>` — ItemTable color ID for the selected rider's suit and portrait
 * `--laps <N>` — Number of laps (CLI-only override; defaults to the track's authored lap count)
-* `--speed <GRADE>` — Speed grade (standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie). Classic packs use cn-retro or kr-retro by region. Omit to auto-select. For regular infinite boost on modern packs, use --speed standard --mode infinite-boost. Reserve --speed infinite for extra-long boosts
+* `--speed <GRADE>` — Speed grade. Query api catalog pack for speeds and defaultSpeed. Use auto for the pack default. Grades across packs: standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie. Classic packs use cn-retro or kr-retro by region. For regular infinite boost on modern packs, use --speed standard --mode infinite-boost. Reserve --speed infinite for extra-long boosts
 * `--era <ERA>` — Compare handling, camera and stock across eras. Default: auto by speed.
 高级选项，跨时代对照时才需指定。默认 auto 随速度档选择操控、镜头和原装参数。
 
@@ -806,7 +806,7 @@ Decode a plain-text token offline and print the race specification as JSON
 
 ## `openkart session`
 
-Run a race with events, GPU preview or explicit desktop control
+Stream a race, interactive 3D showroom or replay with GPU preview, events and control
 
 **Usage:** `openkart session [OPTIONS]`
 
@@ -863,7 +863,7 @@ Run a race with events, GPU preview or explicit desktop control
 * `--bypass-param-confirm` — Skip the final keyword confirmation (ambiguous matches still require a choice)
 * `--rider-color <ID>` — ItemTable color ID for the selected rider's suit and portrait
 * `--laps <N>` — Number of laps (CLI-only override; defaults to the track's authored lap count)
-* `--speed <GRADE>` — Speed grade (standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie). Classic packs use cn-retro or kr-retro by region. Omit to auto-select. For regular infinite boost on modern packs, use --speed standard --mode infinite-boost. Reserve --speed infinite for extra-long boosts
+* `--speed <GRADE>` — Speed grade. Query api catalog pack for speeds and defaultSpeed. Use auto for the pack default. Grades across packs: standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie. Classic packs use cn-retro or kr-retro by region. For regular infinite boost on modern packs, use --speed standard --mode infinite-boost. Reserve --speed infinite for extra-long boosts
 * `--era <ERA>` — Compare handling, camera and stock across eras. Default: auto by speed.
 高级选项，跨时代对照时才需指定。默认 auto 随速度档选择操控、镜头和原装参数。
 
@@ -1130,7 +1130,7 @@ Write a new config file (creates parent directories)
 * `--track <TRACK>` — Default track asset ID or display name
 * `--kart <KART>` — Default kart asset ID or display name
 * `--character <CHARACTER>` — Default character asset ID or display name
-* `--speed <GRADE>` — Default speed grade (standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie, auto). For regular infinite boost on modern packs, use --speed standard --mode infinite-boost. Reserve --speed infinite for extra-long boosts
+* `--speed <GRADE>` — Default speed grade (standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie, auto). Query api catalog pack for speeds and defaultSpeed. For regular infinite boost on modern packs, use --speed standard --mode infinite-boost. Reserve --speed infinite for extra-long boosts
 * `--mode <MODE>` — Default race mode (time-attack, infinite-boost)
 * `--ghost <GHOST>` — Default ghost replay: "off", "best", or a .ksv file path
 * `--controls <PROFILE>` — Default active controls profile

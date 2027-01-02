@@ -59,6 +59,7 @@ fn offline_index_and_implemented_leaf_schemas_only() {
             .count(),
         20
     );
+    let pack = invoke(root, &["schema", "--command", "api.catalog.pack"], 0);
     for item in commands {
         let path = item["path"].as_str().unwrap();
         let leaf = invoke(root, &["--json", "schema", "--command", path], 0);
@@ -81,10 +82,31 @@ fn offline_index_and_implemented_leaf_schemas_only() {
             );
         }
         if path == "api.catalog.pack" {
+            assert!(leaf["summary"].as_str().unwrap().contains("defaultSpeed"));
             assert_eq!(
                 leaf["output"]["properties"]["eras"]["items"]["enum"],
                 json!(openkart_runtime::Era::ALL)
             );
+        }
+        if matches!(path, "run" | "session" | "share.make") {
+            let flags = leaf["flags"].as_array().unwrap();
+            let source =
+                |name: &str| &flags.iter().find(|f| f["name"] == name).unwrap()["valuesFrom"];
+            let props = &pack["output"]["properties"];
+            for (flag, key, default) in [
+                ("--speed", "speeds", Some("defaultSpeed")),
+                ("--era", "eras", Some("defaultEra")),
+                ("--mode", "modes", None),
+            ] {
+                let link = source(flag);
+                assert_eq!(link["command"], "api.catalog.pack");
+                assert_eq!(link["field"], key);
+                assert_eq!(props[key]["type"], "array");
+                assert_eq!(link["defaultField"].as_str(), default);
+                if let Some(key) = default {
+                    assert!(props.get(key).is_some());
+                }
+            }
         }
         if matches!(path, "run" | "session") {
             let flags = leaf["flags"].as_array().unwrap();

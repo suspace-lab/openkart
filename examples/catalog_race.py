@@ -49,13 +49,11 @@ def lookup(binary, pack, kind, query, revision):
     while offset is not None:
         page = api(binary, "catalog", "list", *pack, "--kind", kind,
                    "--search=" + query, "--offset", str(offset))
-        if revision is None:
-            revision = page["catalogRevision"]
         if page["catalogRevision"] != revision:
             raise SystemExit("Catalog changed. Restart the query.")
         for item in page["items"]:
             if item["id"] == query:
-                return item["id"], revision
+                return item["id"]
             items.append(item)
         offset = page["nextOffset"]
 
@@ -64,7 +62,7 @@ def lookup(binary, pack, kind, query, revision):
     if len(choices) != 1 or choices[0].get("candidateReason"):
         ids = ", ".join(item["id"] for item in choices[:8]) or "(no matches)"
         raise SystemExit(f"{kind}: supply an exact ID for {query!r}. Candidates: {ids}")
-    return choices[0]["id"], revision
+    return choices[0]["id"]
 
 
 def main():
@@ -76,12 +74,19 @@ def main():
     parser.add_argument("--kart", required=True)
     parser.add_argument("--kart-item-id", type=int, help="Row for a model with multiple variants")
     parser.add_argument("--character", required=True)
+    parser.add_argument("--speed", help="Exact pack speed grade (defaults to defaultSpeed)")
     args = parser.parse_args()
     pack = ["--client", args.client, "--region", args.region]
-    spec = {"schema": "openkart.race-spec/1"}
-    revision = None
+    info = api(args.binary, "catalog", "pack", *pack)
+    revision = info["catalogRevision"]
+    speed = args.speed if args.speed is not None else info["defaultSpeed"]
+    if not info["speeds"]:
+        raise SystemExit("This pack has no speed grades.")
+    if speed not in info["speeds"]:
+        raise SystemExit(f"Choose --speed from: {', '.join(info['speeds'])}")
+    spec = {"schema": "openkart.race-spec/1", "speed": speed}
     for key in ("track", "kart", "character"):
-        spec[key + "Id"], revision = lookup(
+        spec[key + "Id"] = lookup(
             args.binary, pack, key + "s", getattr(args, key), revision)
     if args.kart_item_id is not None:
         spec["kartItemId"] = args.kart_item_id

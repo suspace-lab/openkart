@@ -55,7 +55,7 @@ pub struct Filter {
 
 #[derive(Debug, Subcommand)]
 pub enum CatalogApi {
-    /// Inspect locale, capabilities and counts in a single snapshot.
+    /// Query this pack's speed grades (speeds, defaultSpeed), modes, eras, eraBySpeed and asset counts.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
     Pack(Pack),
     /// Read a ranked page of up to 100 items. total counts all matches before pagination.

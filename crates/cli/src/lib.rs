@@ -104,7 +104,7 @@ pub enum Command {
         #[command(subcommand)]
         command: machine::race::PlayerShare,
     },
-    /// Run a race with events, GPU preview or explicit desktop control.
+    /// Stream a race, interactive 3D showroom or replay with GPU preview, events and control.
     #[command(after_help = include_str!("../help/session.zh-CN.md"), mut_args(RunArgs::session_help))]
     Session {
         /// Decimal inherited write descriptor (Unix) or pipe handle (Windows).
@@ -128,7 +128,7 @@ pub enum Command {
         #[command(subcommand)]
         command: profile::ProfileCommand,
     },
-    /// List assets and cosmetic equipment in the local pack
+    /// List local assets and equipment. For available speed grades and defaults use api catalog pack.
     List {
         /// Pack resource locale (auto, cn, kr, tw, en, zz)
         #[arg(
@@ -328,7 +328,8 @@ pub struct RunArgs {
     /// Number of laps (CLI-only override; defaults to the track's authored lap count)
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub laps: Option<u32>,
-    /// Speed grade (standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie). Classic packs use cn-retro or kr-retro by region. Omit to auto-select.
+    /// Speed grade. Query api catalog pack for speeds and defaultSpeed. Use auto for the pack default.
+    /// Grades across packs: standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie. Classic packs use cn-retro or kr-retro by region.
     /// For regular infinite boost on modern packs, use --speed standard --mode infinite-boost. Reserve --speed infinite for extra-long boosts
     #[arg(long, value_name = "GRADE")]
     pub speed: Option<String>,
@@ -544,7 +545,7 @@ pub struct ConfigInitArgs {
     /// Default character asset ID or display name
     #[arg(long, value_name = "CHARACTER")]
     pub character: Option<String>,
-    /// Default speed grade (standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie, auto).
+    /// Default speed grade (standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie, auto). Query api catalog pack for speeds and defaultSpeed.
     /// For regular infinite boost on modern packs, use --speed standard --mode infinite-boost. Reserve --speed infinite for extra-long boosts
     #[arg(long, value_name = "GRADE")]
     pub speed: Option<String>,

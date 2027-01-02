@@ -62,7 +62,7 @@ pub enum Machine {
         #[command(subcommand)]
         command: ContentCommand,
     },
-    /// Discover implemented commands offline.
+    /// Discover commands, flags and JSON contracts offline. Try --command api.catalog.pack or --command session.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Schema {
         /// Dotted command path, e.g. api.profile.read.
@@ -74,7 +74,7 @@ pub enum Machine {
         #[command(flatten)]
         transport: Transport,
     },
-    /// Non-interactive operations. Profile reads and cross-kart tuning can use the active profile.
+    /// Non-interactive JSON APIs. Start with api catalog pack for speeds and modes. Profile reads and cross-kart tuning can use the active profile.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Api {
         #[command(flatten)]
@@ -95,7 +95,7 @@ pub enum ContentCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum Api {
-    /// Render individual assets.
+    /// Export static PNGs. For a live kart and character, use session --showroom.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Render {
         #[command(subcommand)]
@@ -119,7 +119,7 @@ pub enum Api {
         #[command(subcommand)]
         command: replay::Api,
     },
-    /// Browse the explicit local pack without opening a race.
+    /// Query pack speeds, defaults, modes, assets and equipment without starting a race.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Catalog {
         #[command(subcommand)]
@@ -485,6 +485,21 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
             "repeatable":matches!(arg.get_action(),clap::ArgAction::Append)});
         if let Some(help) = arg.get_help() {
             field["description"] = json!(help.to_string());
+        }
+        // The CLI enum spans packs. Point launchers at the selected pack's choices.
+        if matches!(path, "run" | "session" | "share.make") {
+            let source = match id {
+                "speed" => Some(("speeds", Some("defaultSpeed"))),
+                "era" => Some(("eras", Some("defaultEra"))),
+                "mode" => Some(("modes", None)),
+                _ => None,
+            };
+            if let Some((values, default)) = source {
+                field["valuesFrom"] = json!({"command":"api.catalog.pack","field":values});
+                if let Some(key) = default {
+                    field["valuesFrom"]["defaultField"] = json!(key);
+                }
+            }
         }
         if let Some(index) = arg.get_index() {
             field["position"] = json!(index);

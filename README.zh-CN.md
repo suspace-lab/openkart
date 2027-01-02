@@ -93,6 +93,17 @@ openkart run --headless --ticks 300
 - 用 `--ghost PATH.ksv` 播放幽灵回放。桌面模式下，`--ghost best` 会加载对应的本地最佳记录，并把录制时限内更快的完赛回放保存到 `~/.openkart/ghosts/`。
 - 引擎支持多代本地资源包，以只读方式打开 `aaa.pk` 及其归档文件，在运行时查找资源 ID，有本地化名称时就显示名称。
 
+## 启动器接入
+
+填充速度档位、比赛模式和时代选项时，先查询实际资源包。将路径和区服换成本机值。
+
+```sh
+openkart api catalog pack --client "/path/to/Data" --region cn --json
+```
+
+从 `speeds` 读取可选档位，`defaultSpeed` 是资源包默认值。查找车辆、渲染 PNG、
+接入实时展厅和检查比赛配置，见[启动器接入指南](docs/integration/public-api.zh-CN.md#启动器接入)。
+
 ## 文档
 
 | 要做什么 | 从这里开始 |
