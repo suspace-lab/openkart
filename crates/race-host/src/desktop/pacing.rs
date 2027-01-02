@@ -64,25 +64,18 @@ impl WindowLimiter {
     }
 
     fn vsync_notice(&self, refresh: Option<u32>) -> Option<String> {
-        let hz = match refresh.filter(|&rate| rate > 0) {
-            Some(rate)
-                if self
-                    .fps
-                    .is_some_and(|fps| u64::from(fps.get()) * 1000 <= u64::from(rate)) =>
-            {
-                return None
-            }
-            Some(rate) => format!("{} Hz", f64::from(rate) / 1000.),
-            None => "? Hz".to_owned(),
-        };
-        let cap = self
-            .fps
-            .map_or_else(|| "unlimited".to_owned(), |n| n.to_string());
+        let cap = self.fps?.get();
+        let rate = refresh.filter(|&rate| rate > 0)?;
+        // Compare nominal rates so a 60 FPS cap matches a 59.94 Hz display.
+        let hz = f64::from(rate) / 1000.;
+        if f64::from(cap) <= hz.round() {
+            return None;
+        }
         Some(
             include_str!("vsync.zh-CN.txt")
                 .trim()
-                .replace("{cap}", &cap)
-                .replace("{hz}", &hz),
+                .replace("{cap}", &cap.to_string())
+                .replace("{hz}", &format!("{hz} Hz")),
         )
     }
 
@@ -256,11 +249,16 @@ mod tests {
         assert!(text.contains("--vsync off"));
         assert_eq!(cap.vsync_notice(Some(120_000)), None);
         assert_eq!(cap.vsync_notice(Some(144_000)), None);
-        assert!(cap.vsync_notice(None).unwrap().contains("? Hz"));
-        assert!(WindowLimiter::new(None)
-            .vsync_notice(Some(60_000))
-            .unwrap()
-            .contains("unlimited"));
+        assert_eq!(cap.vsync_notice(Some(119_880)), None);
+        assert_eq!(cap.vsync_notice(None), None);
+        assert_eq!(cap.vsync_notice(Some(0)), None);
+    }
+
+    #[test]
+    fn unlimited_does_not_trigger_a_vsync_notice() {
+        let unlimited = WindowLimiter::new(None);
+        assert_eq!(unlimited.vsync_notice(Some(60_000)), None);
+        assert_eq!(unlimited.vsync_notice(None), None);
     }
 
     #[test]

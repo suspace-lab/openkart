@@ -92,7 +92,8 @@ the default.
 
 To cap a native window at 120 FPS, use `openkart run --fps-limit 120`.
 Omit the cap or pass `--fps-limit unlimited` to remove it. With vsync on,
-the terminal warns when the display refresh rate can limit the requested FPS.
+the terminal warns only when a numeric cap exceeds the detected display
+refresh rate rounded to the nearest Hz.
 
 **For lower input latency on a 60 Hz display**, try
 `openkart run --vsync off --fps-limit 120`. If your system sustains 120 FPS,

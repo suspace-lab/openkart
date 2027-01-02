@@ -803,10 +803,11 @@ driver, and 0 to return to the grid view. See the [direct race guide](../../crat
 For example, `openkart run --vsync off --fps-limit 120` requests at most
 120 FPS on average. The cap leaves physics and replay speed unchanged.
 Vsync defaults to on and may impose a lower ceiling. Omitting the cap or
-using `unlimited` leaves vsync unchanged. When vsync is on and the requested
-cap exceeds the monitor refresh rate (or is unlimited), the window reports
-the refresh rate and the requested cap on stderr at startup. `? Hz` means
-the OS did not provide the rate. This is a startup hint, not a measured FPS value.
+using `unlimited` leaves vsync unchanged. With vsync on, the window reports the
+detected refresh rate and cap on stderr at startup only if a numeric cap
+exceeds the refresh rate rounded to the nearest Hz. For example, a 60 FPS
+cap on a 59.94 Hz display produces no warning. The notice is skipped if
+the OS does not report a refresh rate.
 
 Use it with desktop `run`, `session` or `replay play`. Hosted sessions use
 `--render-fps` instead. Headless runs, strict plans and share creation
