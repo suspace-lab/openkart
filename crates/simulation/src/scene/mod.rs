@@ -671,6 +671,10 @@ impl Scene {
             }
             let controller = self.m(i, 3);
             let at = i * 16;
+            let parent = self.m(i, 0);
+            // In this parent-first walk changed means that at least one input
+            // to the pair of products changed. Publication remains unconditional.
+            let same_parent = reuse_locals && (parent < 0 || !self.changed[parent as usize]);
             if controller >= 0 {
                 let matrix = self.controller_local(
                     i,
@@ -678,14 +682,27 @@ impl Scene {
                     time,
                     self.input[i * 32 + 16] != 0.,
                 )?;
+                if same_parent
+                    && matrix
+                        .iter()
+                        .zip(&self.local[at..at + 16])
+                        .all(|(a, b)| a.to_bits() == b.to_bits())
+                {
+                    self.mark_published(i);
+                    continue;
+                }
                 self.local[at..at + 16].copy_from_slice(&matrix);
             } else {
                 if !reuse_locals {
                     self.local[at..at + 16].copy_from_slice(&self.serialized[at..at + 16]);
                 }
-                let parent = self.m(i, 0);
                 self.fixed_chain[i] = parent < 0 || self.fixed_chain[parent as usize];
+                if same_parent {
+                    self.mark_published(i);
+                    continue;
+                }
             }
+            self.changed[i] = true;
             let client = self.parent_matrix(i, true);
             let graphics = self.parent_matrix(i, false);
             let local = self.local[at..at + 16].try_into().unwrap();
@@ -1000,7 +1017,7 @@ impl Scene {
                 // The typed fixed-chain path can publish a new revision without
                 // writing the matrix. Still propagate changes to every ancestor.
                 #[cfg(feature = "app-world")]
-                if self.fixed_chain[i] && self.leaf_bounds_current[i] {
+                if self.leaf_bounds_current[i] {
                     self.changed[i] = true;
                     continue;
                 }
@@ -1013,7 +1030,7 @@ impl Scene {
                 }
                 #[cfg(feature = "app-world")]
                 {
-                    self.leaf_bounds_current[i] = self.fixed_chain[i];
+                    self.leaf_bounds_current[i] = true;
                 }
                 self.changed[i] = true;
             }
@@ -1086,19 +1103,23 @@ impl Scene {
         self.assign[self.assign_count] = id as u32;
         self.assign_count += 1;
     }
-    fn cull_start(&mut self) -> Result<(), i32> {
+    fn cull_start(&mut self, batch: bool) -> Result<(), i32> {
         if self.busy || self.hierarchy_cursor.is_some() {
             return Err(-8);
         }
         self.update_bounds()?;
-        self.occlude();
-        self.planes = math::camera_planes(
-            self.io[io_word::CAMERA_WORLD].try_into().unwrap(),
-            self.io[io_word::VERTICAL],
-            self.io[io_word::ASPECT],
-            self.io[io_word::NEAR],
-            self.io[io_word::FAR],
-        );
+        // A batched simulation walk cannot switch camera mid-callback.
+        // The resumable ABI still prepares all camera data before yielding.
+        if !batch || self.io[io_word::CULL_CAMERA] != 0. {
+            self.occlude();
+            self.planes = math::camera_planes(
+                self.io[io_word::CAMERA_WORLD].try_into().unwrap(),
+                self.io[io_word::VERTICAL],
+                self.io[io_word::ASPECT],
+                self.io[io_word::NEAR],
+                self.io[io_word::FAR],
+            );
+        }
         self.reached.fill(false);
         self.classes.fill(0);
         self.cursor = 0;
@@ -1144,6 +1165,31 @@ impl Scene {
         }
         self.assign_count = 0;
         let camera = self.io[io_word::CULL_CAMERA] != 0.;
+        if batch && !camera && self.cursor == 0 && self.phase == 0 {
+            for i in 0..self.n {
+                let parent = self.m(i, 0);
+                // classes starts cleared, so an unreached parent is also zero.
+                if parent >= 0 && self.classes[parent as usize] == 0 {
+                    continue;
+                }
+                self.reached[i] = true;
+                let enabled = self.flags[i] != 0;
+                self.assign_visible(i, enabled);
+                if enabled {
+                    self.classes[i] = 1;
+                    let callbacks = self.m(i, 8);
+                    if callbacks & 1 != 0 {
+                        self.callback(i, 1, true);
+                    }
+                    if callbacks & 2 != 0 {
+                        self.callback(i, 2, true);
+                    }
+                }
+            }
+            self.cursor = self.n;
+            self.busy = false;
+            return Ok(0);
+        }
         while self.cursor < self.n {
             let i = self.cursor;
             let parent = self.m(i, 0);
@@ -1231,9 +1277,9 @@ impl Scene {
         let result = match operation {
             0 => self.hierarchy(),
             7 => self.hierarchy_next(),
-            1 => self.cull_start().and_then(|_| self.cull_next(false)),
+            1 => self.cull_start(false).and_then(|_| self.cull_next(false)),
             2 => self.cull_next(false),
-            3 => self.cull_start().and_then(|_| self.cull_next(true)),
+            3 => self.cull_start(true).and_then(|_| self.cull_next(true)),
             4 => self
                 .sample(self.io[io_word::SAMPLE_NODE] as usize)
                 .map(|_| 0),
@@ -1462,7 +1508,7 @@ impl Scene {
         if access.written_range().is_some() {
             self.published_full = false;
             #[cfg(target_arch = "x86_64")]
-            if matches!(kind, 0 | 4 | 5) {
+            if matches!(kind, 0 | 2..=9 | 16) {
                 self.serialized_locals_ready = false;
             }
             if matches!(kind, 13 | 14) {
@@ -1589,6 +1635,10 @@ pub(crate) fn app_clone(handle: u32) -> Result<u32, &'static str> {
 fn prepare_template_clone(clone: &mut Scene) {
     clone.published_full = false;
     clone.fixed_chain.fill(false);
+    #[cfg(target_arch = "x86_64")]
+    {
+        clone.serialized_locals_ready = false;
+    }
     clone.busy = false;
     clone.prepared = None;
     clone.hierarchy_cursor = None;

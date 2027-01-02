@@ -839,7 +839,10 @@ fn moving_parent_keeps_serialized_children_exact_across_clock_and_buffer_changes
     let mut source = SceneColumns { scene: s };
     let mut view = source.clone();
     let mut reference = source.clone();
-    for (step, t) in [1., 3., 9., 10., 12., 21., 2., 2.].into_iter().enumerate() {
+    for (step, t) in [1., 3., 9., 10., 12., 21., 2., 2., 2., 2., 2., 2.]
+        .into_iter()
+        .enumerate()
+    {
         source
             .instance()
             .prepare_frame(N, None, &input(t, false))
@@ -856,6 +859,12 @@ fn moving_parent_keeps_serialized_children_exact_across_clock_and_buffer_changes
             }
             if step == 5 {
                 target.scene.exchange(5, 28, 1, Some(&[999.])).unwrap();
+            }
+            // At an unchanged sample time even one externally overwritten
+            // word must invalidate reuse of the previous transform pair.
+            if (8..=10).contains(&step) {
+                let column = [6, 8, 9][step - 8];
+                target.scene.exchange(column, 28, 1, Some(&[999.])).unwrap();
             }
             target.copy_controller_states_from(&source).unwrap();
             target.instance().prepare_frame(N, None, &frame).unwrap();
@@ -885,5 +894,42 @@ fn moving_parent_keeps_serialized_children_exact_across_clock_and_buffer_changes
         assert_eq!(a.graphics_revisions, b.graphics_revisions);
         assert_eq!(a.dirty, b.dirty);
         assert_eq!(a.flags, b.flags);
+        view.instance().update_bounds().unwrap();
+        reference.instance().update_bounds().unwrap();
+        exact(&view.scene.bounds, &reference.scene.bounds);
+    }
+}
+
+#[test]
+fn camera_free_batch_preserves_visibility_assignments_and_event_order() {
+    const N: usize = 7;
+    for mask in 0..1usize << N {
+        let mut s = allocate_scene([N as u32, 0, 0, 0, 0], false, |_| true).unwrap();
+        s.meta[..N].copy_from_slice(&[-1, 0, 1, 0, -1, 4, 5]);
+        s.meta[8 * N..9 * N].copy_from_slice(&[3, 1, 2, 3, 0, 2, 3]);
+        s.visible.fill(1);
+        for i in 0..N {
+            s.flags[i] = ((mask >> i) & 1) as u8;
+        }
+        s.io[io_word::CULL_CAMERA] = 0.;
+        let mut expected = s.clone();
+        s.cull_start(true).unwrap();
+        assert_eq!(s.cull_next(true), Ok(0));
+        expected.cull_start(false).unwrap();
+        let mut events = Vec::new();
+        let mut assigned = Vec::new();
+        loop {
+            let status = expected.cull_next(false).unwrap();
+            assigned.extend_from_slice(&expected.assign[..expected.assign_count]);
+            if status == 0 {
+                break;
+            }
+            events.push(expected.io[io_word::CALLBACK_NODE] as u32 * 2 + status as u32 - 1);
+        }
+        assert_eq!(s.visible, expected.visible);
+        assert_eq!(s.classes, expected.classes);
+        assert_eq!(s.reached, expected.reached);
+        assert_eq!(&s.assign[..s.assign_count], assigned);
+        assert_eq!(&s.events[..s.event_count], events);
     }
 }

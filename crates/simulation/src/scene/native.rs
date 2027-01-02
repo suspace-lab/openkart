@@ -166,6 +166,10 @@ impl SceneInstance<'_> {
         }
         self.scene.published_full = false;
         self.scene.fixed_chain.fill(false);
+        #[cfg(target_arch = "x86_64")]
+        {
+            self.scene.serialized_locals_ready = false;
+        }
         if let Some(pose) = pose {
             self.scene.pose_overrides.insert(node, (owner, pose));
         } else {
@@ -207,6 +211,10 @@ impl SceneInstance<'_> {
         }
         self.scene.published_full = false;
         self.scene.fixed_chain.fill(false);
+        #[cfg(target_arch = "x86_64")]
+        {
+            self.scene.serialized_locals_ready = false;
+        }
         self.scene.trail_bend = if nodes.is_empty() {
             None
         } else {
@@ -319,6 +327,10 @@ impl SceneInstance<'_> {
             .any(|(a, b)| a.to_bits() != b.to_bits())
         {
             self.scene.fixed_chain.fill(false);
+            #[cfg(target_arch = "x86_64")]
+            {
+                self.scene.serialized_locals_ready = false;
+            }
         }
         self.scene.io = io;
         Ok(())
@@ -339,7 +351,7 @@ impl SceneInstance<'_> {
         if let Some(value) = occlusion {
             s.io[io_word::OCCLUSION] = value;
         }
-        let result = s.cull_start().and_then(|_| s.cull_next(true));
+        let result = s.cull_start(true).and_then(|_| s.cull_next(true));
         let status = s.finish_command(result);
         if status == 0 {
             if let Some(events) = events {
@@ -488,6 +500,10 @@ impl SceneInstance<'_> {
         }
         s.published_full = false;
         s.fixed_chain.fill(false);
+        #[cfg(target_arch = "x86_64")]
+        {
+            s.serialized_locals_ready = false;
+        }
         s.culling[..words].copy_from_slice(&culling);
         s.leaf_bounds_current[..count].fill(false);
         s.graphics[..words].copy_from_slice(&graphics);

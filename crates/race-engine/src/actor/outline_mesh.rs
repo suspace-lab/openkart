@@ -398,6 +398,7 @@ impl Outline {
             invalid[i] = !(rhw > 0.) || z.is_nan() || z < 0. || z > 1.;
         }
         body.clear();
+        body.reserve(self.faces.len() * 3);
         for (i, face) in self.faces.iter().enumerate() {
             let a = self.projected[face[0]];
             let b = self.projected[face[1]];
@@ -415,11 +416,12 @@ impl Outline {
             };
             self.classes[i] = class;
             if class <= 1 {
-                body.extend_from_slice(&[
-                    self.source_indices[i * 3],
-                    self.source_indices[i * 3 + if class == 0 { 1 } else { 2 }],
-                    self.source_indices[i * 3 + if class == 0 { 2 } else { 1 }],
-                ]);
+                let tri = &self.source_indices[i * 3..i * 3 + 3];
+                if class == 0 {
+                    body.extend_from_slice(tri);
+                } else {
+                    body.extend_from_slice(&[tri[0], tri[2], tri[1]]);
+                }
             }
         }
         self.vertices.clear();
@@ -503,6 +505,7 @@ impl Outline {
                 first as u32 + 3,
             ]);
         }
+        self.indices.reserve(strip.len().saturating_sub(2) * 3);
         for i in 2..strip.len() {
             let a = strip[if i % 2 == 0 { i - 2 } else { i - 1 }];
             let b = strip[if i % 2 == 0 { i - 1 } else { i - 2 }];
@@ -568,6 +571,7 @@ impl Outline {
         }
         Ok(())
     }
+    #[inline]
     fn emit(
         &mut self,
         index: usize,

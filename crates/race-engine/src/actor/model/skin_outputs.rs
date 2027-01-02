@@ -80,18 +80,27 @@ pub(super) fn publish(
     // already-published earlier skin or the rig's already-computed palette.
     if gpu_skin {
         let data = geometry.skin.as_mut().ok_or("GPU skin metadata missing")?;
-        for (i, m) in skin.palette.iter().enumerate() {
-            let m = math::wide(*m);
-            for k in 0..16 {
-                data.palette[i * 16 + k] = m[k] as f32;
+        if !skin.palette.is_empty() {
+            let palette = data.palette.as_mut_slice();
+            for (i, m) in skin.palette.iter().enumerate() {
+                let m = math::wide(*m);
+                for k in 0..16 {
+                    palette[i * 16 + k] = m[k] as f32;
+                }
             }
         }
     } else {
         geometry.normals.resize(skin.wedges.len() * 3, 0.);
-        for (i, vertex) in skin.wedges.iter().enumerate() {
-            for k in 0..3 {
-                geometry.vertices[i * 9 + k] = positions[*vertex][k] as f32;
-                geometry.normals[i * 3 + k] = normals[*vertex][k] as f32;
+        // Acquire each writable column once. No consumer observes a partial
+        // component, so a single COW check and revision per column suffice.
+        if !skin.wedges.is_empty() {
+            let dst = geometry.vertices.as_mut_slice();
+            let normal_dst = geometry.normals.as_mut_slice();
+            for (i, vertex) in skin.wedges.iter().enumerate() {
+                for k in 0..3 {
+                    dst[i * 9 + k] = positions[*vertex][k] as f32;
+                    normal_dst[i * 3 + k] = normals[*vertex][k] as f32;
+                }
             }
         }
     }
