@@ -389,13 +389,9 @@ impl Outline {
         );
         let invalid = &mut scratch.invalid;
         invalid.resize(self.positions.len(), false);
+        let columns = projection_columns(combined);
         for (i, p) in self.positions.iter().enumerate() {
-            let p = p.map(f);
-            let o: [f64; 4] = std::array::from_fn(|r| {
-                let a = r * 4;
-                f(f(f(p[1] * combined[a + 1]) + f(p[0] * combined[a]))
-                    + f(f(p[2] * combined[a + 2]) + combined[a + 3]))
-            });
+            let o = project(&columns, *p);
             let rhw = f(1. / o[3]);
             let z = f(o[2] * rhw);
             self.projected[i] = [f(o[0] * rhw), f(o[1] * rhw), z, rhw];
@@ -602,6 +598,40 @@ impl Outline {
         Ok(())
     }
 }
+// multiply() has already rounded every element to f32. Keeping the four
+// rows together lets LLVM evaluate the same rounded products and pairwise
+// sums in parallel. The reciprocal still uses the original f64 division.
+fn projection_columns(m: [f64; 16]) -> [[f32; 4]; 4] {
+    std::array::from_fn(|c| std::array::from_fn(|r| m[r * 4 + c] as f32))
+}
+
+#[inline]
+fn project(m: &[[f32; 4]; 4], p: [f64; 3]) -> [f64; 4] {
+    let [x, y, z] = p.map(|v| v as f32);
+    std::array::from_fn(|r| ((y * m[1][r] + x * m[0][r]) + (z * m[2][r] + m[3][r])) as f64)
+}
+
+#[test]
+fn projection_matches_legacy_rounding() {
+    let mut state = 42u32;
+    let mut next = || {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        (state as i32 as f64) / 1234567.
+    };
+    for i in 0..4096 {
+        let m = std::array::from_fn(|_| f(next()));
+        let p = [next(), next(), if i % 2 == 0 { -0. } else { next() }];
+        let got = project(&projection_columns(m), p);
+        let p = p.map(f);
+        for (r, value) in got.iter().enumerate() {
+            let a = r * 4;
+            let expected =
+                f(f(f(p[1] * m[a + 1]) + f(p[0] * m[a])) + f(f(p[2] * m[a + 2]) + m[a + 3]));
+            assert_eq!(value.to_bits(), expected.to_bits());
+        }
+    }
+}
+
 fn multiply(a: [f64; 16], b: [f64; 16]) -> [f64; 16] {
     std::array::from_fn(|i| {
         let r = i / 4;

@@ -1,5 +1,5 @@
 //! Accepted upload-prefix bytes owned by one fixed GpuWorld/buffer generation.
-use std::collections::BTreeMap;
+use std::collections::{HashMap, VecDeque};
 
 const BYTE_LIMIT: usize = 2 * 1024 * 1024;
 const ROW_LIMIT: usize = 4096;
@@ -10,12 +10,16 @@ struct AcceptedRevision {
     bytes: usize,
     capacity: u64,
 }
+type Key = (usize, u8);
+struct Row {
+    data: Vec<u8>,
+    revision: Option<AcceptedRevision>,
+    stamp: u64,
+}
 pub(super) struct UploadCache {
-    rows: BTreeMap<(usize, u8), Vec<u8>>,
-    touched: BTreeMap<(usize, u8), u64>,
-    order: BTreeMap<u64, (usize, u8)>,
+    rows: HashMap<Key, Row>,
+    order: VecDeque<(Key, u64)>,
     clock: u64,
-    revisions: BTreeMap<(usize, u8), AcceptedRevision>,
     bytes: usize,
     byte_limit: usize,
     row_limit: usize,
@@ -23,11 +27,9 @@ pub(super) struct UploadCache {
 impl Default for UploadCache {
     fn default() -> Self {
         Self {
-            rows: BTreeMap::new(),
-            touched: BTreeMap::new(),
-            order: BTreeMap::new(),
+            rows: HashMap::new(),
+            order: VecDeque::new(),
             clock: 0,
-            revisions: BTreeMap::new(),
             bytes: 0,
             byte_limit: BYTE_LIMIT,
             row_limit: ROW_LIMIT,
@@ -35,12 +37,16 @@ impl Default for UploadCache {
     }
 }
 impl UploadCache {
-    fn touch(&mut self, key: (usize, u8)) {
+    // Append touches in order. Stale tickets are ignored on eviction and
+    // compacted in one bounded pass instead of editing trees on every hit.
+    fn touch(&mut self, key: Key) {
         self.clock += 1;
-        if let Some(previous) = self.touched.insert(key, self.clock) {
-            self.order.remove(&previous);
+        self.rows.get_mut(&key).unwrap().stamp = self.clock;
+        if self.order.len() >= 2 * self.row_limit {
+            self.order
+                .retain(|(id, stamp)| self.rows.get(id).is_some_and(|row| row.stamp == *stamp));
         }
-        self.order.insert(self.clock, key);
+        self.order.push_back((key, self.clock));
     }
     fn eligible_len(&self, bytes: usize, capacity: u64) -> bool {
         bytes != 0
@@ -65,16 +71,14 @@ impl UploadCache {
     ) -> bool {
         let hit = self.eligible_len(bytes, capacity)
             && columns.iter().all(Option::is_some)
-            && self
-                .rows
-                .get(&(geometry, kind))
-                .is_some_and(|row| row.len() == bytes)
-            && self.revisions.get(&(geometry, kind))
-                == Some(&AcceptedRevision {
-                    columns,
-                    bytes,
-                    capacity,
-                });
+            && self.rows.get(&(geometry, kind)).is_some_and(|row| {
+                row.revision
+                    == Some(AcceptedRevision {
+                        columns,
+                        bytes,
+                        capacity,
+                    })
+            });
         #[cfg(feature = "diagnostics")]
         crate::diagnostics::upload_revision_lookup(kind, hit);
         if hit {
@@ -94,19 +98,13 @@ impl UploadCache {
         capacity: u64,
     ) {
         let key = (geometry, kind);
-        self.revisions.remove(&key);
-        if self.eligible_len(bytes, capacity)
-            && columns.iter().all(Option::is_some)
-            && self.rows.get(&key).is_some_and(|row| row.len() == bytes)
-        {
-            self.revisions.insert(
-                key,
-                AcceptedRevision {
-                    columns,
-                    bytes,
-                    capacity,
-                },
-            );
+        let valid = self.eligible_len(bytes, capacity) && columns.iter().all(Option::is_some);
+        if let Some(row) = self.rows.get_mut(&key) {
+            row.revision = (valid && row.data.len() == bytes).then_some(AcceptedRevision {
+                columns,
+                bytes,
+                capacity,
+            });
         }
     }
     pub(super) fn matches(
@@ -120,7 +118,7 @@ impl UploadCache {
             && self
                 .rows
                 .get(&(geometry, kind))
-                .is_some_and(|old| old == input);
+                .is_some_and(|old| old.data == input);
         #[cfg(feature = "diagnostics")]
         crate::diagnostics::upload_byte_fallback(kind, hit);
         if hit {
@@ -136,11 +134,11 @@ impl UploadCache {
             return;
         }
         let key = (geometry, kind);
-        self.revisions.remove(&key);
-        if let Some(stamp) = self.touched.remove(&key) {
-            self.order.remove(&stamp);
-        }
-        let mut old = self.rows.remove(&key).unwrap_or_default();
+        let mut old = self
+            .rows
+            .remove(&key)
+            .map(|row| row.data)
+            .unwrap_or_default();
         self.bytes -= old.capacity();
         // Even an uncacheable accepted write invalidates an older cached prefix.
         // Invalid writes also remain uncached, so repeated validation is retained.
@@ -154,15 +152,22 @@ impl UploadCache {
             return;
         }
         while old.capacity() > self.byte_limit - self.bytes || self.rows.len() >= self.row_limit {
-            let (_, id) = self.order.pop_first().unwrap();
-            self.bytes -= self.rows.remove(&id).unwrap().capacity();
-            self.revisions.remove(&id);
-            self.touched.remove(&id);
+            let (id, stamp) = self.order.pop_front().unwrap();
+            if self.rows.get(&id).is_some_and(|row| row.stamp == stamp) {
+                self.bytes -= self.rows.remove(&id).unwrap().data.capacity();
+            }
         }
         old.clear();
         old.extend_from_slice(input);
         self.bytes += old.capacity();
-        self.rows.insert(key, old);
+        self.rows.insert(
+            key,
+            Row {
+                data: old,
+                revision: None,
+                stamp: 0,
+            },
+        );
         self.touch(key);
     }
 }
@@ -170,6 +175,32 @@ impl UploadCache {
 #[cfg(test)]
 mod tests {
     use super::UploadCache;
+
+    #[test]
+    fn stale_tickets_cannot_evict_a_replaced_row() {
+        let mut cache = UploadCache {
+            row_limit: 3,
+            byte_limit: 24,
+            ..UploadCache::default()
+        };
+        for i in 0..3 {
+            cache.accept(i, 1, &[1; 8], 8);
+        }
+        // Replacing key 0 leaves a stale ticket ahead of the true LRU.
+        cache.accept(0, 1, &[2; 8], 8);
+        cache.accept(3, 1, &[3; 8], 8);
+        assert!(!cache.matches(1, 1, &[1; 8], 8));
+        assert!(cache.matches(0, 1, &[2; 8], 8));
+        // Force repeated compaction before a write evicts two prefixes.
+        for _ in 0..100 {
+            assert!(cache.matches(3, 1, &[3; 8], 8));
+        }
+        cache.accept(4, 1, &[4; 16], 16);
+        assert!(cache.matches(3, 1, &[3; 8], 8));
+        assert!(cache.matches(4, 1, &[4; 16], 16));
+        assert_eq!(cache.rows.len(), 2);
+        assert_eq!(cache.bytes, 24);
+    }
 
     #[cfg(feature = "diagnostics")]
     #[test]
@@ -274,7 +305,10 @@ mod tests {
         }
         assert!(!cache.matches_revision(0, 2, version, 8, 32));
         assert!(cache.matches_revision(2, 2, version, 8, 32));
-        assert_eq!(cache.revisions.len(), 2);
+        assert_eq!(
+            cache.rows.values().filter(|r| r.revision.is_some()).count(),
+            2
+        );
         cache.accept_revision(2, 2, [None, Some(0)], 8, 32);
         assert!(!cache.matches_revision(2, 2, version, 8, 32));
         assert!(cache.matches(2, 2, &[2; 8], 32));
@@ -343,7 +377,8 @@ mod tests {
             }
             cache.accept(i, 1, &[2; 8], 16);
             assert_eq!(cache.bytes, 16);
-            assert_eq!(cache.order.len(), 2);
+            assert_eq!(cache.rows.len(), 2);
+            assert!(cache.order.len() <= 2 * cache.row_limit);
         }
     }
 
@@ -372,7 +407,11 @@ mod tests {
         assert_eq!(cache.rows.len(), 2);
         assert_eq!(
             cache.bytes,
-            cache.rows.values().map(Vec::capacity).sum::<usize>()
+            cache
+                .rows
+                .values()
+                .map(|r| r.data.capacity())
+                .sum::<usize>()
         );
         assert!(cache.bytes <= cache.byte_limit);
     }

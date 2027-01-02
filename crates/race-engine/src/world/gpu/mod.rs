@@ -747,6 +747,15 @@ fn bind_image(
 fn interleave_into(g: &crate::world_scene::Geometry, out: &mut Vec<f32>) {
     out.clear();
     out.reserve(g.vertices.len() / 9 * 12);
+    let count = g.vertices.len() / 9;
+    if g.normals.len() >= count * 3 || g.normals.is_empty() {
+        let mut normals = g.normals.chunks_exact(3);
+        for v in g.vertices.chunks_exact(9) {
+            out.extend_from_slice(v);
+            out.extend_from_slice(normals.next().unwrap_or(&[0.; 3]));
+        }
+        return;
+    }
     for (i, v) in g.vertices.chunks_exact(9).enumerate() {
         out.extend_from_slice(v);
         for k in 0..3 {
@@ -974,7 +983,7 @@ impl GpuWorld {
     ) -> Result<(), DrawError> {
         let items = &self.phases[phase as usize].items;
         let end = self.drift_display_range(phase).start;
-        pass.set_bind_group(3, viewport.unwrap_or(&self.viewport_identity), &[]);
+        pass.set_bind_group(0, viewport.unwrap_or(&self.viewport_identity), &[]);
         if end == items.len() {
             self.phases[phase as usize].render(pass, world, self.render_entity)
         } else {
@@ -1014,7 +1023,7 @@ impl GpuWorld {
         viewport: Option<&'w BindGroup>,
         range: std::ops::Range<usize>,
     ) -> Result<(), DrawError> {
-        pass.set_bind_group(3, viewport.unwrap_or(&self.viewport_identity), &[]);
+        pass.set_bind_group(0, viewport.unwrap_or(&self.viewport_identity), &[]);
         self.phases[phase as usize].render_range(pass, world, self.render_entity, range)
     }
     /// Resolve the bindings used by actual draws, not every unused source slot.
@@ -1097,12 +1106,12 @@ impl GpuWorld {
                 standard = images.samples_standard(item.key.environment.is_some());
                 borrowed = images.samples_borrowed(item.key.environment.is_some());
                 if let (Some(drift), Some(group)) = (&self.drift_ext, item.key.drift_group) {
-                    pass.set_bind_group(0, drift.bind_group(group), &[]);
+                    pass.set_bind_group(2, drift.bind_group(group), &[]);
                 } else {
-                    pass.set_bind_group(0, images, &[]);
+                    pass.set_bind_group(2, images, &[]);
                 }
             }
-            pass.set_bind_group(1, self.parameters.group(), &parameters);
+            pass.set_bind_group(3, self.parameters.group(), &parameters);
             let geometry = &self.geometries[geometry];
             let (indices, base_vertex) = match geometry {
                 GeometryLease::Standard(lease) => {
@@ -1117,16 +1126,16 @@ impl GpuWorld {
                     pass.set_vertex_buffer(0, slices.vertices);
                     let index_offset = slices.indices.offset();
                     pass.set_index_buffer(slices.indices, index_offset, wgpu::IndexFormat::Uint32);
-                    pass.set_bind_group(2, &self.identity_skin, &[]);
+                    pass.set_bind_group(1, &self.identity_skin, &[]);
                     (slices.draw, slices.base_vertex)
                 }
                 GeometryLease::Custom(gpu) => {
                     pass.set_vertex_buffer(0, gpu.vertices.slice(..));
                     if let Some(skin) = &gpu.skin {
                         pass.set_vertex_buffer(1, skin.rest.slice(..));
-                        pass.set_bind_group(2, &skin.group, &[]);
+                        pass.set_bind_group(1, &skin.group, &[]);
                     } else {
-                        pass.set_bind_group(2, &self.identity_skin, &[]);
+                        pass.set_bind_group(1, &self.identity_skin, &[]);
                     }
                     pass.set_index_buffer(gpu.indices.slice(..), 0, wgpu::IndexFormat::Uint32);
                     (item.first..item.first + item.count, 0)

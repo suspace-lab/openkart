@@ -6,14 +6,14 @@ override FOG_MODE:f32=-1.0;
 struct Camera { projection:mat4x4<f32> }
 struct Object { modelView:mat4x4<f32>, clientWorld:mat4x4<f32>, clientInverse:mat4x4<f32> }
 struct Material { color:vec4<f32>, uv:vec4<f32>, stage:vec4<f32>, alpha:vec4<f32>, factors:vec4<f32>, fogColor:vec4<f32>, fog:vec4<f32>, reserved:vec4<f32>, extra:array<vec4<f32>,8> }
-@group(0) @binding(0) var image:texture_2d<f32>;
-@group(0) @binding(1) var imageSampler:sampler;
-@group(0) @binding(2) var toonImage:texture_2d<f32>;
-@group(0) @binding(3) var toonSampler:sampler;
-@group(1) @binding(0) var<uniform> cameraData:Camera;
-@group(1) @binding(1) var<uniform> objectData:Object;
-@group(1) @binding(2) var<uniform> m:Material;
-@group(3) @binding(0) var<uniform> viewportTransform:vec4<f32>;
+@group(2) @binding(0) var image:texture_2d<f32>;
+@group(2) @binding(1) var imageSampler:sampler;
+@group(2) @binding(2) var toonImage:texture_2d<f32>;
+@group(2) @binding(3) var toonSampler:sampler;
+@group(3) @binding(0) var<uniform> cameraData:Camera;
+@group(3) @binding(1) var<uniform> objectData:Object;
+@group(3) @binding(2) var<uniform> m:Material;
+@group(0) @binding(0) var<uniform> viewportTransform:vec4<f32>;
 fn scopeViewport(position:vec4<f32>)->vec4<f32>{if all(viewportTransform==vec4<f32>(1.0,1.0,0.0,0.0)){return position;}return vec4<f32>(position.xy*viewportTransform.xy+position.ww*viewportTransform.zw,position.zw);}
 fn materialKind()->f32 {if MATERIAL_KIND>=0.0{return MATERIAL_KIND;}return m.reserved.x;}
 fn alphaEnabled()->bool {if ALPHA_TEST>=0.0{return ALPHA_TEST!=0.0;}return m.alpha.x!=0.0;}
@@ -135,7 +135,7 @@ fn shadeDriftLightmap(v:Fragment,front:bool)->vec4<f32> {
  color=mix(color,m.fogColor.rgb,fog);return vec4<f32>(color,select(source.a,1.0,m.factors.w!=0.0));
 }
 
-@group(2) @binding(0) var<uniform> bones:array<mat4x4<f32>,24>;
+@group(1) @binding(0) var<uniform> bones:array<mat4x4<f32>,24>;
 struct SkinVertex { @location(4) position:vec3<f32>,@location(5) normal:vec3<f32>,@location(6) influence:vec4<f32> }
 @vertex fn vertex(v:Vertex)->Fragment {return shadeVertex(v);}
 fn shadeSkin(v:Vertex,s:SkinVertex)->Fragment {

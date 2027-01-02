@@ -61,10 +61,10 @@ pub(super) fn create_layouts(device: &wgpu::Device, shared_layouts: &Layouts) ->
     let drift_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Drift UE4 PBR pipeline layout"),
         bind_group_layouts: &[
+            &shared_layouts.viewport,
+            &shared_layouts.skin,
             &drift_images_layout,
             &shared_layouts.uniforms,
-            &shared_layouts.skin,
-            &shared_layouts.viewport,
         ],
         push_constant_ranges: &[],
     });
