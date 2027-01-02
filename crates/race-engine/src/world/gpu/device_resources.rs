@@ -276,7 +276,9 @@ fn create_layouts(device: &wgpu::Device) -> Layouts {
     let viewport = viewport_layout(device);
     let pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("shared map pipeline layout"),
-        bind_group_layouts: &[&images, &uniforms, &skin_layout, &viewport],
+        // wgpu-core rebinds the compatible suffix from the changed group.
+        // Keep per-draw dynamic offsets last in both world pipelines.
+        bind_group_layouts: &[&viewport, &skin_layout, &images, &uniforms],
         push_constant_ranges: &[],
     });
     Layouts {

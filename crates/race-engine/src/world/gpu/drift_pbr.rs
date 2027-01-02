@@ -211,7 +211,7 @@ impl MaterialBindings {
                 (&self.ibl.0, &self.ibl.1),
             );
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Drift material @group(0)"),
+                label: Some("Drift material @group(2)"),
                 layout: &self.layout,
                 entries: &[
                     tex_entry(0, base.0),

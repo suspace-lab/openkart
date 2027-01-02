@@ -102,6 +102,30 @@ inject faults in one room while the other continues racing.
   peak queue depth and deadline misses per room. Report injected samples separately.
   Repeat the full R4 capacity and result checks after removing faults.
 
+## Independent desktop rendering and physics
+
+**Planned. Acceptance is pending.** Normal window redraws usually wait for a
+2 ms physics substep, limiting redraws to about 500 FPS even with VSync and the
+frame limiter off. Keep the 500 Hz physics substeps and the 16 ms online room clock.
+
+1. **Independent scheduling.** Start on one thread. Allow redraws between physics
+   updates with `--fps-limit unlimited`. Keep the existing scheduler for comparison
+   and respect VSync and explicit caps. Extra draws must never advance the race,
+   consume input early or repeat events.
+2. **Display interpolation.** Evaluate karts, characters, cameras and moving track
+   elements separately. Measure input latency and frame intervals. Reset history
+   on respawns, replay seeks and camera cuts. Never feed display poses into physics.
+3. **Optional parallelism.** Only if profiling identifies single-thread scheduling
+   as a bottleneck, evaluate separate simulation and render threads using read-only
+   snapshots and measure synchronization costs.
+
+Compare windowed and offscreen runs on the same Windows PC. Record physics steps,
+redraws, distinct images and P99 frame intervals separately. Verify that a capable
+system can exceed 500 windowed FPS with VSync off. Replay identical timestamped
+inputs and compare drift, collision, replay and ghost states at each step. Compare
+screenshots at matching simulation times with interpolation disabled. Cover pause,
+resume, occlusion and catch-up at low frame rates.
+
 ## Open content v1
 
 **Specification available. Implementation and acceptance pending.** Follow

@@ -26,8 +26,86 @@ impl SceneColumns {
         if self.scene.states.len() != source.scene.states.len() {
             return Err("Scene controller shape mismatch");
         }
+        self.scene.published_full = false;
         self.scene.states.copy_from_slice(&source.scene.states);
         Ok(())
+    }
+
+    /// A presentation clone may consume the driver's complete, same-clock
+    /// transforms. Camera culling, callbacks and revisions remain view-local.
+    pub fn reuse_track_hierarchy(&mut self, source: &Self) -> bool {
+        let (dst, src) = (&mut *self.scene, &*source.scene);
+        let n = dst.n;
+        let parents = io_word::CLIENT_PARENT.start..io_word::GRAPHICS_PARENT.end;
+        let same = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits());
+        if !src.published_full
+            || dst.busy
+            || src.busy
+            || dst.hierarchy_cursor.is_some()
+            || !std::sync::Arc::ptr_eq(&dst.template, &src.template)
+            || dst.io[io_word::TIME].to_bits() != src.io[io_word::TIME].to_bits()
+            || dst.io[io_word::FORCE_HIERARCHY] == 0.
+            || dst.io[io_word::USE_NODE_TIME] != 0.
+            || src.io[io_word::USE_NODE_TIME] != 0.
+            || !same(&dst.io[parents.clone()], &src.io[parents])
+            || !dst.pose_overrides.is_empty()
+            || !src.pose_overrides.is_empty()
+            || dst.trail_bend.is_some()
+            || src.trail_bend.is_some()
+            || dst.flags[..n].contains(&0)
+            || dst.flags[7 * n..] != src.flags[7 * n..]
+            || dst.meta[9 * n..10 * n].iter().any(|&v| v != 0)
+            || !same(&dst.states, &src.states)
+        {
+            return false;
+        }
+        // Repeating a clock sample is idempotent except when multiple
+        // ping-pong spans can toggle the same node's direction in one step.
+        for (i, &controller) in dst.meta[3 * n..4 * n].iter().enumerate() {
+            if controller < 0 {
+                continue;
+            }
+            let row = &dst.prs[controller as usize * 32..];
+            let state = &dst.states[i * 10..];
+            let mode = if state[8] != 0. { state[4] } else { row[2] };
+            if mode == 1. {
+                let mut span = None;
+                for offset in [3, 8, 13] {
+                    if row[offset] >= 0. {
+                        let pair = (row[offset + 3].to_bits(), row[offset + 4].to_bits());
+                        if span.replace(pair).is_some_and(|old| old != pair) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        dst.local.copy_from_slice(&src.local);
+        #[cfg(target_arch = "x86_64")]
+        {
+            dst.serialized_locals_ready = true;
+        }
+        dst.client.copy_from_slice(&src.client);
+        dst.graphics.copy_from_slice(&src.graphics);
+        dst.culling.copy_from_slice(&src.culling);
+        for (i, &inverse) in dst.flags[7 * n..].iter().enumerate() {
+            if inverse != 0 {
+                let range = i * 16..i * 16 + 16;
+                dst.inverse[range.clone()].copy_from_slice(&src.inverse[range]);
+            }
+        }
+        dst.flags[n..2 * n].fill(0);
+        dst.flags[2 * n..3 * n].fill(1);
+        dst.dirty.copy_from_slice(&src.dirty);
+        dst.io[io_word::DIRTY_COUNT] = n as f64;
+        for revision in &mut dst.graphics_revisions {
+            *revision = revision.wrapping_add(1);
+        }
+        for (current, fixed) in dst.leaf_bounds_current.iter_mut().zip(&dst.fixed_chain) {
+            *current &= *fixed;
+        }
+        dst.finish_command(Ok(0));
+        true
     }
 
     pub fn instance(&mut self) -> SceneInstance<'_> {
@@ -86,7 +164,12 @@ impl SceneInstance<'_> {
         {
             return Err("Scene pose already has a different writer");
         }
+        self.scene.published_full = false;
         self.scene.fixed_chain.fill(false);
+        #[cfg(target_arch = "x86_64")]
+        {
+            self.scene.serialized_locals_ready = false;
+        }
         if let Some(pose) = pose {
             self.scene.pose_overrides.insert(node, (owner, pose));
         } else {
@@ -126,7 +209,12 @@ impl SceneInstance<'_> {
         {
             return Err("Invalid road trail deformation");
         }
+        self.scene.published_full = false;
         self.scene.fixed_chain.fill(false);
+        #[cfg(target_arch = "x86_64")]
+        {
+            self.scene.serialized_locals_ready = false;
+        }
         self.scene.trail_bend = if nodes.is_empty() {
             None
         } else {
@@ -206,6 +294,7 @@ impl SceneInstance<'_> {
     }
     pub fn play(&mut self, time: f64) -> crate::app_runtime::Result<()> {
         let s = &mut *self.scene;
+        s.published_full = false;
         for node in 0..s.n {
             if s.m(node, 3) < 0 {
                 continue;
@@ -229,6 +318,7 @@ impl SceneInstance<'_> {
         if let Some(enabled) = enabled {
             crate::app_runtime::exchange(&mut self.scene.flags, 0, nodes, Some(enabled))?;
         }
+        self.scene.published_full = false;
         let io = input.io();
         let parents = io_word::CLIENT_PARENT.start..io_word::GRAPHICS_PARENT.end;
         if self.scene.io[parents.clone()]
@@ -237,6 +327,10 @@ impl SceneInstance<'_> {
             .any(|(a, b)| a.to_bits() != b.to_bits())
         {
             self.scene.fixed_chain.fill(false);
+            #[cfg(target_arch = "x86_64")]
+            {
+                self.scene.serialized_locals_ready = false;
+            }
         }
         self.scene.io = io;
         Ok(())
@@ -257,7 +351,7 @@ impl SceneInstance<'_> {
         if let Some(value) = occlusion {
             s.io[io_word::OCCLUSION] = value;
         }
-        let result = s.cull_start().and_then(|_| s.cull_next(true));
+        let result = s.cull_start(true).and_then(|_| s.cull_next(true));
         let status = s.finish_command(result);
         if status == 0 {
             if let Some(events) = events {
@@ -404,7 +498,12 @@ impl SceneInstance<'_> {
             culling[at..at + 16].copy_from_slice(&world);
             graphics[at..at + 16].copy_from_slice(&matrix);
         }
+        s.published_full = false;
         s.fixed_chain.fill(false);
+        #[cfg(target_arch = "x86_64")]
+        {
+            s.serialized_locals_ready = false;
+        }
         s.culling[..words].copy_from_slice(&culling);
         s.leaf_bounds_current[..count].fill(false);
         s.graphics[..words].copy_from_slice(&graphics);

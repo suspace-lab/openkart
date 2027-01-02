@@ -44,14 +44,23 @@ impl Keys {
         }
     }
 }
+#[inline]
 pub fn uint(value: f64) -> Result<u32, i32> {
     if !value.is_finite() || !(0.0..=4294967296.).contains(&value) {
         Err(-10)
     } else {
-        Ok(f(value).trunc() as u64 as u32)
+        // Round at the wire boundary first. The validated range fits in i64,
+        // including 2^32 which must wrap to zero on the final conversion.
+        Ok(f(value) as i64 as u32)
     }
 }
+#[inline]
 pub fn word(value: f64) -> u32 {
+    // Scene times normally fit within one period. A signed cast truncates
+    // toward zero, then narrowing wraps negative offsets modulo 2^32.
+    if (-4294967296.0..4294967296.0).contains(&value) {
+        return value as i64 as u32;
+    }
     if !value.is_finite() || value == 0. {
         return 0;
     }
@@ -129,6 +138,145 @@ pub fn sample_time(
         _ => time as f64,
     })
 }
+
+// Only immutable compact tracks in a sealed scene may share interpolation.
+// Keys are compared in full (including tangents, timestamps and signed zeros).
+// The authored clocks still run separately for every controller.
+#[cfg(feature = "app-world")]
+#[derive(Clone, Default)]
+pub(super) struct Plan {
+    rows: Vec<Channels>,
+    rotations: Vec<Option<(u64, crate::kart_basis::Basis)>>,
+    scales: Vec<Option<(u64, [f64; 3])>>,
+}
+#[cfg(feature = "app-world")]
+#[derive(Clone, Copy)]
+struct Channels {
+    position_sorted: bool,
+    quaternion_sorted: bool,
+    rotation: Option<usize>,
+    scale: Option<usize>,
+}
+
+#[derive(Default)]
+pub(super) struct Samples<'a> {
+    position_sorted: bool,
+    quaternion_sorted: bool,
+    rotation: Option<&'a mut Option<(u64, crate::kart_basis::Basis)>>,
+    scale: Option<&'a mut Option<(u64, [f64; 3])>>,
+}
+#[cfg(feature = "app-world")]
+impl Plan {
+    pub(super) fn build(rows: &[f64], keys: &Keys) -> Self {
+        use std::collections::HashMap;
+        let mut plan = Self::default();
+        let Keys::Compact(words) = keys else {
+            return plan;
+        };
+        // Avoid building tables for small rigs. Only intern short tracks.
+        const SHORT: usize = 32;
+        if rows.len() / 32 < 32 {
+            return plan;
+        }
+        // Bound seal time even if many rows reference the same long range.
+        let mut remaining = words.len() / 5;
+        let mut rotations = HashMap::new();
+        let mut scales = HashMap::new();
+        for row in rows.as_chunks::<32>().0 {
+            let track = |i: usize| {
+                let first = row[i + 1] as usize;
+                let count = row[i + 2] as usize;
+                if row[i] < 0. || count == 0 || count > SHORT {
+                    return None;
+                }
+                let start = first.checked_mul(5)?;
+                Some((
+                    row[i].to_bits(),
+                    words.get(start..start.checked_add(count * 5)?)?,
+                ))
+            };
+            let mut sorted = |i: usize| {
+                if row[i] < 0. || row[i + 2] <= SHORT as f64 {
+                    return false;
+                }
+                let first = row[i + 1] as usize;
+                let count = row[i + 2] as usize;
+                if count > remaining {
+                    return false;
+                }
+                remaining -= count;
+                let keys = words.as_chunks::<5>().0;
+                keys.get(first..first.saturating_add(count))
+                    .is_some_and(|k| k.windows(2).all(|w| w[0][0] <= w[1][0]))
+            };
+            let rotation = if row[8] == 3. {
+                match (track(18), track(21), track(24)) {
+                    (Some(x), Some(y), Some(z)) => {
+                        Some(*rotations.entry((x, y, z)).or_insert_with(|| {
+                            plan.rotations.push(None);
+                            plan.rotations.len() - 1
+                        }))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let scale = track(13).map(|key| {
+                *scales.entry(key).or_insert_with(|| {
+                    plan.scales.push(None);
+                    plan.scales.len() - 1
+                })
+            });
+            plan.rows.push(Channels {
+                position_sorted: sorted(3),
+                quaternion_sorted: row[8] == 2. && sorted(8),
+                rotation,
+                scale,
+            });
+        }
+        plan
+    }
+    pub(super) fn samples(&mut self, controller: usize) -> Samples<'_> {
+        let Some(row) = self.rows.get(controller) else {
+            return Samples::default();
+        };
+        Samples {
+            position_sorted: row.position_sorted,
+            quaternion_sorted: row.quaternion_sorted,
+            rotation: row.rotation.map(|i| &mut self.rotations[i]),
+            scale: row.scale.map(|i| &mut self.scales[i]),
+        }
+    }
+}
+#[inline]
+fn sampled<T: Copy>(
+    slot: Option<&mut Option<(u64, T)>>,
+    time: f64,
+    compute: impl FnOnce() -> T,
+) -> T {
+    let Some(slot) = slot else { return compute() };
+    if let Some((t, v)) = *slot {
+        if t == time.to_bits() {
+            return v;
+        }
+    }
+    let value = compute();
+    *slot = Some((time.to_bits(), value));
+    value
+}
+#[inline]
+fn locate(keys: &Keys, first: usize, count: usize, time: f64, sorted: bool) -> (usize, usize) {
+    if sorted {
+        if let Keys::Compact(words) = keys {
+            // Match the strict comparison at exact and duplicate timestamps.
+            let tail = &words.as_chunks::<5>().0[first + 1..first + count];
+            let left = first + tail.partition_point(|k| time > k[0] as f64);
+            return (left, (left + 1).min(first + count - 1));
+        }
+    }
+    pair(keys, first, count, time)
+}
 fn pair(keys: &Keys, first: usize, count: usize, time: f64) -> (usize, usize) {
     let mut left = 0;
     while left + 1 < count && time > keys.get(first + left + 1, 0) {
@@ -146,8 +294,8 @@ fn fraction(keys: &Keys, left: usize, right: usize, time: f64) -> f64 {
         f(f(word(time - start) as f64) / f(span as f64))
     }
 }
-fn vector(keys: &Keys, track: &[f64], time: f64) -> [f64; 3] {
-    let (left, right) = pair(keys, track[1] as usize, track[2] as usize, time);
+fn vector(keys: &Keys, track: &[f64], time: f64, sorted: bool) -> [f64; 3] {
+    let (left, right) = locate(keys, track[1] as usize, track[2] as usize, time, sorted);
     if left == right || track[0] == 3. {
         return std::array::from_fn(|a| keys.get(left, a + 1));
     }
@@ -205,6 +353,13 @@ fn blend(a: [f64; 4], b: [f64; 4], t: f64) -> [f64; 4] {
 }
 fn axis(angle: f64, index: usize) -> [f64; 4] {
     let half = f(angle * 0.5);
+    // Unanimated Euler axes still participate in quaternion composition.
+    // Retain the sign of sin(-0) without calling the math library.
+    if half == 0. {
+        let mut q = [1., 0., 0., 0.];
+        q[index + 1] = half;
+        return q;
+    }
     let mut q = [f(half.cos()), 0., 0., 0.];
     q[index + 1] = f(half.sin());
     q
@@ -219,17 +374,40 @@ fn multiply(left: [f64; 4], right: [f64; 4]) -> [f64; 4] {
         f(f(f(f(w * d) + f(x * c)) - f(y * b)) + f(z * a)),
     ]
 }
-pub fn evaluate(
+#[cfg(test)]
+fn evaluate(
     prs: &[f64],
     keys: &Keys,
     state: &mut [f64],
     time: u32,
     fallback: &[f64],
 ) -> Result<M, i32> {
+    evaluate_cached(prs, keys, state, time, fallback, Samples::default())
+}
+pub(super) fn evaluate_cached(
+    prs: &[f64],
+    keys: &Keys,
+    state: &mut [f64],
+    time: u32,
+    fallback: &[f64],
+    samples: Samples<'_>,
+) -> Result<M, i32> {
     // Tracks share cycle transitions, but a later track can still reject the sample.
     let mut pending: [f64; 10] = state[..10].try_into().unwrap();
-    let matrix = evaluate_with_clock(prs, keys, fallback, |start, stop| {
-        sample_time(prs, &mut pending, time, start, stop, false)
+    // Consecutive channels with identical bounds observe the same epoch,
+    // cycle and direction. A different span can flip the shared direction,
+    // so only reuse the immediately preceding successful clock sample.
+    let mut last = None;
+    let matrix = evaluate_samples(prs, keys, fallback, samples, |start, stop| {
+        let bounds = (start.to_bits(), stop.to_bits());
+        if let Some((previous, t)) = last {
+            if bounds == previous {
+                return Ok(t);
+            }
+        }
+        let t = sample_time(prs, &mut pending, time, start, stop, false)?;
+        last = Some((bounds, t));
+        Ok(t)
     })?;
     state[..10].copy_from_slice(&pending);
     Ok(matrix)
@@ -249,24 +427,99 @@ pub(super) fn evaluate_at_age(
     })
 }
 
+fn compose_euler([x, y, z]: [f64; 3]) -> crate::kart_basis::Basis {
+    crate::kart_basis::basis(multiply(multiply(axis(z, 2), axis(y, 1)), axis(x, 0)))
+}
+
+// Evaluate every controller and clock independently. Only the pure conversion
+// of already sampled angles to a basis can be shared across animated nodes.
+#[cfg(feature = "app-world")]
+fn euler_basis(angles: [f64; 3]) -> crate::kart_basis::Basis {
+    use std::cell::Cell;
+    type Entry = ([u64; 3], crate::kart_basis::Basis);
+    thread_local! {
+        static CACHE: [Cell<Option<Entry>>; 128] = const { [const { Cell::new(None) }; 128] };
+    }
+    if !angles.iter().all(|a| a.abs() <= f32::MAX as f64) {
+        return compose_euler(angles);
+    }
+    let key = angles.map(f64::to_bits);
+    // The hash only chooses a slot. Compare all bits, including signed zeros.
+    let hash = key[0] ^ key[1].rotate_left(11) ^ key[2].rotate_left(22);
+    let slot = hash.wrapping_mul(0x9e3779b97f4a7c15) >> 57;
+    CACHE.with(|cache| {
+        let entry = &cache[slot as usize];
+        if let Some((previous, basis)) = entry.get() {
+            if previous == key {
+                return basis;
+            }
+        }
+        let basis = compose_euler(angles);
+        entry.set(Some((key, basis)));
+        basis
+    })
+}
+
+#[cfg(not(feature = "app-world"))]
+use compose_euler as euler_basis;
+
+#[cfg(all(test, feature = "app-world"))]
+#[test]
+fn repeated_euler_angles_keep_exact_basis_bits_after_eviction() {
+    let check = |angles: [f64; 3]| {
+        let [x, y, z] = angles;
+        let original =
+            crate::kart_basis::basis(multiply(multiply(axis(z, 2), axis(y, 1)), axis(x, 0)));
+        let bits = |basis: crate::kart_basis::Basis| basis.map(|r| r.map(f64::to_bits));
+        for _ in 0..2 {
+            assert_eq!(bits(euler_basis(angles)), bits(original));
+        }
+    };
+    for i in -512..512 {
+        let angle = i as f64 / 37.;
+        check([angle, -angle, 0.]);
+        check([-0., angle, 1.]);
+        check([0., -0., 0.]);
+    }
+    for angle in [f64::from_bits(1), f32::MAX as f64, f64::INFINITY, f64::NAN] {
+        check([angle, 0., 0.]);
+    }
+}
+
+#[cfg(any(test, feature = "app-world"))]
 fn evaluate_with_clock(
     prs: &[f64],
     keys: &Keys,
     fallback: &[f64],
+    sample: impl FnMut(f64, f64) -> Result<f64, i32>,
+) -> Result<M, i32> {
+    evaluate_samples(prs, keys, fallback, Samples::default(), sample)
+}
+fn evaluate_samples(
+    prs: &[f64],
+    keys: &Keys,
+    fallback: &[f64],
+    samples: Samples<'_>,
     mut sample: impl FnMut(f64, f64) -> Result<f64, i32>,
 ) -> Result<M, i32> {
     let position = if prs[3] >= 0. {
         let t = sample(prs[6], prs[7])?;
-        vector(keys, &prs[3..8], t)
+        vector(keys, &prs[3..8], t, samples.position_sorted)
     } else {
         fallback[..3].try_into().unwrap()
     };
     let rotation = if prs[8] >= 0. {
         let t = sample(prs[11], prs[12])?;
-        let q = if prs[8] == 2. {
-            let (l, r) = pair(keys, prs[9] as usize, prs[10] as usize, t);
+        if prs[8] == 2. {
+            let (l, r) = locate(
+                keys,
+                prs[9] as usize,
+                prs[10] as usize,
+                t,
+                samples.quaternion_sorted,
+            );
             let a = std::array::from_fn(|i| keys.get(l, i + 1));
-            if l == r {
+            let q = if l == r {
                 a
             } else {
                 blend(
@@ -274,20 +527,22 @@ fn evaluate_with_clock(
                     std::array::from_fn(|i| keys.get(r, i + 1)),
                     fraction(keys, l, r, t),
                 )
-            }
+            };
+            crate::kart_basis::basis(q)
         } else {
-            let x = scalar(keys, &prs[18..21], t);
-            let y = scalar(keys, &prs[21..24], t);
-            let z = scalar(keys, &prs[24..27], t);
-            multiply(multiply(axis(z, 2), axis(y, 1)), axis(x, 0))
-        };
-        crate::kart_basis::basis(q)
+            sampled(samples.rotation, t, || {
+                let x = scalar(keys, &prs[18..21], t);
+                let y = scalar(keys, &prs[21..24], t);
+                let z = scalar(keys, &prs[24..27], t);
+                euler_basis([x, y, z])
+            })
+        }
     } else {
         std::array::from_fn(|row| std::array::from_fn(|col| fallback[3 + row * 3 + col]))
     };
     let scale = if prs[13] >= 0. {
         let t = sample(prs[16], prs[17])?;
-        vector(keys, &prs[13..18], t)
+        sampled(samples.scale, t, || vector(keys, &prs[13..18], t, false))
     } else {
         fallback[12..15].try_into().unwrap()
     };
@@ -419,5 +674,189 @@ fn single_rotation_key_preserves_basis_bits_and_column_scaling() {
             }
         }
         assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+    }
+}
+
+#[test]
+fn clock_words_preserve_truncation_wrap_and_wire_rounding() {
+    let period = 4294967296.0;
+    for value in [
+        f64::NEG_INFINITY,
+        -2. * period,
+        -period - 0.5,
+        -period,
+        -period + 0.5,
+        -2.75,
+        -0.75,
+        -0.,
+        0.,
+        0.75,
+        1.5,
+        16777217.,
+        period - 1.,
+        period - 0.5,
+        period,
+        period + 0.5,
+        f64::MAX,
+        f64::INFINITY,
+        f64::NAN,
+    ] {
+        let rem = value.trunc() % period;
+        let expected = if rem < 0. { rem + period } else { rem };
+        assert_eq!(word(value), expected as u32);
+        let rounded = if (0.0..=period).contains(&value) {
+            Ok(f(value).trunc() as u64 as u32)
+        } else {
+            Err(-10)
+        };
+        assert_eq!(uint(value), rounded);
+    }
+}
+
+#[test]
+fn adjacent_clock_reuse_preserves_matrices_and_transitions() {
+    let keys = Keys::Wide(vec![0., 1., 0., 0., 0., 0., 80., 0., 1., 0., 0., 0.]);
+    let mut prs = [0.; 32];
+    prs[1] = 1.;
+    for i in [3, 8, 13] {
+        prs[i] = if i == 8 { 2. } else { 1. };
+        prs[i + 2] = 2.;
+        prs[i + 4] = 80.;
+    }
+    let fallback = [0.; 15];
+    for mode in [0., 1., 2.] {
+        prs[2] = mode;
+        for rotation_stop in [80., 40., 0.] {
+            prs[12] = rotation_stop;
+            let mut state = [0.; 10];
+            state[3] = 1.;
+            for time in [1, 42, 81, 82, 161, 0, 42, u32::MAX] {
+                let mut reference = state;
+                let expected = evaluate_with_clock(&prs, &keys, &fallback, |start, stop| {
+                    sample_time(&prs, &mut reference, time, start, stop, false)
+                })
+                .unwrap();
+                let actual = evaluate(&prs, &keys, &mut state, time, &fallback).unwrap();
+                assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+                assert_eq!(state.map(f64::to_bits), reference.map(f64::to_bits));
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_euler_axes_preserve_signed_zero() {
+    for angle in [0.0_f64, -0., f64::from_bits(1), -f64::from_bits(1)] {
+        for i in 0..3 {
+            let half = f(angle * 0.5);
+            let mut expected = [f(half.cos()), 0., 0., 0.];
+            expected[i + 1] = f(half.sin());
+            assert_eq!(axis(angle, i).map(f64::to_bits), expected.map(f64::to_bits));
+        }
+    }
+}
+
+#[cfg(all(test, feature = "app-world"))]
+#[test]
+fn long_tracks_keep_strict_intervals_and_unsorted_fallback() {
+    let mut words = Vec::new();
+    for i in 0..80 {
+        words.extend([i / 2, 1f32.to_bits(), 0, 0, 0]);
+    }
+    let mut rows = vec![-1.; 32 * 32];
+    rows[3..6].copy_from_slice(&[1., 0., 40.]);
+    rows[8..11].copy_from_slice(&[2., 40., 40.]);
+    let mut keys = Keys::Compact(words);
+    let plan = Plan::build(&rows, &keys);
+    assert!(plan.rows[0].position_sorted && plan.rows[0].quaternion_sorted);
+    for time in [
+        -1.,
+        0.,
+        1.,
+        1.25,
+        19.,
+        20.,
+        23.,
+        39.,
+        40.,
+        f64::NAN,
+        f64::INFINITY,
+    ] {
+        for first in [0, 40] {
+            assert_eq!(
+                locate(&keys, first, 40, time, true),
+                pair(&keys, first, 40, time)
+            );
+        }
+    }
+    if let Keys::Compact(words) = &mut keys {
+        words[50] = 99;
+    }
+    let plan = Plan::build(&rows, &keys);
+    assert!(!plan.rows[0].position_sorted);
+    assert!(plan.rows[0].quaternion_sorted);
+}
+
+#[cfg(all(test, feature = "app-world"))]
+#[test]
+fn repeated_channels_share_only_identical_keys_and_sample_times() {
+    let mut row = [0.; 32];
+    row[1] = 1.;
+    row[2] = 1.;
+    row[3] = -1.;
+    row[8] = 3.;
+    row[12] = 10.;
+    row[13..18].copy_from_slice(&[1., 0., 2., 0., 10.]);
+    for i in [18, 21, 24] {
+        row[i..i + 3].copy_from_slice(&[0., 0., 2.]);
+    }
+    let mut rows = row.repeat(32);
+    let mut words = vec![0, 0, 0, 0, 0, 10, 1f32.to_bits(), 0, 0, 0].repeat(3);
+    words[21] = (-0f32).to_bits();
+    for i in [14, 19, 22, 25] {
+        rows[32 + i] = 2.;
+        rows[64 + i] = 4.;
+    }
+    rows[32] = 2.;
+    rows[96 + 13] = 3.;
+    let keys = Keys::Compact(words);
+    let mut plan = Plan::build(&rows, &keys);
+    assert_eq!(plan.rotations.len(), 2);
+    assert_eq!(plan.scales.len(), 3);
+    let mut states = [[0.; 10]; 4];
+    for state in &mut states {
+        state[3] = 1.;
+    }
+    for time in [1, 5, 10, 11, 13, 25, 25, 1, 0, u32::MAX] {
+        for (i, state) in states.iter_mut().enumerate() {
+            let r = &rows[32 * i..32 * i + 32];
+            let mut expected = *state;
+            let a = evaluate(r, &keys, &mut expected, time, &[0.; 15]);
+            let b = evaluate_cached(r, &keys, state, time, &[0.; 15], plan.samples(i));
+            assert_eq!(
+                a.map(|m| m.map(f64::to_bits)),
+                b.map(|m| m.map(f64::to_bits))
+            );
+            assert_eq!(expected.map(f64::to_bits), state.map(f64::to_bits));
+        }
+    }
+}
+
+#[cfg(all(test, feature = "app-world"))]
+#[test]
+fn scene_key_or_descriptor_write_discards_interpolation_plan() {
+    let mut scene = super::allocate_scene([1, 0, 32, 2, 0], true, |_| true).unwrap();
+    scene.meta[0] = -1;
+    for row in scene.prs.chunks_exact_mut(32) {
+        row[3] = -1.;
+        row[8] = -1.;
+        row[13..18].copy_from_slice(&[1., 0., 2., 0., 10.]);
+    }
+    for kind in [13, 14] {
+        assert_eq!(super::seal(&mut scene), 0);
+        assert_eq!(scene.prs_plan.scales.len(), 1);
+        scene.exchange(kind, 0, 1, Some(&[1.])).unwrap();
+        assert!(scene.prs_plan.rows.is_empty());
+        assert!(scene.prs_plan.scales.is_empty());
     }
 }
