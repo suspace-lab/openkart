@@ -25,6 +25,27 @@ and interfaces for external programs.
 | Shared race world | Advance multiple participants in one world and clock. Define deterministic event ordering and a single result authority. See [Shared race world architecture](engine/multiplayer.md). |
 | Interfaces | Preserve documented CLI, session, Rust, C and Python contracts. See [compatibility checks](testing/compatibility.md). |
 
+## Unified still previews and real-time 3D rendering
+
+[PNG previews and Showroom](integration/viewers.md) currently export stills and
+display a live kart and driver respectively. The planned `RenderView` will
+share scene assembly, materials, lighting, camera logic and animation sampling.
+Each view owns its scene state, camera, animation clock and render target.
+Rendering runs independently of race simulation.
+
+| Entry point | Lifecycle and output |
+| --- | --- |
+| `openkart api render preview` | Create a temporary in-process view, render one frame with the existing framing and background defaults, write a PNG and release the view. Preserve arguments, dimensions, result format and error semantics. No session is required. |
+| `openkart session --showroom` | Map existing `setDisplay` and `orbit` commands to one persistent view. Preserve the advertised alpha mode and control protocol. |
+| General real-time views (planned) | Create, update, pause, resize and destroy views by ID within a session. Publish frames through shared GPU textures. Export a selected frame as a PNG with its camera, equipment and animation time intact. |
+
+### Implementation order and acceptance
+
+1. **Unify frame rendering.** Start with individual karts, characters and assembled drivers. Preserve overhead track previews. On the same backend, compare a one-shot preview with a live snapshot using identical assets, camera, lighting, background, sampling settings and animation time. Check framing, color and transparent edges. Capture must leave the animation clock unchanged.
+2. **Verify transparent composition.** Read `preview.hosted.showroomAlpha` as specified in the [shared texture protocol](integration/preview.md). Check premultiplied edges and translucent materials over light and dark backgrounds. Verify compatibility with legacy consumers and backends that do not specify alpha. Continue ignoring alpha for race frames.
+3. **Expand scene assembly.** Support individual equipment models, items, pets and equipped characters with automatic framing, orbit, zoom, playback and seeking. Expose model, attachment and animation capabilities per asset source. Report icon-only assets and missing attachment points explicitly. Keep the last valid scene if assembly fails.
+4. **Schedule multiple views.** Share the GPU device, meshes and texture cache within a session. Limit frame rates per view and redraw idle views only on changes. Scope texture generations and frame sequences to each view. Reclaim old textures after consumer release. Exercise concurrent equipment changes, resize, pause and teardown. Check state isolation, peak GPU memory, frame time and resource release.
+
 ## Architecture convergence
 
 The [race-host stabilization plan (S0–S4, in Chinese)](engine/architecture-stabilization.zh-CN.md)
